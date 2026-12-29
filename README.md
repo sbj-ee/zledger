@@ -46,13 +46,21 @@ editing are in place. See [docs/DESIGN.md](docs/DESIGN.md).
 ## Updates
 
 Choose **Help > Check for Updates…** to look for a newer zledger release on
-GitHub. A startup check is on by default, matching zwriter, and can be turned
+GitHub. The startup check is on by default, matching zwriter, and can be turned
 off with **Help > Check for Updates at Startup**. The updater downloads the
 package for this platform, checks the minisign signature on `SHA256SUMS`, and
 checks the package SHA256 before opening it. If this build has no update-signing
 key, it refuses to install the download and says so. On Linux it opens the
 `.deb` with the system installer, or shows the install command. On macOS it
 opens the disk image so zledger.app can be dragged to Applications.
+
+### Update signing
+
+zledger has its own minisign key, separate from other apps. The signing key is
+created only when Stephen approves the first zledger release, and the secret key
+is never printed. The publish job uses the `MINISIGN_SECRET_KEY` and
+`MINISIGN_PASSWORD` secrets from zledger's GitHub `release` environment. The
+public key will be committed as `packaging/minisign.pub`.
 
 ## Features in the scaffold
 

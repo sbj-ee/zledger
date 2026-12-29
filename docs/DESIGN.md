@@ -245,7 +245,7 @@ publishing a release both need Stephen's yes.
 non-prerelease) and compares its tag with the running version using semantic
 versioning. A prerelease sorts before the matching release.
 
-The startup check is on by default, matching zwriter. It can be turned off
+Decided by Stephen on 2026-12-28: the startup check is on by default, matching zwriter. It can be turned off
 with **Help > Check for Updates at Startup**. When enabled, it runs at startup
 if the previous check is at least a day old. A version the user skipped is not
 offered again by the startup check until a newer version is published. A manual
@@ -273,9 +273,20 @@ No key exists yet, so neither is configured. With no key configured, the updater
 The package hash must match the signed `SHA256SUMS`. A missing signature, a bad
 signature, or a hash mismatch stops the install.
 
-The release workflow signs `SHA256SUMS` with the `MINISIGN_SECRET_KEY` secret
-(and `MINISIGN_PASSWORD` if the key has a password). Those secrets are not
-created by this change.
+See "Release signing" below for how `SHA256SUMS` is signed.
+
+### Release signing
+
+zledger has its own minisign key, as zproject and GitMgr each have their own.
+The signing key is created only when Stephen approves the first zledger release,
+and the secret key is never printed. The public key is committed as
+`packaging/minisign.pub` and embedded in builds.
+
+The publish job runs in zledger's GitHub `release` environment
+(`environment: release`). That environment holds `MINISIGN_SECRET_KEY` (the
+whole secret key file) and `MINISIGN_PASSWORD`. Before publishing, the job
+verifies the signature against `packaging/minisign.pub` and refuses to publish
+an unsigned release. This change creates neither the key nor the environment.
 
 ### Install
 

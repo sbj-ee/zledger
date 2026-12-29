@@ -9,13 +9,16 @@ All notable changes to zledger are documented here. The format follows
 ### Added
 
 - Help > Check for Updates… checks the latest zledger release on GitHub.
-  A startup check is on by default, matching zwriter, and can be turned off
+  The startup check is on by default, matching zwriter, and can be turned off
   from the Help menu.
 - The updater selects the Linux amd64 `.deb`, the macOS arm64 DMG, or the
   macOS Intel DMG, verifies the minisign signature and SHA256, and refuses to
   install when no signing key is configured or the matching package is missing.
 - The release workflow builds Linux amd64, macOS arm64, and macOS Intel, and
   checks that every expected asset is present before publishing.
+- Release signing uses a minisign key dedicated to zledger, stored in the
+  GitHub `release` environment. The key will be created only when Stephen
+  approves the first zledger release, and the secret key is never printed.
 
 ## [0.2.0] — 2026-12-28
 

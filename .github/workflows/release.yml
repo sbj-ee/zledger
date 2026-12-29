@@ -3,9 +3,9 @@
 # .dmg, write SHA256SUMS, sign it with minisign (SHA256SUMS.minisig) and create
 # the GitHub Release.
 #
-# zledger has no release yet. No tag is pushed and no signing key exists
-# until Stephen approves a release. The publish job refuses to publish an
-# unsigned release.
+# zledger has no release yet. Its own minisign key is created only when
+# Stephen approves the first zledger release, and the secret key is never
+# printed. The publish job refuses to publish an unsigned release.
 name: Release
 
 on:
@@ -195,6 +195,7 @@ jobs:
     name: Publish ${{ github.ref_name }}
     needs: [linux, macos, macos-intel, asset-gate]
     runs-on: ubuntu-24.04
+    # zledger's own signing secrets live in its "release" environment.
     environment: release
     permissions:
       contents: write # gh release create
@@ -223,7 +224,7 @@ jobs:
           (cd out && sha256sum -c SHA256SUMS)
 
           if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
-            echo "::error::Secret MINISIGN_SECRET_KEY is not set: refusing to publish an unsigned release"
+            echo "::error::Secret MINISIGN_SECRET_KEY is not set in the release environment: refusing to publish an unsigned release"
             exit 1
           fi
           sudo apt-get install -y -qq minisign

@@ -34,6 +34,11 @@ All notable changes to zledger are documented here. The format follows
   small sizes, Linux desktop integration, and a macOS bundle icon.
 - Design document: docs/DESIGN.md.
 
+### Fixed
+
+- Build with GCC and Qt 6.4 by replacing a Qt 6.5-only UTC enum and declaring
+  the 128-bit integer type used for fixed-point calculations in one place.
+
 ### Decided
 
 - Yahoo Finance chart endpoint for quotes, encryption at rest, Qt desktop app,

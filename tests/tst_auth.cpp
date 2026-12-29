@@ -86,7 +86,7 @@ private slots:
 
   void idleTimeout() {
     Session s(15);
-    const QDateTime t0 = QDateTime::fromSecsSinceEpoch(1000000, QTimeZone::UTC);
+    const QDateTime t0 = QDateTime::fromSecsSinceEpoch(1000000, QTimeZone::utc());
     QVERIFY(!s.isUnlocked());
     QVERIFY(!s.checkIdle(t0));
     s.unlock(t0);

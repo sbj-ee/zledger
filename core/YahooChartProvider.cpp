@@ -96,13 +96,13 @@ std::optional<Quote> YahooChartProvider::parseQuote(const QByteArray &json, cons
   QDateTime time;
   if (meta.value(QStringLiteral("regularMarketTime")).isDouble())
     time = QDateTime::fromSecsSinceEpoch(
-        static_cast<qint64>(meta.value(QStringLiteral("regularMarketTime")).toDouble()), QTimeZone::UTC);
+        static_cast<qint64>(meta.value(QStringLiteral("regularMarketTime")).toDouble()), QTimeZone::utc());
   if (!price) {
     // Fall back to the last valid daily close in the response.
     const auto closes = parseHistory(json, nullptr);
     if (closes && !closes->isEmpty()) {
       price = closes->last().close;
-      time = closes->last().date.startOfDay(QTimeZone::UTC);
+      time = closes->last().date.startOfDay(QTimeZone::utc());
     }
   }
   if (!price) {
@@ -135,7 +135,7 @@ std::optional<QVector<DailyClose>> YahooChartProvider::parseHistory(const QByteA
     if (!close)
       continue;
     const qint64 ts = static_cast<qint64>(stamps.at(i).toDouble()) + offset;
-    const QDate date = QDateTime::fromSecsSinceEpoch(ts, QTimeZone::UTC).date();
+    const QDate date = QDateTime::fromSecsSinceEpoch(ts, QTimeZone::utc()).date();
     if (!date.isValid())
       continue;
     // Replace a duplicate date, keeping the later bar.
@@ -158,8 +158,8 @@ std::optional<Quote> YahooChartProvider::fetchQuote(const QString &symbol, QStri
 
 std::optional<QVector<DailyClose>> YahooChartProvider::fetchHistory(const QString &symbol, QDate start,
                                                                    QDate end, QString *error) {
-  const qint64 p1 = start.startOfDay(QTimeZone::UTC).toSecsSinceEpoch();
-  const qint64 p2 = end.addDays(1).startOfDay(QTimeZone::UTC).toSecsSinceEpoch(); // end exclusive
+  const qint64 p1 = start.startOfDay(QTimeZone::utc()).toSecsSinceEpoch();
+  const qint64 p2 = end.addDays(1).startOfDay(QTimeZone::utc()).toSecsSinceEpoch(); // end exclusive
   const QString url = QStringLiteral("%1/v8/finance/chart/%2?interval=1d&period1=%3&period2=%4")
                           .arg(m_baseUrl, QString::fromLatin1(QUrl::toPercentEncoding(symbol)))
                           .arg(p1)

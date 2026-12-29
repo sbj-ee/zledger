@@ -53,7 +53,7 @@ private slots:
     buy2.costBasis = 10000; // $50.00/share
     db.addBrokerageEntry(buy2);
 
-    const QDateTime now = QDateTime::fromSecsSinceEpoch(1798491600, QTimeZone::UTC);
+    const QDateTime now = QDateTime::fromSecsSinceEpoch(1798491600, QTimeZone::utc());
     fake.setQuote(QStringLiteral("ACME"), 300000, now); // $30.00
     svc.refresh({QStringLiteral("ACME")}, now);
 

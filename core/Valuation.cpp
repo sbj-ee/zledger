@@ -2,6 +2,13 @@
 
 #include <QHash>
 
+// 128-bit integers prevent overflow in intermediate fixed-point calculations.
+// GCC and Clang support this extension; declare the alias once without warning.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+__extension__ typedef __int128 Int128;
+#pragma GCC diagnostic pop
+
 namespace zledger {
 
 Cents bankBalance(const Account &a, const QVector<BankEntry> &entries) {
@@ -46,8 +53,8 @@ QVector<Position> positions(const QVector<BrokerageEntry> &entries) {
     if (addsShares(e.type)) {
       if (e.type == QLatin1String("buy") && !p.earliestBuyPrice && e.shares > 0) {
         // cost per share = cost basis / shares
-        const __int128 per = static_cast<__int128>(e.costBasis) * kSharesScale * kPriceScale /
-                             (static_cast<__int128>(e.shares) * 100);
+        const Int128 per = static_cast<Int128>(e.costBasis) * kSharesScale * kPriceScale /
+                             (static_cast<Int128>(e.shares) * 100);
         p.earliestBuyPrice = static_cast<PriceE4>(per);
       }
       p.shares += e.shares;
@@ -55,7 +62,7 @@ QVector<Position> positions(const QVector<BrokerageEntry> &entries) {
     } else if (removesShares(e.type)) {
       if (p.shares > 0) {
         const SharesE6 sold = std::min(e.shares, p.shares);
-        const __int128 removed = static_cast<__int128>(p.costBasis) * sold / p.shares;
+        const Int128 removed = static_cast<Int128>(p.costBasis) * sold / p.shares;
         p.costBasis -= static_cast<Cents>(removed);
       }
       p.shares -= e.shares;
@@ -66,7 +73,7 @@ QVector<Position> positions(const QVector<BrokerageEntry> &entries) {
     } else if (e.type == QLatin1String("split")) {
       // Proposal: shares holds the split ratio numerator in e6 (2:1 -> 2.0).
       if (e.shares > 0) {
-        p.shares = static_cast<SharesE6>(static_cast<__int128>(p.shares) * e.shares / kSharesScale);
+        p.shares = static_cast<SharesE6>(static_cast<Int128>(p.shares) * e.shares / kSharesScale);
       }
     }
   }

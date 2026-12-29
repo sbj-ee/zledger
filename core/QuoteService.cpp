@@ -217,7 +217,7 @@ ResolvedPrice QuoteService::priceOn(const QString &symbol, QDate date) {
   if (q.exec() && q.next()) {
     r.source = ResolvedPrice::Source::HistoryClose;
     r.price = q.value(1).toLongLong();
-    r.asOf = isoDate(q.value(0)).startOfDay(QTimeZone::UTC);
+    r.asOf = isoDate(q.value(0)).startOfDay(QTimeZone::utc());
     r.stale = isoDate(q.value(0)) != date;
   }
   return r;
@@ -230,8 +230,8 @@ ResolvedPrice QuoteService::currentPrice(const QString &symbol, const QDateTime 
   q.prepare(QStringLiteral("SELECT price_e4, quote_time, fetched_at FROM quotes WHERE symbol = ? AND price_e4 > 0"));
   q.addBindValue(symbol);
   if (q.exec() && q.next()) {
-    const QDateTime quoteTime = QDateTime::fromSecsSinceEpoch(q.value(1).toLongLong(), QTimeZone::UTC);
-    const QDateTime fetchedAt = QDateTime::fromSecsSinceEpoch(q.value(2).toLongLong(), QTimeZone::UTC);
+    const QDateTime quoteTime = QDateTime::fromSecsSinceEpoch(q.value(1).toLongLong(), QTimeZone::utc());
+    const QDateTime fetchedAt = QDateTime::fromSecsSinceEpoch(q.value(2).toLongLong(), QTimeZone::utc());
     r.price = q.value(0).toLongLong();
     r.asOf = quoteTime;
     const qint64 ageSecs = fetchedAt.secsTo(now);

@@ -48,7 +48,7 @@ private slots:
     QVERIFY(db.open(QStringLiteral(":memory:")));
     FakeQuoteProvider fake;
     QuoteService svc(db, fake);
-    const QDateTime t0 = QDateTime::fromSecsSinceEpoch(1798491600, QTimeZone::UTC);
+    const QDateTime t0 = QDateTime::fromSecsSinceEpoch(1798491600, QTimeZone::utc());
     fake.setQuote(QStringLiteral("ACME"), 361250, t0);
     const auto r = svc.refresh({QStringLiteral("ACME")}, t0);
     QCOMPARE(r.quotesUpdated, 1);
@@ -118,7 +118,7 @@ private slots:
     QCOMPARE(gaps.first().first, QDate(2026, 3, 4));
     QCOMPARE(gaps.first().second, QDate(2026, 3, 5));
 
-    const QDateTime now = QDateTime(QDate(2026, 3, 9), QTime(22, 0), QTimeZone::UTC);
+    const QDateTime now = QDateTime(QDate(2026, 3, 9), QTime(22, 0), QTimeZone::utc());
     fake.setQuote(QStringLiteral("ACME"), 100000, now);
     const auto report = svc.refresh({QStringLiteral("ACME"), QStringLiteral("BETA")}, now);
     QCOMPARE(report.gapWindowsFetched, 1);

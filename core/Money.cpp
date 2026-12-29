@@ -4,6 +4,13 @@
 
 #include <limits>
 
+// 128-bit integers prevent overflow in intermediate fixed-point calculations.
+// GCC and Clang support this extension; declare the alias once without warning.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+__extension__ typedef __int128 Int128;
+#pragma GCC diagnostic pop
+
 namespace zledger {
 namespace {
 
@@ -110,11 +117,11 @@ QString formatSharesE6(SharesE6 shares) { return formatScaled(shares, 6, 0); }
 
 Cents marketValueCents(SharesE6 shares, PriceE4 price) {
   // cents = shares/1e6 * price/1e4 * 100 = shares * price / 1e8
-  const __int128 product = static_cast<__int128>(shares) * static_cast<__int128>(price);
-  const __int128 divisor = 100000000;
+  const Int128 product = static_cast<Int128>(shares) * static_cast<Int128>(price);
+  const Int128 divisor = 100000000;
   const bool negative = product < 0;
-  const __int128 magnitude = negative ? -product : product;
-  __int128 cents = magnitude / divisor;
+  const Int128 magnitude = negative ? -product : product;
+  Int128 cents = magnitude / divisor;
   if ((magnitude % divisor) * 2 >= divisor)
     cents += 1;
   return static_cast<Cents>(negative ? -cents : cents);

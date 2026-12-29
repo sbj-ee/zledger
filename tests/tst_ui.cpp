@@ -10,6 +10,7 @@
 #include <QContextMenuEvent>
 #include <QFile>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <functional>
@@ -651,7 +652,8 @@ private slots:
     const qint64 target = useBank ? *bank : *brok;
     const bool deleting = method.endsWith(QLatin1String("delete"));
     bool opened = false;
-    QString openedName, failure, modalTitle;
+    QString openedName, failure, modalTitle, modalText;
+    bool modalIsMessageBox = false;
     QStringList contextItems;
 
     auto inspectDialog = [&] {
@@ -662,6 +664,10 @@ private slots:
       }
       opened = true;
       modalTitle = modal->windowTitle();
+      if (auto *box = qobject_cast<QMessageBox *>(modal)) {
+        modalIsMessageBox = true;
+        modalText = box->text();
+      }
       if (auto *dialog = qobject_cast<AccountDialog *>(modal)) {
         openedName = dialog->findChild<QLineEdit *>(QStringLiteral("accountName"))->text();
         dialog->reject();
@@ -732,7 +738,9 @@ private slots:
     if (context)
       QCOMPARE(contextItems, (QStringList{QStringLiteral("Edit Account…"), QStringLiteral("Delete Account…")}));
     if (deleting) {
-      QCOMPARE(modalTitle, QStringLiteral("Delete Account"));
+      // macOS ignores QMessageBox window titles, so identify the confirmation by its text.
+      QVERIFY(modalIsMessageBox);
+      QVERIFY2(modalText.startsWith(QStringLiteral("Delete the account ")), qPrintable(modalText));
       QCOMPARE(db.accounts().size(), 2);
     } else {
       QCOMPARE(modalTitle, QStringLiteral("Edit Account"));

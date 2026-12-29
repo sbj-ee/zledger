@@ -38,10 +38,14 @@ def machos():
 
 def deps(p):
     out = []
-    for line in run("otool", "-L", str(p)).splitlines()[1:]:
-        line = line.strip()
-        if line:
-            out.append(line.split(" (")[0])
+    for line in run("otool", "-L", "-arch", "arm64", str(p)).splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        # Skip headers for thin or universal files.
+        if line[0] not in " 	" and stripped.endswith(":"):
+            continue
+        out.append(stripped.split(" (")[0])
     return out
 
 

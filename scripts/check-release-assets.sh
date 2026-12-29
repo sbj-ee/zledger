@@ -9,7 +9,6 @@ workflow=.github/workflows/release.yml
 
 linux="zledger_${version}_amd64.deb"
 arm="zledger-${version}-Darwin.dmg"
-intel="zledger-${version}-Darwin-x86_64.dmg"
 
 fail=0
 need() {
@@ -22,10 +21,9 @@ need() {
 # release.yml uses the version from the tag, written as ${version} or ${VERSION}.
 need 'zledger_${version}_amd64.deb'
 need 'zledger-${version}-Darwin.dmg'
-need 'zledger-${version}-Darwin-x86_64.dmg'
 need "SHA256SUMS"
 need "SHA256SUMS.minisig"
-need "macos-15-intel"
+need "scripts/release-asset-gate.sh"
 
 if ! grep -q '^  asset-gate:' "$workflow"; then
   echo "check-release-assets: release.yml has no asset-gate job" >&2
@@ -35,4 +33,4 @@ fi
 if [ "$fail" -ne 0 ]; then
   exit 1
 fi
-echo "check-release-assets: OK (${linux}, ${arm}, ${intel}, SHA256SUMS, SHA256SUMS.minisig)"
+echo "check-release-assets: OK (${linux}, ${arm}, SHA256SUMS, SHA256SUMS.minisig)"

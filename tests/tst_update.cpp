@@ -168,8 +168,7 @@ private slots:
              QStringLiteral("zledger-0.3.0-Darwin.dmg"));
     QCOMPARE(packageAssetName(version, UpdatePlatform::MacOS, QStringLiteral("aarch64")),
              QStringLiteral("zledger-0.3.0-Darwin.dmg"));
-    QCOMPARE(packageAssetName(version, UpdatePlatform::MacOS, QStringLiteral("x86_64")),
-             QStringLiteral("zledger-0.3.0-Darwin-x86_64.dmg"));
+    QVERIFY(packageAssetName(version, UpdatePlatform::MacOS, QStringLiteral("x86_64")).isEmpty());
     QVERIFY(packageAssetName(version, UpdatePlatform::Linux, QStringLiteral("arm64")).isEmpty());
 
     LocalServer server;
@@ -180,12 +179,13 @@ private slots:
     const auto linux = selectPackageAsset(*release, UpdatePlatform::Linux, QStringLiteral("x86_64"));
     const auto arm = selectPackageAsset(*release, UpdatePlatform::MacOS, QStringLiteral("arm64"));
     const auto intel = selectPackageAsset(*release, UpdatePlatform::MacOS, QStringLiteral("x86_64"));
-    QVERIFY(linux && arm && intel);
+    QVERIFY(linux && arm);
+    QVERIFY(!intel);
     QCOMPARE(linux->name, packageAssetName(version, UpdatePlatform::Linux, QStringLiteral("x86_64")));
     QCOMPARE(arm->name, packageAssetName(version, UpdatePlatform::MacOS, QStringLiteral("arm64")));
-    QCOMPARE(intel->name, packageAssetName(version, UpdatePlatform::MacOS, QStringLiteral("x86_64")));
     QVERIFY(linux->name != arm->name);
-    QVERIFY(arm->name != intel->name);
+    QCOMPARE(expectedReleasePackages(version),
+             QStringList({QStringLiteral("zledger_0.3.0_amd64.deb"), QStringLiteral("zledger-0.3.0-Darwin.dmg")}));
   }
 
   void releaseWorkflowMatchesSelection() {
@@ -211,7 +211,7 @@ private slots:
       if (!current.isEmpty())
         jobs[current] += line + QLatin1Char('\n');
     }
-    for (const char *job : {"linux", "macos", "macos-intel", "asset-gate", "publish"})
+    for (const char *job : {"linux", "macos", "asset-gate", "publish"})
       QVERIFY2(jobs.contains(QString::fromLatin1(job)), job);
 
     struct Target {
@@ -222,9 +222,7 @@ private slots:
     };
     const QList<Target> targets = {
         {QStringLiteral("linux"), QStringLiteral("ubuntu-24.04"), UpdatePlatform::Linux, QStringLiteral("amd64")},
-        {QStringLiteral("macos"), QStringLiteral("macos-15"), UpdatePlatform::MacOS, QStringLiteral("arm64")},
-        {QStringLiteral("macos-intel"), QStringLiteral("macos-15-intel"), UpdatePlatform::MacOS,
-         QStringLiteral("x86_64")}};
+        {QStringLiteral("macos"), QStringLiteral("macos-15"), UpdatePlatform::MacOS, QStringLiteral("arm64")}};
 
     // Build a mock release from the packages each build job uploads.
     ReleaseInfo release;
@@ -255,9 +253,15 @@ private slots:
     }
 
     const QString gate = jobs.value(QStringLiteral("asset-gate"));
+    QVERIFY(gate.contains(QStringLiteral("scripts/release-asset-gate.sh dist \"$version\"")));
+    QFile gateScript(QStringLiteral(ZLEDGER_SOURCE_DIR "/scripts/release-asset-gate.sh"));
+    QVERIFY(gateScript.open(QIODevice::ReadOnly));
+    const QString gateText = QString::fromUtf8(gateScript.readAll());
+    QVERIFY(gateText.contains(QStringLiteral("check-macos-dmg.sh")));
     QStringList gateFiles;
-    const QRegularExpression gateFile(QStringLiteral("\"dist/zledger-release-([a-z0-9-]+)/([^\"]+)\""));
-    auto gateMatches = gateFile.globalMatch(gate);
+    const QRegularExpression gateFile(QStringLiteral("^(?:linux|mac)=\"zledger-release-([a-z0-9-]+)/([^\"]+)\"$"),
+                                      QRegularExpression::MultilineOption);
+    auto gateMatches = gateFile.globalMatch(gateText);
     while (gateMatches.hasNext()) {
       const auto m = gateMatches.next();
       QString name = m.captured(2);
@@ -300,7 +304,7 @@ private slots:
     QCOMPARE(gateFiles, selectedNames);
     QCOMPARE(published, expectedPublished);
 
-    QVERIFY(gate.contains(QStringLiteral("needs: [linux, macos, macos-intel]")));
+    QVERIFY(gate.contains(QStringLiteral("needs: [linux, macos]")));
     const QRegularExpression publishNeeds(QStringLiteral("^    needs:.*\\basset-gate\\b.*$"),
                                           QRegularExpression::MultilineOption);
     QVERIFY(publishNeeds.match(publish).hasMatch());
@@ -315,9 +319,14 @@ private slots:
     LocalServer server;
     QVERIFY(server.start());
     const QString version = QStringLiteral("0.3.0");
-    const QString missing = packageAssetName(version, UpdatePlatform::MacOS, QStringLiteral("x86_64"));
-    const auto release = ReleaseInfo::fromJson(releaseJson(version, server, true, true, {missing}));
+    auto release = ReleaseInfo::fromJson(releaseJson(version, server));
     QVERIFY(release);
+    QVERIFY(!selectPackageAsset(*release, UpdatePlatform::MacOS, QStringLiteral("x86_64")));
+    // Even a leftover Intel DMG from an older release is not offered.
+    ReleaseAsset legacy;
+    legacy.name = QStringLiteral("zledger-0.3.0-Darwin-x86_64.dmg");
+    legacy.url = QStringLiteral("https://example.com/zledger-0.3.0-Darwin-x86_64.dmg");
+    release->assets.append(legacy);
     QVERIFY(!selectPackageAsset(*release, UpdatePlatform::MacOS, QStringLiteral("x86_64")));
 
     QTemporaryDir dir;

@@ -64,7 +64,7 @@ UpdateTarget currentUpdateTarget();
 // Empty when zledger has no build for that combination.
 //   Linux amd64/x86_64: zledger_<version>_amd64.deb
 //   macOS arm64/aarch64: zledger-<version>-Darwin.dmg
-//   macOS x86_64: zledger-<version>-Darwin-x86_64.dmg
+//   macOS x86_64: no build
 QString packageAssetName(const QString &version, UpdatePlatform platform, const QString &arch);
 
 // Shared by the app and the tests. nullopt when the name is unsupported or
@@ -78,7 +78,7 @@ QString platformArchLabel(UpdatePlatform platform, const QString &arch);
 // "zledger vX.Y.Z has no build for <platform/arch>."
 QString missingBuildMessage(const QString &version, UpdatePlatform platform, const QString &arch);
 
-// The three package names a release must publish, for one version.
+// The two package names a release must publish, for one version.
 QStringList expectedReleasePackages(const QString &version);
 
 struct ChecksumResult {

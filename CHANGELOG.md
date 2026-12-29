@@ -4,6 +4,30 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] — 2026-12-29
+
+### Fixed
+
+- The macOS bundle check inspects the expected architecture slice with
+  `otool -L -arch`, confirms with `lipo` that every binary contains that slice,
+  and ignores the per-slice header lines `otool` prints for universal binaries.
+  The 0.3.1 release stopped at the release gate because those lines were read
+  as external links. That release published nothing.
+
+### Changed
+
+- Intel macOS builds were dropped. zledger now ships a Linux amd64 `.deb` and an
+  Apple Silicon `.dmg`. The updater tells users on macOS x86_64 that there is no
+  build for macOS x86_64.
+- CI and the release workflow use the same gate script,
+  `scripts/release-asset-gate.sh`. A release contains exactly four assets:
+  the `.deb`, the arm64 `.dmg`, `SHA256SUMS`, and `SHA256SUMS.minisig`.
+- `docs/DESIGN.md` records the guiding principle, goals, non-goals, and roadmap.
+
+### Added
+
+- A test with saved universal-binary `otool` output runs on Linux and macOS.
+
 ## [0.3.1] — 2026-12-28
 
 ### Fixed

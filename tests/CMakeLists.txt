@@ -40,3 +40,7 @@ add_test(NAME release_assets
   COMMAND ${CMAKE_SOURCE_DIR}/scripts/check-release-assets.sh)
 
 target_compile_definitions(tst_update PRIVATE ZLEDGER_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME macos_bundle_check
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test-macos-bundle.py")

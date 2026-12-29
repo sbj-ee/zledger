@@ -1,0 +1,10 @@
+/Volumes/zledger/zledger.app/Contents/Frameworks/QtCore.framework/Versions/A/QtCore (architecture arm64):
+	@rpath/QtCore.framework/Versions/A/QtCore (compatibility version 1.0.0, current version 1.0.0)
+	@executable_path/../Frameworks/libsodium.26.dylib (compatibility version 1.0.0, current version 1.0.0)
+	/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation (compatibility version 1.0.0, current version 1.0.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)
+/Volumes/zledger/zledger.app/Contents/Frameworks/QtCore.framework/Versions/A/QtCore (architecture x86_64):
+	@rpath/QtCore.framework/Versions/A/QtCore (compatibility version 1.0.0, current version 1.0.0)
+	@executable_path/../Frameworks/libsodium.26.dylib (compatibility version 1.0.0, current version 1.0.0)
+	/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation (compatibility version 1.0.0, current version 1.0.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)

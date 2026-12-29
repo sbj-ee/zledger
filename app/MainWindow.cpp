@@ -81,15 +81,17 @@ void addOpeningRow(QTableWidget *t, const Account &a, const QVector<QDate> &date
     if (beforeOpening(a, dates.at(i))) {
       const int descriptionColumn = bank ? 3 : 2;
       auto *description = t->item(i, descriptionColumn);
-      const QString original = description->text();
-      description->setText(original.isEmpty()
-                               ? QStringLiteral("⚠ ") + before
-                               : QStringLiteral("⚠ ") + before + QStringLiteral(" — ") + original);
+      // Keep the original description; the delegate draws a short marker before it.
+      description->setData(theme::kPreOpeningMarkerRole, true);
       delete t->takeItem(i, bank ? 9 : 10);
       t->setItem(i, bank ? 9 : 10, ro(QStringLiteral("—"), Qt::AlignRight | Qt::AlignVCenter));
       const QString tip = QStringLiteral("Dated before the opening balance on %1: %2. "
                                          "The opening balance already includes this entry.")
                               .arg(a.openingDate.toString(Qt::ISODate), before);
+      const QString originalDescription = description->text();
+      description->setData(Qt::AccessibleTextRole,
+                           theme::preOpeningMarker() + QStringLiteral(": ") + before +
+                               (originalDescription.isEmpty() ? QString() : QStringLiteral(" — ") + originalDescription));
       for (int c = 0; c < t->columnCount(); ++c) {
         if (auto *item = t->item(i, c)) {
           item->setData(theme::kPreOpeningRole, true);
@@ -180,7 +182,7 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
     : QMainWindow(parent), m_db(db), m_quotes(quotes) {
   theme::apply(this);
   setWindowTitle(QStringLiteral("zledger %1 — Summary").arg(QLatin1String(kVersionString)));
-  resize(1180, 680);
+  resize(1440, 800);
 
   auto *accountMenu = menuBar()->addMenu(QStringLiteral("&Account"));
   auto *newAccountAction = accountMenu->addAction(QStringLiteral("&New Account…"));
@@ -306,7 +308,7 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   splitter->addWidget(m_sidebar);
   splitter->addWidget(m_pages);
   splitter->setStretchFactor(1, 1);
-  splitter->setSizes({180, 1000});
+  splitter->setSizes({theme::scaled(200), 1240});
   setCentralWidget(splitter);
 
   m_sidebar->setContextMenuPolicy(Qt::CustomContextMenu);

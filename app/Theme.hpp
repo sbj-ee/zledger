@@ -41,6 +41,9 @@ void stepFontSize(int steps);
 
 inline constexpr int kPreOpeningRole = Qt::UserRole + 3;
 inline constexpr int kOpeningRole = Qt::UserRole + 4;
+// Marks the description cell that shows the short pre-opening marker.
+inline constexpr int kPreOpeningMarkerRole = Qt::UserRole + 5;
+inline QString preOpeningMarker() { return QStringLiteral("Not in balance"); }
 
 QColor ink(Cents amount);
 QColor accountAccent(bool bank);

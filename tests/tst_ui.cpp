@@ -21,6 +21,8 @@
 #include <QTimer>
 
 #include <QAction>
+#include <QFontMetrics>
+#include <QScrollBar>
 #include <QDir>
 #include <QFontInfo>
 #include <QSettings>
@@ -828,11 +830,16 @@ private slots:
         auto *action = w.findChild<QAction *>(name);
         QVERIFY(action);
         action->trigger();
+        if (size.first == theme::FontSize::Large)
+          w.resize(1920, 1000);
+        else
+          w.resize(1440, 800);
         w.sidebar()->setCurrentRow(0);
         QTest::qWait(30);
         QVERIFY(w.grab().save(shots + QStringLiteral("/summary-") + size.second + QStringLiteral(".png")));
       }
       w.findChild<QAction *>(QStringLiteral("fontSizeMedium"))->trigger();
+      w.resize(1440, 800);
       w.sidebar()->setCurrentRow(2);
       QTest::qWait(30);
       QVERIFY(w.grab().save(shots + QStringLiteral("/brokerage-medium.png")));
@@ -1182,8 +1189,9 @@ private slots:
     t = bankTable();
     QCOMPARE(t->rowCount(), 5);
     QCOMPARE(t->property("openingRow").toInt(), 1);
-    QVERIFY(t->item(0, 3)->text().startsWith(QStringLiteral("⚠")));
-    QVERIFY(t->item(0, 3)->text().contains(QStringLiteral("before opening date, not in balance")));
+    QCOMPARE(t->item(0, 3)->text(), QStringLiteral("Earlier purchase"));
+    QVERIFY(t->item(0, 3)->data(theme::kPreOpeningMarkerRole).toBool());
+    QVERIFY(t->item(0, 3)->toolTip().contains(QStringLiteral("before opening date, not in balance")));
     QCOMPARE(t->item(0, 9)->text(), QStringLiteral("—"));
     QVERIFY(t->item(0, 0)->toolTip().contains(QStringLiteral("before opening date, not in balance")));
     QCOMPARE(t->item(1, 9)->text(), formatCents(100000));
@@ -1226,7 +1234,8 @@ private slots:
     auto *bt = w.pages()->widget(2)->findChild<QTableWidget *>(QStringLiteral("brokerageEntries"));
     QVERIFY(bt);
     QCOMPARE(bt->rowCount(), 3);
-    QVERIFY(bt->item(0, 2)->text().contains(QStringLiteral("before opening date, not in balance")));
+    QVERIFY(bt->item(0, 2)->data(theme::kPreOpeningMarkerRole).toBool());
+    QVERIFY(bt->item(0, 2)->toolTip().contains(QStringLiteral("before opening date, not in balance")));
     QCOMPARE(bt->item(0, 10)->text(), QStringLiteral("—"));
     QCOMPARE(bt->item(1, 1)->text(), QStringLiteral("Opening balance, 2026-12-31"));
     QCOMPARE(bt->item(1, 10)->text(), formatCents(200000));
@@ -1274,14 +1283,78 @@ private slots:
     w.refresh();
     w.sidebar()->setCurrentRow(1);
     const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
-    if (!shots.isEmpty()) {
-      QDir().mkpath(shots);
-      w.statusBar()->clearMessage();
-      QTest::qWait(30);
-      QVERIFY(w.grab().save(shots + QStringLiteral("/account-opening-balance.png")));
-      w.sidebar()->setCurrentRow(2);
-      QTest::qWait(30);
-      QVERIFY(w.grab().save(shots + QStringLiteral("/brokerage-opening-balance.png")));
+    QCOMPARE(w.size(), QSize(1440, 800));
+    struct ResetFont {
+      ~ResetFont() { theme::setFontSize(theme::FontSize::Medium); }
+    } reset;
+    const QList<QPair<theme::FontSize, QString>> sizes = {
+        {theme::FontSize::Small, QStringLiteral("small")},
+        {theme::FontSize::Medium, QStringLiteral("medium")},
+        {theme::FontSize::Large, QStringLiteral("large")}};
+    for (const auto &size : sizes) {
+      const QString action = QStringLiteral("fontSize") + size.second.left(1).toUpper() + size.second.mid(1);
+      w.findChild<QAction *>(action)->trigger();
+      // Large text is checked on a full-HD-sized window; the others use the default size.
+      if (size.first == theme::FontSize::Large)
+        w.resize(1920, 1000);
+      else
+        w.resize(1440, 800);
+      for (int page = 1; page <= 2; ++page) {
+        w.sidebar()->setCurrentRow(page);
+        w.statusBar()->clearMessage();
+        QTest::qWait(30);
+        const bool bankPage = page == 1;
+        auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(
+            bankPage ? QStringLiteral("bankEntries") : QStringLiteral("brokerageEntries"));
+        QVERIFY(table);
+        int totalWidth = 0;
+        for (int c = 0; c < table->columnCount(); ++c) {
+          totalWidth += table->columnWidth(c);
+          QFont headerFont = theme::font();
+          headerFont.setBold(true);
+          const QString title = table->horizontalHeaderItem(c)->text();
+          QVERIFY2(table->columnWidth(c) >= QFontMetrics(headerFont).horizontalAdvance(title) + 2 * theme::scaled(5),
+                   qPrintable(title));
+          for (int row = 0; row < table->rowCount(); ++row) {
+            const auto *item = table->item(row, c);
+            if (!item)
+              continue;
+            const QFontMetrics metrics(item->data(theme::kOpeningRole).toBool() ? headerFont : theme::font());
+            int needed = 0;
+            if (item->data(theme::kPreOpeningMarkerRole).toBool()) {
+              needed = qMax(8, metrics.ascent() - theme::scaled(2)) + theme::scaled(5) +
+                       metrics.horizontalAdvance(theme::preOpeningMarker());
+            } else if (item->data(theme::kOpeningRole).toBool() && c == 1) {
+              int spanned = 0;
+              for (int k = 0; k < table->columnSpan(row, c); ++k)
+                spanned += table->columnWidth(c + k);
+              QVERIFY(spanned >= metrics.horizontalAdvance(item->text()) + 2 * theme::scaled(5));
+              continue;
+            } else if (c != (bankPage ? 3 : 2) && title != QLatin1String("Notes")) {
+              needed = metrics.horizontalAdvance(item->text());
+            }
+            const QString message = QStringLiteral("%1, %2, row %3, column %4: '%5' needs %6, has %7")
+                                        .arg(size.second, table->objectName())
+                                        .arg(row).arg(c).arg(item->text()).arg(needed)
+                                        .arg(table->columnWidth(c));
+            QVERIFY2(table->columnWidth(c) >= needed + (needed > 0 ? 2 * theme::scaled(5) : 0),
+                     qPrintable(message));
+          }
+        }
+        const QString message = QStringLiteral("%1 %2: columns need %3, viewport is %4")
+                                    .arg(size.second, table->objectName())
+                                    .arg(totalWidth).arg(table->viewport()->width());
+        QVERIFY2(totalWidth <= table->viewport()->width(), qPrintable(message));
+        QCOMPARE(table->horizontalScrollBar()->maximum(), 0);
+        if (!shots.isEmpty()) {
+          QDir().mkpath(shots);
+          QString file = bankPage ? QStringLiteral("/account-opening-balance")
+                                  : QStringLiteral("/brokerage-opening-balance");
+          if (size.first != theme::FontSize::Medium)
+            file += QLatin1Char('-') + size.second;
+          QVERIFY(w.grab().save(shots + file + QStringLiteral(".png")));
+        }
+      }
     }
   }
 

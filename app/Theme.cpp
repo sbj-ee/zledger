@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLayout>
+#include <QPolygonF>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
@@ -91,13 +92,22 @@ protected:
   }
 };
 
+// Width of the drawn warning icon, the short marker, and its gap.
+int markerIconSize() { return qMax(8, QFontMetrics(font()).ascent() - px(2)); }
+
+int markerWidth(const QFont &f) {
+  const QFontMetrics metrics(f);
+  return markerIconSize() + px(5) + metrics.horizontalAdvance(preOpeningMarker());
+}
+
 // QTableWidget that continues the ruled lines below its last row.
 class LedgerTable : public QTableWidget {
 public:
   LedgerTable(int rows, int columns, QWidget *parent) : QTableWidget(rows, columns, parent) {}
 
-  void setMinimums(const QList<int> &minimums, int description) {
+  void setMinimums(const QList<int> &minimums, const QList<int> &compact, int description) {
     m_minimums = minimums;
+    m_compact = compact;
     m_description = description;
     distribute();
   }
@@ -112,6 +122,7 @@ protected:
 
 private:
   QList<int> m_minimums;
+  QList<int> m_compact;
   int m_description = -1;
   bool m_distributing = false;
 
@@ -122,6 +133,32 @@ private:
     int total = 0;
     for (int w : m_minimums)
       total += w;
+    if (total > viewport()->width() && m_compact.size() == m_minimums.size()) {
+      // Only free-text columns shrink. Numeric columns keep their full content.
+      int reducible = 0;
+      for (int c = 0; c < m_minimums.size(); ++c)
+        reducible += m_minimums.at(c) - m_compact.at(c);
+      const int deficit = qMin(total - viewport()->width(), reducible);
+      QList<int> widths = m_minimums;
+      int removed = 0;
+      for (int c = 0; c < widths.size(); ++c) {
+        const int room = m_minimums.at(c) - m_compact.at(c);
+        if (room <= 0 || reducible <= 0)
+          continue;
+        const int take = qMin(room, static_cast<int>(static_cast<qint64>(deficit) * room / reducible));
+        widths[c] -= take;
+        removed += take;
+      }
+      for (int c = 0; c < widths.size() && removed < deficit; ++c) {
+        const int take = qMin(widths.at(c) - m_compact.at(c), deficit - removed);
+        widths[c] -= take;
+        removed += take;
+      }
+      for (int c = 0; c < widths.size() && c < columnCount(); ++c)
+        setColumnWidth(c, widths.at(c));
+      m_distributing = false;
+      return;
+    }
     const int available = qMax(0, viewport()->width() - total);
     // First separate the columns a little, then give spare room to Description and Notes.
     const int columns = static_cast<int>(m_minimums.size());
@@ -539,23 +576,45 @@ void fitRegisterColumns(QTableWidget *table, int description) {
   const QFont cellFont = font();
   const QFontMetrics cells(cellFont);
   const QFontMetrics titles(header->headerFont());
+  QFont boldFont = cellFont;
+  boldFont.setBold(true);
+  const QFontMetrics bold(boldFont);
   QList<int> minimums;
+  QList<int> compact;
+  const QStringList monetary = {QStringLiteral("Amount"), QStringLiteral("Cash Amount"),
+                                QStringLiteral("Balance")};
+  const int padding = 2 * px(5) + 4;
+  auto textWidth = [](const QFontMetrics &metrics, const QString &text) {
+    return qMax(metrics.horizontalAdvance(text), metrics.boundingRect(text).width());
+  };
   for (int c = 0; c < table->columnCount(); ++c) {
     const QString title = table->horizontalHeaderItem(c) ? table->horizontalHeaderItem(c)->text() : QString();
-    int width = titles.horizontalAdvance(title) + px(12);
+    const bool flexible = c == description || title == QLatin1String("Notes");
+    int width = textWidth(titles, title) + padding;
     if (c == 0)
-      width = qMax(width, cells.horizontalAdvance(QStringLiteral("2026-12-28")) + px(12));
+      width = qMax(width, textWidth(bold, QStringLiteral("2026-12-28")) + padding);
+    if (monetary.contains(title))
+      width = qMax(width, textWidth(bold, QStringLiteral("$0,000.00")) + padding);
+    int flexibleMinimum = width;
     for (int row = 0; row < table->rowCount(); ++row) {
       const auto *item = table->item(row, c);
       if (!item || item->data(Qt::CheckStateRole).isValid())
         continue;
-      const QFontMetrics &metrics = item->data(kOpeningRole).toBool() ? titles : cells;
-      int content = metrics.horizontalAdvance(item->text()) + px(12);
+      const QFontMetrics &metrics = item->data(kOpeningRole).toBool() ? bold : cells;
+      int content = textWidth(metrics, item->text()) + padding;
       // The opening label spans several columns.
       if (item->data(kOpeningRole).toBool() && c == 1)
         continue;
+      if (item->data(kPreOpeningMarkerRole).toBool()) {
+        const int marker = markerWidth(cellFont) + padding;
+        flexibleMinimum = qMax(flexibleMinimum, marker);
+        if (!item->text().isEmpty())
+          content += markerWidth(cellFont) + cells.horizontalAdvance(QStringLiteral(" — "));
+        else
+          content = marker;
+      }
       // Long free text may elide; keep it available as a tooltip.
-      if (c == description || title == QLatin1String("Notes")) {
+      if (flexible) {
         if (item->data(kPreOpeningRole).toBool()) {
           if (!item->text().isEmpty())
             table->item(row, c)->setToolTip(item->text() + QLatin1Char('\n') + item->toolTip());
@@ -563,12 +622,38 @@ void fitRegisterColumns(QTableWidget *table, int description) {
           table->item(row, c)->setToolTip(item->text());
         }
         content = qMin(content, c == description ? px(220) : px(160));
+        if (item->data(kPreOpeningMarkerRole).toBool())
+          content = qMax(content, flexibleMinimum);
       }
       width = qMax(width, content);
     }
-    minimums << width;
+    minimums << qMax(width, table->horizontalHeader()->minimumSectionSize());
+    // Description and Notes may shrink, but never below their header or the marker.
+    if (flexible) {
+      int lower = c == description ? qMax(flexibleMinimum, px(60)) : flexibleMinimum;
+      compact << qMin(minimums.last(), lower);
+    } else {
+      compact << minimums.last();
+    }
   }
-  ledger->setMinimums(minimums, description);
+
+  // Keep the combined opening-label columns wide enough for the whole label.
+  const int opening = table->property("openingRow").isValid() ? table->property("openingRow").toInt() : -1;
+  if (opening >= 0 && table->item(opening, 1)) {
+    const int span = qMax(1, table->columnSpan(opening, 1));
+    const int needed = textWidth(bold, table->item(opening, 1)->text()) + padding;
+    for (QList<int> *list : {&minimums, &compact}) {
+      int available = 0;
+      for (int c = 1; c < 1 + span && c < list->size(); ++c)
+        available += list->at(c);
+      if (available < needed && description >= 1 && description < 1 + span)
+        (*list)[description] += needed - available;
+    }
+    // The compact opening label may need less than the wider description beyond the span.
+    for (int c = 0; c < minimums.size(); ++c)
+      minimums[c] = qMax(minimums.at(c), compact.at(c));
+  }
+  ledger->setMinimums(minimums, compact, description);
 }
 
 void repolish(QWidget *widget) { resetStyle(widget); }
@@ -616,8 +701,39 @@ void LedgerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
                                   view->objectName() == QLatin1String("brokerageEntries"));
     const int pad = compact ? px(5) : px(8);
     const QRect textRect = r.adjusted(pad, 0, -pad, 0);
+    if (index.data(kPreOpeningMarkerRole).toBool()) {
+      const int icon = markerIconSize();
+      const double top = r.center().y() - icon / 2.0;
+      const double left = textRect.left();
+      painter->setRenderHint(QPainter::Antialiasing, true);
+      painter->setPen(Qt::NoPen);
+      painter->setBrush(kRed);
+      painter->drawPolygon(QPolygonF({QPointF(left + icon / 2.0, top), QPointF(left + icon, top + icon),
+                                      QPointF(left, top + icon)}));
+      QPen mark(kPaper);
+      mark.setWidthF(qMax(1.0, icon / 9.0));
+      mark.setCapStyle(Qt::RoundCap);
+      painter->setPen(mark);
+      painter->drawLine(QPointF(left + icon / 2.0, top + icon * 0.38),
+                        QPointF(left + icon / 2.0, top + icon * 0.66));
+      painter->drawPoint(QPointF(left + icon / 2.0, top + icon * 0.82));
+      painter->setRenderHint(QPainter::Antialiasing, false);
+      painter->setPen(kRed);
+      const QRect labelRect = textRect.adjusted(icon + px(5), 0, 0, 0);
+      // The marker is always drawn in full; only the description can be shortened.
+      painter->drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter, preOpeningMarker());
+      if (!opt.text.isEmpty()) {
+        const QRect rest = textRect.adjusted(markerWidth(opt.font), 0, 0, 0);
+        if (rest.width() > opt.fontMetrics.horizontalAdvance(QStringLiteral(" — …"))) {
+          const QString description = QStringLiteral(" — ") + opt.text;
+          painter->drawText(rest, Qt::AlignLeft | Qt::AlignVCenter,
+                            opt.fontMetrics.elidedText(description, Qt::ElideRight, rest.width()));
+        }
+      }
+    } else {
     const QString text = opt.fontMetrics.elidedText(opt.text, opt.textElideMode, qMax(0, textRect.width()));
     painter->drawText(textRect, static_cast<int>(opt.displayAlignment), text);
+    }
   }
 
   painter->setPen(kRule);

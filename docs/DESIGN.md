@@ -144,9 +144,14 @@ The register has a fixed "Opening balance, <date>" row. Running balances start
 from it. Only entries dated on or after the opening balance date count toward
 running balances, bank value, brokerage cash, holdings, cost basis, and the
 Summary. Entries dated before it are saved with a non-blocking warning and
-remain visible above the opening row, marked "before opening date, not in
-balance". They are not added to any balance because the opening balance already
-includes them.
+remain visible above the opening row, marked with a warning icon and "Not in
+balance". The tooltip and warning explain that the entry is before the opening
+date and not in the balance. They are not added to any balance because the
+opening balance already includes them.
+
+Register columns fit their headers and contents at every font size. Date,
+numeric, and other fixed columns keep that width; Description and Notes take
+the remaining space or shrink first when the window is narrow.
 
 ### Migration to schema 2
 

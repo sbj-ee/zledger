@@ -60,3 +60,4 @@ qt_add_resources(tst_idle tst_idle_icons
   BASE ${CMAKE_SOURCE_DIR}/assets
   PREFIX /zledger
   FILES ${ZLEDGER_TEST_ICONS})
+zledger_test(tst_backup)

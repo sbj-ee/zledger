@@ -5,8 +5,12 @@
 #include "QuoteService.hpp"
 #include "Theme.hpp"
 #include "Editors.hpp"
+#include "Backup.hpp"
+#include "BackupDialogs.hpp"
+#include "Auth.hpp"
 
 #include <QComboBox>
+#include <QGroupBox>
 #include <QContextMenuEvent>
 #include <QFile>
 #include <QMenu>
@@ -1517,6 +1521,159 @@ private slots:
     QCOMPARE(cash->placeholderText(), QStringLiteral("Optional override"));
   }
 
+
+  void backupMenuItemsAndSettingsSection() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("ledger.sqlite");
+    Database db;
+    db.attachEncryptedPath(path);
+    AuthManager auth(db);
+    const QString password = QStringLiteral("synthetic ui password");
+    QVERIFY(auth.setUp(password));
+    QCOMPARE(auth.signIn(password, QString(), 1000), SignInResult::Ok);
+    db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 250000, 0, QDate(2026, 12, 31)});
+
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    BackupScheduler scheduler(db);
+    scheduler.setHomeForTests(dir.filePath("home"));
+    w.setBackupScheduler(&scheduler);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+    QMenu *account = nullptr;
+    for (QAction *top : w.menuBar()->actions())
+      if (top->text() == QStringLiteral("&Account"))
+        account = top->menu();
+    QVERIFY(account);
+    QCOMPARE(w.menuBar()->actions().first()->text(), QStringLiteral("&Account"));
+    auto *backupNow = w.findChild<QAction *>(QStringLiteral("backUpNowAction"));
+    auto *restore = w.findChild<QAction *>(QStringLiteral("restoreBackupAction"));
+    QVERIFY(backupNow && restore);
+    QVERIFY(account->actions().contains(backupNow));
+    QVERIFY(account->actions().contains(restore));
+    QCOMPARE(backupNow->text(), QStringLiteral("&Back Up Now"));
+    QCOMPARE(restore->text(), QStringLiteral("&Restore from Backup…"));
+
+    backupNow->trigger();
+    QCOMPARE(scheduler.backupsWritten(), 1);
+    const QString folder = dir.filePath("home/Box/zledger-backups");
+    QCOMPARE(QDir(folder).entryList(QDir::Files).size(), 1);
+
+    const theme::FontSize original = theme::fontSize();
+    for (const auto size : {theme::FontSize::Medium, theme::FontSize::Large}) {
+      theme::setFontSize(size);
+      w.showSettings();
+      auto *dialog = w.findChild<QDialog *>(QStringLiteral("settingsDialog"));
+      QVERIFY(dialog);
+      auto *section = dialog->findChild<QGroupBox *>(QStringLiteral("backupSettings"));
+      QVERIFY(section);
+      auto *folderEdit = section->findChild<QLineEdit *>(QStringLiteral("backupFolder"));
+      QVERIFY(folderEdit);
+      Q_UNUSED(folder);
+      QCOMPARE(folderEdit->text(), QDir::homePath() + QStringLiteral("/Box/zledger-backups"));
+      QVERIFY(section->findChild<QPushButton *>(QStringLiteral("backupFolderChoose")));
+      QVERIFY(section->findChild<QPushButton *>(QStringLiteral("settingsBackUpNow")));
+      auto *last = section->findChild<QLabel *>(QStringLiteral("backupLastTime"));
+      QVERIFY(last);
+      QVERIFY(last->text() != QStringLiteral("Never"));
+      auto *warning = section->findChild<QLabel *>(QStringLiteral("backupPasswordWarning"));
+      QVERIFY(warning);
+      QCOMPARE(warning->text(), Backup::passwordWarning());
+      QVERIFY(warning->text().contains(QStringLiteral("cannot be opened or recovered")));
+      QVERIFY(warning->text().contains(QStringLiteral("nobody can reset it")));
+      QTest::qWait(50);
+      QVERIFY(warning->width() <= section->width());
+      const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
+      if (!shots.isEmpty()) {
+        QDir().mkpath(shots);
+        QVERIFY(dialog->grab().save(shots + QStringLiteral("/backup-settings-%1.png")
+                                              .arg(size == theme::FontSize::Large ? "large" : "medium")));
+      }
+      dialog->close();
+      QTest::qWait(20);
+    }
+    theme::setFontSize(original);
+  }
+
+  void restoreConfirmationShowsSummaryAndWarning() {
+    Backup::Summary s;
+    s.header.createdUtc = QDateTime(QDate(2027, 1, 5), QTime(14, 30), QTimeZone::UTC);
+    s.header.appVersion = QStringLiteral("0.4.0");
+    s.header.schemaVersion = Database::kSchemaVersion;
+    s.accounts = 3;
+    s.entries = 42;
+    s.grandTotal = 123456789;
+    const theme::FontSize original = theme::fontSize();
+    for (const auto size : {theme::FontSize::Medium, theme::FontSize::Large}) {
+      theme::setFontSize(size);
+      QDialog *dialog = makeRestoreConfirmDialog(nullptr, s);
+      dialog->show();
+      QVERIFY(QTest::qWaitForWindowExposed(dialog));
+      QCOMPARE(dialog->findChild<QLabel *>(QStringLiteral("restoreAccounts"))->text(), QStringLiteral("3"));
+      QCOMPARE(dialog->findChild<QLabel *>(QStringLiteral("restoreEntries"))->text(), QStringLiteral("42"));
+      QCOMPARE(dialog->findChild<QLabel *>(QStringLiteral("restoreTotal"))->text(), QStringLiteral("$1,234,567.89"));
+      QCOMPARE(dialog->findChild<QLabel *>(QStringLiteral("restoreAppVersion"))->text(), QStringLiteral("zledger 0.4.0"));
+      auto *warning = dialog->findChild<QLabel *>(QStringLiteral("backupPasswordWarning"));
+      QVERIFY(warning);
+      QCOMPARE(warning->text(), Backup::passwordWarning());
+      auto *button = dialog->findChild<QPushButton *>(QStringLiteral("restoreConfirmButton"));
+      QVERIFY(button);
+      QVERIFY(!button->isDefault());
+      QTest::qWait(50);
+      for (const char *name : {"restoreReplaceNote", "backupPasswordWarning"}) {
+        auto *label = dialog->findChild<QLabel *>(QLatin1String(name));
+        QVERIFY(label->wordWrap());
+        QVERIFY2(label->height() >= label->heightForWidth(label->width()), name);
+      }
+      const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
+      if (!shots.isEmpty()) {
+        QDir().mkpath(shots);
+        const QString tag = size == theme::FontSize::Large ? QStringLiteral("large") : QStringLiteral("medium");
+        QVERIFY(dialog->grab().save(shots + QStringLiteral("/restore-confirmation-%1.png").arg(tag)));
+        QVERIFY(warning->grab().save(shots + QStringLiteral("/backup-warning-%1.png").arg(tag)));
+      }
+      delete dialog;
+    }
+    theme::setFontSize(original);
+  }
+
+  void restoreReloadsWindowWithRestoredLedger() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("ledger.sqlite");
+    Database db;
+    db.attachEncryptedPath(path);
+    AuthManager auth(db);
+    const QString password = QStringLiteral("synthetic ui password");
+    QVERIFY(auth.setUp(password));
+    QCOMPARE(auth.signIn(password, QString(), 1000), SignInResult::Ok);
+    const auto checking = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 250000, 0, QDate(2026, 12, 31)});
+    QVERIFY(checking.has_value());
+    QString written;
+    QVERIFY(Backup::writeBackup(db, dir.filePath("backups"), QDateTime::currentDateTime(), QStringLiteral("0.4.0"), &written));
+    db.addAccount({0, QStringLiteral("Sample Savings"), AccountType::Bank, 100000, 1, QDate(2026, 12, 31)});
+
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QCOMPARE(w.summaryTable()->rowCount(), 2);
+    w.showAccount(*checking);
+
+    auto opened = Backup::openBackup(written, password);
+    QCOMPARE(opened.reason, Backup::Reason::Ok);
+    const auto r = Backup::restore(db, opened, password, QDateTime::currentDateTime());
+    QVERIFY2(r.ok, qPrintable(r.error));
+    opened.wipe();
+    w.refresh();
+    w.showSummary();
+    QCOMPARE(w.summaryTable()->rowCount(), 1);
+    QCOMPARE(w.summaryTable()->item(0, 0)->text(), QStringLiteral("Sample Checking"));
+    QCOMPARE(w.pages()->currentIndex(), 0);
+    QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Total = $2,500.00"));
+  }
 };
 
 QTEST_MAIN(TstUi)

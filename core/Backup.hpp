@@ -69,6 +69,8 @@ public:
   static bool isBackupFileName(const QString &name);
   // Timestamp from the file name, local time; invalid if the name doesn't match.
   static QDateTime fileNameTime(const QString &name);
+  // Collision suffix parsed from the name: 1 when there is none.
+  static int fileNameSuffix(const QString &name);
 
   // Builds the encrypted backup bytes from a consistent snapshot.
   static bool makeBackupBytes(Database &db, const QDateTime &createdUtc, const QString &appVersion, QByteArray &out,
@@ -112,6 +114,11 @@ public:
 
   static constexpr const char *kFolderSetting = "backup_folder";
   static constexpr const char *kLastBackupSetting = "backup_last_utc";
+  static constexpr const char *kFingerprintSetting = "backup_fingerprint";
+  // Hash of the ledger content, ignoring the backup_* settings themselves.
+  static QString contentFingerprint(Database &db);
+  // True if the ledger changed since the last successful backup (or none yet).
+  static bool changedSinceLastBackup(Database &db);
   static QDateTime lastBackupUtc(Database &db);
   static bool dailyBackupDue(Database &db, const QDateTime &nowUtc);
 
@@ -132,7 +139,8 @@ public:
   bool backUpNow(QString *writtenPath = nullptr, QString *error = nullptr);
   // Backs up if the last backup is more than 24 hours old (or never made).
   bool runDailyIfDue();
-  // Called before the ledger is saved and closed on quit or lock.
+  // Called before the ledger is saved and closed on quit or lock. Backs up
+  // only if the ledger changed since the last successful backup.
   bool backupBeforeClose();
   void start();
   int backupsWritten() const { return m_written; }

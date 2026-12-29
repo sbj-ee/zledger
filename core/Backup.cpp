@@ -9,6 +9,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QSqlQuery>
+#include <QSqlRecord>
+#include <QVariant>
+#include <algorithm>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTimeZone>
@@ -33,7 +37,7 @@ constexpr quint64 kMem = crypto_pwhash_MEMLIMIT_INTERACTIVE;
 
 const QRegularExpression &namePattern() {
   static const QRegularExpression re(
-      QStringLiteral("^zledger-([0-9]{8})-([0-9]{6})(?:-([2-9]|[1-9][0-9]+))?\\.zledger-backup$"));
+      QStringLiteral("^zledger-([0-9]{8})-([0-9]{6})-([0-9]{3})(?:-([2-9]|[1-9][0-9]+))?\\.zledger-backup$"));
   return re;
 }
 
@@ -113,7 +117,7 @@ void Backup::Opened::wipe() {
 }
 
 QString Backup::fileName(const QDateTime &localTime) {
-  return QStringLiteral("zledger-%1.zledger-backup").arg(localTime.toString(QStringLiteral("yyyyMMdd-HHmmss")));
+  return QStringLiteral("zledger-%1.zledger-backup").arg(localTime.toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")));
 }
 
 QDateTime Backup::fileNameTime(const QString &name) {
@@ -121,13 +125,71 @@ QDateTime Backup::fileNameTime(const QString &name) {
   if (!m.hasMatch())
     return {};
   const QDate d = QDate::fromString(m.captured(1), QStringLiteral("yyyyMMdd"));
-  const QTime t = QTime::fromString(m.captured(2), QStringLiteral("HHmmss"));
+  QTime t = QTime::fromString(m.captured(2), QStringLiteral("HHmmss"));
   if (!d.isValid() || !t.isValid())
     return {};
+  t = t.addMSecs(m.captured(3).toInt());
   return QDateTime(d, t, QTimeZone::LocalTime);
 }
 
 bool Backup::isBackupFileName(const QString &name) { return fileNameTime(name).isValid(); }
+
+int Backup::fileNameSuffix(const QString &name) {
+  const auto m = namePattern().match(name);
+  if (!m.hasMatch())
+    return 0;
+  return m.captured(4).isEmpty() ? 1 : m.captured(4).toInt();
+}
+
+QString Backup::contentFingerprint(Database &db) {
+  if (!db.isOpen())
+    return {};
+  crypto_generichash_state st;
+  crypto_generichash_init(&st, nullptr, 0, 32);
+  auto add = [&](const QByteArray &b) {
+    const quint64 n = static_cast<quint64>(b.size());
+    crypto_generichash_update(&st, reinterpret_cast<const unsigned char *>(&n), sizeof n);
+    crypto_generichash_update(&st, reinterpret_cast<const unsigned char *>(b.constData()),
+                              static_cast<unsigned long long>(b.size()));
+  };
+  add(QByteArray::number(db.schemaVersion()));
+  const QStringList tables = {QStringLiteral("accounts"),        QStringLiteral("bank_entries"),
+                              QStringLiteral("transfers"),      QStringLiteral("brokerage_entries"),
+                              QStringLiteral("quotes"),         QStringLiteral("price_history"),
+                              QStringLiteral("price_gap_checks"), QStringLiteral("auth_user"),
+                              QStringLiteral("settings")};
+  for (const QString &table : tables) {
+    add(table.toUtf8());
+    QString sql = QStringLiteral("SELECT * FROM %1 ORDER BY rowid").arg(table);
+    if (table == QLatin1String("settings"))
+      sql = QStringLiteral("SELECT key, value FROM settings WHERE key NOT LIKE 'backup!_%' ESCAPE '!' ORDER BY key");
+    else if (table == QLatin1String("price_history") || table == QLatin1String("price_gap_checks"))
+      sql = QStringLiteral("SELECT * FROM %1 ORDER BY 1, 2, 3").arg(table);
+    else if (table == QLatin1String("quotes"))
+      sql = QStringLiteral("SELECT * FROM quotes ORDER BY symbol");
+    QSqlQuery q(db.db());
+    if (!q.exec(sql))
+      continue;
+    const int cols = q.record().count();
+    while (q.next()) {
+      for (int c = 0; c < cols; ++c) {
+        const QVariant v = q.value(c);
+        add(v.isNull() ? QByteArray("N") : QByteArray("V") + v.toByteArray());
+      }
+      add(QByteArray("R"));
+    }
+  }
+  unsigned char out[32];
+  crypto_generichash_final(&st, out, sizeof out);
+  return QString::fromLatin1(QByteArray(reinterpret_cast<char *>(out), 32).toHex());
+}
+
+bool Backup::changedSinceLastBackup(Database &db) {
+  if (!db.isOpen())
+    return false;
+  const QString saved = db.setting(QLatin1String(kFingerprintSetting));
+  return saved.isEmpty() || saved != contentFingerprint(db);
+}
 
 bool Backup::makeBackupBytes(Database &db, const QDateTime &createdUtc, const QString &appVersion, QByteArray &out,
                              QString *error) {
@@ -201,7 +263,7 @@ bool Backup::writeBackup(Database &db, const QString &folder, const QDateTime &n
   if (!makeBackupBytes(db, nowLocal.toUTC(), appVersion, bytes, error))
     return false;
 
-  const QString base = QStringLiteral("zledger-%1").arg(nowLocal.toString(QStringLiteral("yyyyMMdd-HHmmss")));
+  const QString base = QStringLiteral("zledger-%1").arg(nowLocal.toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")));
   QString path = QDir(folder).filePath(base + QLatin1String(kSuffix));
   for (int n = 2; QFileInfo::exists(path) || QFileInfo(path).isSymLink(); ++n)
     path = QDir(folder).filePath(QStringLiteral("%1-%2%3").arg(base).arg(n).arg(QLatin1String(kSuffix)));
@@ -397,12 +459,14 @@ Backup::RestoreResult Backup::restore(Database &live, Opened &opened, const QStr
 }
 
 int Backup::prune(const QString &folder, const QDateTime &nowLocal, QStringList *removed) {
+  Q_UNUSED(nowLocal); // Retention counts distinct days and months that have backups.
   const QDir dir(folder);
   if (!dir.exists())
     return 0;
   struct Item {
     QString name;
     QDateTime time;
+    int suffix = 1;
   };
   QVector<Item> items;
   const auto entries = dir.entryInfoList(QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
@@ -412,18 +476,18 @@ int Backup::prune(const QString &folder, const QDateTime &nowLocal, QStringList 
       continue;
     const QDateTime t = fileNameTime(fi.fileName());
     if (t.isValid())
-      items.append({fi.fileName(), t});
+      items.append({fi.fileName(), t, fileNameSuffix(fi.fileName())});
   }
-
-  const QDate today = nowLocal.toLocalTime().date();
-  const QDate oldestDay = today.addDays(-29);
-  const QDate firstMonth = QDate(today.year(), today.month(), 1).addMonths(-11);
 
   // Newest per day and per month.
   QHash<QDate, int> newestDay;
   QHash<QDate, int> newestMonth;
   auto newer = [&](int a, int b) {
-    return items[a].time > items[b].time || (items[a].time == items[b].time && items[a].name > items[b].name);
+    if (items[a].time != items[b].time)
+      return items[a].time > items[b].time;
+    if (items[a].suffix != items[b].suffix)
+      return items[a].suffix > items[b].suffix;
+    return items[a].name > items[b].name;
   };
   for (int i = 0; i < items.size(); ++i) {
     const QDate d = items[i].time.date();
@@ -433,17 +497,17 @@ int Backup::prune(const QString &folder, const QDateTime &nowLocal, QStringList 
     if (!newestMonth.contains(m) || newer(i, newestMonth[m]))
       newestMonth[m] = i;
   }
+  // The newest backup of each of the 30 most recent distinct days that have
+  // backups, plus the newest of each of the 12 most recent distinct months.
+  QList<QDate> days = newestDay.keys();
+  std::sort(days.begin(), days.end(), std::greater<QDate>());
+  QList<QDate> months = newestMonth.keys();
+  std::sort(months.begin(), months.end(), std::greater<QDate>());
   QSet<int> keep;
-  for (auto it = newestDay.cbegin(); it != newestDay.cend(); ++it)
-    if (it.key() >= oldestDay && it.key() <= today)
-      keep.insert(it.value());
-  for (auto it = newestMonth.cbegin(); it != newestMonth.cend(); ++it)
-    if (it.key() >= firstMonth && it.key() <= QDate(today.year(), today.month(), 1))
-      keep.insert(it.value());
-  // Backups dated in the future (clock changes) are kept.
-  for (int i = 0; i < items.size(); ++i)
-    if (items[i].time.date() > today)
-      keep.insert(i);
+  for (int i = 0; i < days.size() && i < 30; ++i)
+    keep.insert(newestDay[days[i]]);
+  for (int i = 0; i < months.size() && i < 12; ++i)
+    keep.insert(newestMonth[months[i]]);
 
   int count = 0;
   for (int i = 0; i < items.size(); ++i) {
@@ -571,6 +635,8 @@ bool BackupScheduler::backUpNow(QString *writtenPath, QString *error) {
   if (ok) {
     ++m_written;
     m_db.setSetting(QLatin1String(Backup::kLastBackupSetting), now().toUTC().toString(Qt::ISODate));
+    // Record what was backed up, so close and lock can skip when nothing changed.
+    m_db.setSetting(QLatin1String(Backup::kFingerprintSetting), Backup::contentFingerprint(m_db));
     if (writtenPath)
       *writtenPath = path;
   }
@@ -589,6 +655,8 @@ bool BackupScheduler::runDailyIfDue() {
 
 bool BackupScheduler::backupBeforeClose() {
   if (!m_db.isEncrypted() || !m_db.isOpen())
+    return false;
+  if (!Backup::changedSinceLastBackup(m_db))
     return false;
   return backUpNow();
 }

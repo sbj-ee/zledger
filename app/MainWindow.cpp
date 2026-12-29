@@ -489,6 +489,8 @@ void MainWindow::showSettings() {
   folderEdit->setObjectName(QStringLiteral("backupFolder"));
   QString folderNote;
   folderEdit->setText(Backup::configuredFolder(m_db, QDir::homePath(), Backup::currentPlatform(), &folderNote));
+  folderEdit->setCursorPosition(0);
+  folderEdit->setMinimumWidth(theme::scaled(460));
   auto *choose = new QPushButton(QStringLiteral("&Choose…"), backup);
   choose->setObjectName(QStringLiteral("backupFolderChoose"));
   folderRow->addWidget(folderEdit, 1);
@@ -511,7 +513,8 @@ void MainWindow::showSettings() {
   auto *backupNow = new QPushButton(QStringLiteral("Back &Up Now"), backup);
   backupNow->setObjectName(QStringLiteral("settingsBackUpNow"));
   backupForm->addRow(backupNow);
-  auto *schedule = new QLabel(QStringLiteral("zledger also backs up when it closes, and once a day while it is open. "
+  auto *schedule = new QLabel(QStringLiteral("zledger also backs up when it closes or locks, if the ledger changed "
+                                             "since the last backup, and once a day while it is open. "
                                              "It keeps the newest backup for each of the last 30 days and each of "
                                              "the last 12 months."),
                               backup);
@@ -537,6 +540,8 @@ void MainWindow::showSettings() {
     const QString dir = QFileDialog::getExistingDirectory(dialog, QStringLiteral("Backup Folder"), folderEdit->text());
     if (!dir.isEmpty())
       folderEdit->setText(dir);
+    folderEdit->setCursorPosition(0);
+  folderEdit->setMinimumWidth(theme::scaled(460));
   });
   auto saveFolder = std::make_shared<std::function<bool()>>();
   *saveFolder = [this, folderEdit, backupError]() -> bool {
@@ -595,8 +600,15 @@ void MainWindow::showSettings() {
     // this window. Do not use any members after emitting.
     emit idleLockSettingChanged(minutes);
   });
-  dialog->setMinimumWidth(theme::scaled(440));
+  dialog->setMinimumWidth(theme::scaled(760));
   dialog->show();
+  // Word-wrapped labels in a form can be laid out too short at Large; give
+  // each the height its wrapped text needs.
+  for (QLabel *wrapped : dialog->findChildren<QLabel *>()) {
+    if (wrapped->wordWrap() && wrapped->width() > 0)
+      wrapped->setMinimumHeight(wrapped->heightForWidth(wrapped->width()));
+  }
+  dialog->adjustSize();
 }
 
 void MainWindow::backUpNow() {
@@ -624,6 +636,7 @@ void MainWindow::restoreFromBackup() {
   if (restored) {
     emit ledgerRestored();
     refresh();
+    showSummary();
   }
 }
 

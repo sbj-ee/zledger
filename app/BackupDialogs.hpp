@@ -5,6 +5,7 @@
 #include <QString>
 
 class QWidget;
+class QDialog;
 class QLabel;
 
 namespace zledger {
@@ -15,6 +16,7 @@ QLabel *makeBackupWarning(QWidget *parent);
 
 // Account > Restore from Backup…: pick a file, enter that backup's password,
 // review the summary, confirm. Returns true if the live ledger was replaced.
+QDialog *makeRestoreConfirmDialog(QWidget *parent, const Backup::Summary &summary);
 bool runRestoreDialog(QWidget *parent, Database &db, QString *message = nullptr);
 
 } // namespace zledger

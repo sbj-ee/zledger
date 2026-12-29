@@ -9,6 +9,8 @@
 #include <QIcon>
 #include <QMessageBox>
 
+#include <sodium.h>
+
 #include "version.hpp"
 
 using namespace zledger;
@@ -32,6 +34,12 @@ int main(int argc, char *argv[]) {
                               QStringLiteral("path"));
   parser.addOption(dbOption);
   parser.process(app);
+  // sodium_init() returns 0 on success and 1 if already initialized.
+  if (sodium_init() < 0) {
+    QMessageBox::critical(nullptr, QStringLiteral("zledger"),
+                          QStringLiteral("Could not initialize libsodium. zledger cannot start."));
+    return 1;
+  }
   theme::apply(app);
 
   Database db;

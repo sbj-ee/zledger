@@ -39,6 +39,9 @@ All notable changes to zledger are documented here. The format follows
 - Build with GCC and Qt 6.4 by replacing a Qt 6.5-only UTC enum and declaring
   the 128-bit integer type used for fixed-point calculations in one place.
 
+- Handle libsodium initialization failure when generating two-factor secrets,
+  and make the ink rendering test tolerate antialiased fonts on Linux CI.
+
 ### Decided
 
 - Yahoo Finance chart endpoint for quotes, encryption at rest, Qt desktop app,

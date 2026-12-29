@@ -110,8 +110,24 @@ private slots:
     int matches = 0;
     for (int y = cell.top(); y <= cell.bottom(); ++y)
       for (int x = cell.left() + 6; x < cell.right(); ++x)
-        if (img.pixelColor(x, y) == expected)
-          ++matches;
+        {
+          // Account for font antialiasing: the pixel should blend the selected
+          // background toward the expected ink.
+          const QColor pixel = img.pixelColor(x, y);
+          const QColor bg("#e6d9b8");
+          const double dr = expected.red() - bg.red();
+          const double dg = expected.green() - bg.green();
+          const double blueDelta = expected.blue() - bg.blue();
+          const double pr = pixel.red() - bg.red();
+          const double pg = pixel.green() - bg.green();
+          const double pb = pixel.blue() - bg.blue();
+          const double coverage = (pr * dr + pg * dg + pb * blueDelta) / (dr * dr + dg * dg + blueDelta * blueDelta);
+          const double er = pr - coverage * dr;
+          const double eg = pg - coverage * dg;
+          const double eb = pb - coverage * blueDelta;
+          if (coverage >= 0.45 && coverage <= 1.05 && er * er + eg * eg + eb * eb <= 12 * 12)
+            ++matches;
+        }
     QVERIFY2(matches > 0, "amount was not painted in the expected ink");
   }
 

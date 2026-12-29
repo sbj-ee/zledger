@@ -346,14 +346,14 @@ bool Database::save(bool force) {
   std::memcpy(out.data() + 24, m_salt.data(), m_salt.size());
 
   crypto_secretstream_xchacha20poly1305_state state;
-  crypto_secretstream_xchacha20poly1305_init_push(&state, u(out) + kPrefixBytes, m_key.data());
+  const int initRc = crypto_secretstream_xchacha20poly1305_init_push(&state, u(out) + kPrefixBytes, m_key.data());
   const int rc = crypto_secretstream_xchacha20poly1305_push(
       &state, u(out) + kHeaderBytes, nullptr, plain, static_cast<unsigned long long>(size), cu(out),
       kPrefixBytes, crypto_secretstream_xchacha20poly1305_TAG_FINAL);
   sodium_memzero(&state, sizeof state);
   sodium_memzero(plain, static_cast<size_t>(size));
   a.free(plain);
-  if (rc != 0) {
+  if (initRc != 0 || rc != 0) {
     setError(QStringLiteral("Could not encrypt the ledger."));
     return false;
   }

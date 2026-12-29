@@ -9,6 +9,7 @@
 #include <QVariant>
 
 #include <sodium.h>
+#include <stdexcept>
 
 namespace zledger {
 
@@ -50,7 +51,8 @@ bool PasswordHasher::needsRehash(const QString &storedHash) {
 // ---------------------------------------------------------------- TOTP
 
 QByteArray Totp::generateSecret(int bytes) {
-  (void)sodium_init();
+  if (sodium_init() < 0)
+    throw std::runtime_error("libsodium initialization failed");
   QByteArray s(bytes, Qt::Uninitialized);
   randombytes_buf(s.data(), static_cast<size_t>(bytes));
   return s;

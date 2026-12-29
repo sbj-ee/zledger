@@ -18,7 +18,13 @@ add_library(zledger_core STATIC
   QuoteService.hpp
   Auth.cpp
   Auth.hpp
+  Update.cpp
+  Update.hpp
+  Minisign.cpp
+  Minisign.hpp
+  UpdateSigningKey.cpp
 )
+
 target_include_directories(zledger_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${ZLEDGER_GENERATED_DIR})
 target_link_libraries(zledger_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
 

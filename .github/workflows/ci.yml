@@ -1,5 +1,5 @@
-# Build and test zledger on Ubuntu 24.04 (Linux amd64) and macOS 15
-# (Apple Silicon). Version comes from CMake project() -> PROJECT_VERSION.
+# Build and test zledger on Ubuntu 24.04 (Linux amd64), macOS 15
+# (Apple Silicon), and macOS 15 (Intel). Version comes from CMake project() -> PROJECT_VERSION.
 name: CI
 
 on:
@@ -106,8 +106,6 @@ jobs:
 
   macos:
     name: macOS (macos-15, arm64)
-    # macOS builds run only when the workflow is started manually.
-    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     env:
       QT_QPA_PLATFORM: offscreen
@@ -131,3 +129,71 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+      - name: Package .dmg
+        run: |
+          set -euo pipefail
+          version="$(cat VERSION)"
+          cd build
+          cpack -G DragNDrop
+          test -f "zledger-${version}-Darwin.dmg"
+          hdiutil verify "zledger-${version}-Darwin.dmg"
+
+  macos-intel:
+    name: macOS (macos-15-intel, x86_64)
+    runs-on: macos-15-intel
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Homebrew no longer provides Intel macOS bottles. Use the same prebuilt
+      # Qt as the Intel release job.
+      - name: Install Qt 6.12.1 (prebuilt)
+        id: install-qt
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.12.1'
+          host: mac
+          target: desktop
+          arch: clang_64
+          cache: true
+
+      - name: Rebuild Qt SQLite driver with shared SQLite
+        run: bash scripts/rebuild-qt-sqlite-macos.sh "${{ steps.install-qt.outputs.qt-root-dir }}"
+
+      - name: Check build tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          for t in cmake ninja pkg-config; do
+            command -v "$t" >/dev/null || { echo "::error::$t is not installed"; exit 1; }
+          done
+          pkg-config --modversion libsodium
+
+      - name: Configure
+        env:
+          QT_ROOT_DIR: ${{ steps.install-qt.outputs.qt-root-dir }}
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DZLEDGER_WERROR=ON \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package .dmg
+        run: |
+          set -euo pipefail
+          version="$(cat VERSION)"
+          cd build
+          cpack -G DragNDrop
+          test -f "zledger-${version}-Darwin.dmg"
+          mv "zledger-${version}-Darwin.dmg" "zledger-${version}-Darwin-x86_64.dmg"
+          hdiutil verify "zledger-${version}-Darwin-x86_64.dmg"

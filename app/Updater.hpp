@@ -1,0 +1,122 @@
+#pragma once
+
+#include "Update.hpp"
+
+#include <QNetworkReply>
+#include <QObject>
+#include <QPointer>
+#include <QTemporaryDir>
+#include <QUrl>
+
+#include <memory>
+
+class QNetworkAccessManager;
+class QFile;
+class QWidget;
+class QAction;
+
+namespace zledger {
+
+class UpdateChecker : public QObject {
+  Q_OBJECT
+public:
+  enum class Outcome { Release, NoRelease, Error };
+  struct Result {
+    Outcome outcome = Outcome::Error;
+    ReleaseInfo release;
+    QString error;
+  };
+
+  static QString defaultApiUrl();
+  explicit UpdateChecker(QObject *parent = nullptr);
+
+  void setApiUrl(const QUrl &url) { m_url = url; }
+  void check();
+  bool isRunning() const { return m_reply != nullptr; }
+
+signals:
+  void finished(const zledger::UpdateChecker::Result &result);
+
+private:
+  void onFinished();
+  QNetworkAccessManager *m_nam = nullptr;
+  QPointer<QNetworkReply> m_reply;
+  QUrl m_url;
+};
+
+class UpdateDownloader : public QObject {
+  Q_OBJECT
+public:
+  explicit UpdateDownloader(QObject *parent = nullptr);
+  ~UpdateDownloader() override;
+
+  void setTarget(UpdatePlatform platform, const QString &arch);
+  void start(const ReleaseInfo &release, const QString &dir);
+  bool isRunning() const { return m_reply != nullptr; }
+
+signals:
+  void finished(bool ok, const QString &packagePath, const QString &error);
+
+private:
+  void fetch(const ReleaseAsset &asset, const QString &path);
+  void onFinished();
+  void fail(const QString &error);
+
+  QNetworkAccessManager *m_nam = nullptr;
+  QPointer<QNetworkReply> m_reply;
+  QFile *m_file = nullptr;
+  ReleaseAsset m_package;
+  ReleaseAsset m_sums;
+  ReleaseAsset m_sig;
+  QByteArray m_sumsBytes;
+  QString m_dir;
+  QString m_current;
+  int m_stage = 0;
+  UpdatePlatform m_platform = UpdatePlatform::Other;
+  QString m_arch;
+  bool m_targetSet = false;
+};
+
+class Updater : public QObject {
+  Q_OBJECT
+public:
+  explicit Updater(QWidget *parentWindow, QObject *parent = nullptr);
+
+  void checkNow();
+  void scheduleStartupCheck(int delayMs = 3000);
+  static bool checkAtStartupEnabled();
+  static void setCheckAtStartupEnabled(bool on);
+
+  void setApiUrl(const QUrl &url);
+  void setCurrentVersionForTests(const QString &version) { m_currentVersion = version; }
+  void setTargetForTests(UpdatePlatform platform, const QString &arch);
+  QString lastMessage() const { return m_lastMessage; }
+
+signals:
+  void checkFinished(bool offered);
+  void downloadFinished(bool ok, const QString &message);
+
+private:
+  void startCheck(bool manual);
+  void onCheckFinished(const UpdateChecker::Result &result);
+  void offer();
+  void startDownload();
+  void onDownloadFinished(bool ok, const QString &packagePath, const QString &error);
+  void installVerified(const QString &packagePath);
+  void showMessage(const QString &title, const QString &text);
+
+  QWidget *m_window = nullptr;
+  UpdateChecker *m_checker = nullptr;
+  UpdateDownloader *m_downloader = nullptr;
+  std::unique_ptr<QTemporaryDir> m_tmp;
+  ReleaseInfo m_release;
+  QString m_currentVersion;
+  QString m_lastMessage;
+  bool m_manual = false;
+  bool m_startupScheduled = false;
+  bool m_targetSet = false;
+  UpdatePlatform m_platform = UpdatePlatform::Other;
+  QString m_arch;
+};
+
+} // namespace zledger

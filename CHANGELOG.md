@@ -4,6 +4,32 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] — 2026-12-28
+
+### Added
+
+- Help > Check for Updates… checks the latest zledger release on GitHub.
+  The startup check is on by default, matching zwriter, and can be turned off
+  from the Help menu.
+- The updater selects the Linux amd64 `.deb`, the macOS arm64 DMG, or the
+  macOS Intel DMG, verifies the minisign signature and SHA256, and refuses to
+  install when no signing key is configured or the matching package is missing.
+- The release workflow builds Linux amd64, macOS arm64, and macOS Intel, and
+  checks that every expected asset is present before publishing.
+- Release signing uses a minisign key dedicated to zledger (key ID `59D6A54D8885181B`),
+  stored in the GitHub `release` environment. The public key is embedded in
+  builds, and the secret key is never printed.
+
+### Changed
+
+- CI runs on every pull request and push to `main` for both macOS Apple Silicon
+  and macOS Intel, building and testing each and packaging a DMG.
+
+### Fixed
+
+- The macOS Intel build uses a Qt SQLite driver linked to the shared system
+  SQLite, preventing crashes when creating, saving, or opening encrypted ledgers.
+
 ## [0.2.0] — 2026-12-28
 
 ### Added

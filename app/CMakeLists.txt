@@ -10,6 +10,8 @@ add_executable(zledger
   MainWindow.hpp
   Editors.cpp
   Editors.hpp
+  Updater.cpp
+  Updater.hpp
 )
 target_link_libraries(zledger PRIVATE zledger_core Qt6::Widgets)
 zledger_set_warnings(zledger)

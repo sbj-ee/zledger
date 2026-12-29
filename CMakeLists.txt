@@ -12,7 +12,7 @@ endif()
 # Single source of truth for the version: bump ONLY the VERSION here.
 # configure_file() turns it into generated/version.hpp (window title, --version).
 # The top-level VERSION file must match; scripts/check-version.sh enforces it.
-project(zledger VERSION 0.2.0 LANGUAGES CXX)
+project(zledger VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,6 +39,35 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Network Sql)
 include(cmake/CompilerWarnings.cmake)
 
 set(ZLEDGER_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
+# The public key is committed as packaging/minisign.pub so every build embeds
+# the same key that verifies published releases. With no key, the updater refuses to install a download.
+set(ZLEDGER_UPDATE_PUBLIC_KEY "" CACHE STRING
+    "Override for the minisign public key; empty uses packaging/minisign.pub when present")
+set(ZLEDGER_EMBEDDED_UPDATE_PUBLIC_KEY "${ZLEDGER_UPDATE_PUBLIC_KEY}")
+set(ZLEDGER_PUBLIC_KEY_FILE "${CMAKE_CURRENT_SOURCE_DIR}/packaging/minisign.pub")
+if(EXISTS "${ZLEDGER_PUBLIC_KEY_FILE}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ZLEDGER_PUBLIC_KEY_FILE}")
+  file(STRINGS "${ZLEDGER_PUBLIC_KEY_FILE}" ZLEDGER_PUBLIC_KEY_LINES)
+  set(ZLEDGER_REPO_UPDATE_PUBLIC_KEY "")
+  foreach(line IN LISTS ZLEDGER_PUBLIC_KEY_LINES)
+    string(STRIP "${line}" line)
+    if(NOT line STREQUAL "" AND NOT line MATCHES "^untrusted comment:")
+      set(ZLEDGER_REPO_UPDATE_PUBLIC_KEY "${line}")
+      break()
+    endif()
+  endforeach()
+  if(NOT ZLEDGER_REPO_UPDATE_PUBLIC_KEY MATCHES "^[A-Za-z0-9+/]+=*$")
+    message(FATAL_ERROR "packaging/minisign.pub does not contain a minisign public key")
+  endif()
+  if(ZLEDGER_EMBEDDED_UPDATE_PUBLIC_KEY STREQUAL "")
+    set(ZLEDGER_EMBEDDED_UPDATE_PUBLIC_KEY "${ZLEDGER_REPO_UPDATE_PUBLIC_KEY}")
+  endif()
+endif()
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/update_signing_key.hpp.in"
+  "${ZLEDGER_GENERATED_DIR}/update_signing_key.hpp"
+  @ONLY)
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/src/version.hpp.in"
   "${ZLEDGER_GENERATED_DIR}/version.hpp"

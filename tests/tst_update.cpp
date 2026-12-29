@@ -205,7 +205,7 @@ public:
     updater.setCurrentVersionForTests(QStringLiteral("0.0.1"));
     updater.setTargetForTests(currentUpdateTarget().platform, currentUpdateTarget().arch);
     timer.setInterval(5);
-    connect(&timer, &QTimer::timeout, this, [this] {
+    connect(&timer, &QTimer::timeout, this, [] {
       QWidget *modal = QApplication::activeModalWidget();
       auto *dialog = qobject_cast<QDialog *>(modal);
       if (!dialog || !dialog->isVisible())

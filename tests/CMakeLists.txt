@@ -5,9 +5,11 @@ function(zledger_test name)
   target_link_libraries(${name} PRIVATE zledger_core Qt6::Test ${ARGN})
   zledger_set_warnings(${name})
   add_test(NAME ${name} COMMAND ${name})
-  # Isolated, headless: offscreen platform, scratch config/data dirs.
+  # Isolated, headless: offscreen platform, scratch config/data/temp dirs.
+  # Main windows run updater startup cleanup, so never use the system temp dir.
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
   set_tests_properties(${name} PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-config")
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-config;TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp")
 endfunction()
 
 zledger_test(tst_money)

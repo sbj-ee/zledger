@@ -51,6 +51,9 @@ public:
 };
 
 QTableWidget *createTable(const QStringList &headers, QWidget *parent);
+// Size register columns from their fonts and contents. Extra width goes to
+// Description and Notes; narrower windows scroll horizontally instead of clipping.
+void fitRegisterColumns(QTableWidget *table, int description);
 void markNegative(QWidget *widget, Cents amount);
 void styleSidebar(QListWidget *sidebar);
 

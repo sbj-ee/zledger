@@ -47,6 +47,8 @@ public:
   // Fetches quotes for symbols on a worker thread. Results are stored on the
   // UI thread through the quote cache. Failures keep the cached price.
   void fetchSymbolsAsync(const QStringList &symbols);
+  // Fetch unless a fresh quote is cached or the symbol is already being fetched.
+  void prefetchSymbol(const QString &symbol);
   bool quoteFetchRunning() const { return m_fetchRunning; }
 
 signals:

@@ -216,8 +216,10 @@ with an inline error. Bank Cleared and Reconciled flags are separate checkboxes
 and are saved when toggled. The bank register shows the running balance, and
 the brokerage register shows running cash.
 
-Saving a brokerage symbol starts a background quote fetch through the quote
-provider and cache. The window stays usable while the fetch runs. If the fetch
+Leaving the symbol field or finishing editing it starts a debounced background
+quote fetch through the quote provider, unless a fresh quote is cached or that
+symbol is already being fetched. Saving the entry also fetches the symbol.
+The fetch uses the quote provider and cache. The window stays usable while the fetch runs. If the fetch
 fails, the cached price, carried-forward close, or cost-basis fallback is kept,
 and a holding is never valued at zero just because a quote is missing.
 

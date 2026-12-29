@@ -9,6 +9,7 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QKeyEvent>
+#include <QTimer>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -284,6 +285,21 @@ BrokerageEntryDialog::BrokerageEntryDialog(qint64 accountId, bool adding, SaveFn
   m_description->setObjectName(QStringLiteral("entryDescription"));
   m_symbol = new QLineEdit(this);
   m_symbol->setObjectName(QStringLiteral("entrySymbol"));
+  m_symbolTimer = new QTimer(this);
+  m_symbolTimer->setSingleShot(true);
+  m_symbolTimer->setInterval(350);
+  connect(m_symbolTimer, &QTimer::timeout, this, [this] {
+    const QString symbol = normalizeSymbol(m_symbol->text());
+    if (!symbol.isEmpty())
+      emit symbolEntered(symbol);
+  });
+  m_symbol->installEventFilter(this);
+  connect(m_symbol, &QLineEdit::editingFinished, this, &BrokerageEntryDialog::scheduleSymbolFetch);
+  // Debounce changes made while a fetch is pending, and use the latest text.
+  connect(m_symbol, &QLineEdit::textChanged, this, [this] {
+    if (m_symbolTimer->isActive())
+      m_symbolTimer->start();
+  });
   m_shares = new QLineEdit(this);
   m_shares->setObjectName(QStringLiteral("entryShares"));
   m_price = new QLineEdit(this);
@@ -320,6 +336,17 @@ BrokerageEntryDialog::BrokerageEntryDialog(qint64 accountId, bool adding, SaveFn
   connect(box, &QDialogButtonBox::accepted, this, &BrokerageEntryDialog::saveCurrent);
   connect(box, &QDialogButtonBox::rejected, this, &QDialog::reject);
   m_date->setFocus();
+}
+
+void BrokerageEntryDialog::scheduleSymbolFetch() {
+  if (!m_symbol->text().trimmed().isEmpty())
+    m_symbolTimer->start();
+}
+
+bool BrokerageEntryDialog::eventFilter(QObject *watched, QEvent *event) {
+  if (watched == m_symbol && event->type() == QEvent::FocusOut)
+    scheduleSymbolFetch();
+  return QDialog::eventFilter(watched, event);
 }
 
 void BrokerageEntryDialog::setEntry(const BrokerageEntry &entry) {
@@ -414,6 +441,8 @@ void BrokerageEntryDialog::saveCurrent() {
     showError(error.isEmpty() ? QStringLiteral("Could not save the entry.") : error);
     return;
   }
+  // The save path fetches the quote itself.
+  m_symbolTimer->stop();
   m_entry = entry;
   ++m_savedCount;
   if (!entry.symbol.isEmpty() && !m_savedSymbols.contains(entry.symbol))

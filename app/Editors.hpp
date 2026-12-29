@@ -11,6 +11,7 @@ class QComboBox;
 class QDateEdit;
 class QLabel;
 class QLineEdit;
+class QTimer;
 
 namespace zledger {
 
@@ -88,7 +89,15 @@ public:
 protected:
   void keyPressEvent(QKeyEvent *event) override;
 
+signals:
+  // Emitted after the user leaves the symbol field, debounced.
+  void symbolEntered(const QString &symbol);
+
+protected:
+  bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
+  void scheduleSymbolFetch();
   void saveCurrent();
   void resetForNext();
   void showError(const QString &message);
@@ -104,6 +113,7 @@ private:
   QComboBox *m_type = nullptr;
   QLineEdit *m_description = nullptr;
   QLineEdit *m_symbol = nullptr;
+  QTimer *m_symbolTimer = nullptr;
   QLineEdit *m_shares = nullptr;
   QLineEdit *m_price = nullptr;
   QLineEdit *m_cost = nullptr;

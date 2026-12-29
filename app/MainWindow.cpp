@@ -348,12 +348,7 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
     }
   }
   for (auto *table : page->findChildren<QTableWidget *>()) {
-    const QList<int> widths = bank ? QList<int>{124, 78, 78, 140, 96, 76, 108, 86, 80, 104}
-                                   : QList<int>{124, 70, 120, 72, 64, 68, 90, 62, 92, 72, 104};
-    for (int c = 0; c < widths.size() && c < table->columnCount(); ++c)
-      table->setColumnWidth(c, widths.at(c));
-    table->horizontalHeader()->setStretchLastSection(false);
-    table->horizontalHeader()->setSectionResizeMode(bank ? 3 : 2, QHeaderView::Stretch);
+    theme::fitRegisterColumns(table, bank ? 3 : 2);
   }
   auto *note = new QLabel(QStringLiteral("Ctrl+N or Insert adds an entry. Double-click an entry to edit it."), page);
   note->setObjectName(QStringLiteral("accountNote"));
@@ -624,6 +619,7 @@ void MainWindow::newEntry() {
       showAccount(entry.accountId);
       return true;
     }, this);
+    connect(&dialog, &BrokerageEntryDialog::symbolEntered, this, &MainWindow::prefetchSymbol);
     dialog.exec();
     fetchSymbolsAsync(dialog.savedSymbols());
   }
@@ -680,6 +676,7 @@ void MainWindow::editEntry() {
       return true;
     }, this);
     dialog.setEntry(found);
+    connect(&dialog, &BrokerageEntryDialog::symbolEntered, this, &MainWindow::prefetchSymbol);
     dialog.exec();
     QStringList symbols = dialog.savedSymbols();
     if (!previousSymbol.isEmpty() && !symbols.contains(previousSymbol))
@@ -727,6 +724,21 @@ void MainWindow::fetchSymbolsAsync(const QStringList &symbols) {
       m_fetchQueue << normalized;
   }
   startNextFetch();
+}
+
+void MainWindow::prefetchSymbol(const QString &symbol) {
+  const QString normalized = normalizeSymbol(symbol);
+  if (normalized.isEmpty())
+    return;
+  if (m_fetchQueue.contains(normalized))
+    return;
+  const auto *running = static_cast<QuoteFetchThread *>(m_fetchThread);
+  if (running && running->symbol() == normalized)
+    return;
+  const ResolvedPrice cached = m_quotes.currentPrice(normalized, QDateTime::currentDateTimeUtc());
+  if (cached.hasPrice() && cached.source == ResolvedPrice::Source::Live && !cached.stale)
+    return;
+  fetchSymbolsAsync({normalized});
 }
 
 void MainWindow::startNextFetch() {

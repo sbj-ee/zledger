@@ -23,8 +23,48 @@
 #include <QTableWidget>
 #include <QtTest>
 #include <QSignalSpy>
+#include <QHeaderView>
+#include <QFocusEvent>
+#include <QElapsedTimer>
+#include <QMutex>
+#include <QMutexLocker>
 
 using namespace zledger;
+
+namespace {
+class CountingProvider : public QuoteProvider {
+public:
+  FakeQuoteProvider fake;
+  QStringList requests() {
+    QMutexLocker lock(&m_mutex);
+    return m_requests;
+  }
+  QString name() const override { return QStringLiteral("counting"); }
+  std::optional<Quote> fetchQuote(const QString &symbol, QString *error) override {
+    {
+      QMutexLocker lock(&m_mutex);
+      m_requests << symbol;
+    }
+    return fake.fetchQuote(symbol, error);
+  }
+  std::optional<QVector<DailyClose>> fetchHistory(const QString &symbol, QDate start, QDate end,
+                                                  QString *error) override {
+    return fake.fetchHistory(symbol, start, end, error);
+  }
+
+private:
+  QMutex m_mutex;
+  QStringList m_requests;
+};
+
+template <typename F> bool waitUntil(F condition, int ms = 3000) {
+  QElapsedTimer timer;
+  timer.start();
+  while (!condition() && timer.elapsed() < ms)
+    QTest::qWait(20);
+  return condition();
+}
+} // namespace
 
 class TstUi : public QObject {
   Q_OBJECT
@@ -307,6 +347,125 @@ private slots:
       QVERIFY(spy.wait(5000) || !w.quoteFetchRunning());
     QTRY_COMPARE(w.summaryTable()->item(0, 2)->text(), formatCents(10000 - 4000 + 5000));
     QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Total = %1").arg(formatCents(11000)));
+  }
+  void symbolEntryFetchesBeforeSaving() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 10000, 0});
+    CountingProvider provider;
+    const auto now = QDateTime::currentDateTimeUtc();
+    provider.fake.setQuote(QStringLiteral("ACME"), 250000, now);
+    QuoteService quotes(db, provider);
+    QVERIFY(quotes.storeQuote(Quote{QStringLiteral("CACHED"), 100000, now}, now));
+    QVERIFY(quotes.storeQuote(Quote{QStringLiteral("OFFLINE"), 120000, now.date().isValid() ? now.addDays(-2) : now},
+                              now.addDays(-2)));
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(*id);
+
+    bool opened = false;
+    QString failure;
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<BrokerageEntryDialog *>(QApplication::activeModalWidget());
+      if (!dialog) {
+        failure = QStringLiteral("dialog did not open");
+        return;
+      }
+      opened = true;
+      auto *symbol = dialog->findChild<QLineEdit *>(QStringLiteral("entrySymbol"));
+      auto *shares = dialog->findChild<QLineEdit *>(QStringLiteral("entryShares"));
+      auto enter = [&](const QString &text) {
+        symbol->setFocus();
+        QCoreApplication::processEvents();
+        symbol->setText(text);
+        shares->setFocus();
+        QFocusEvent out(QEvent::FocusOut, Qt::TabFocusReason);
+        QCoreApplication::sendEvent(symbol, &out);
+      };
+
+      enter(QStringLiteral("cached"));
+      QTest::qWait(550);
+      if (!provider.requests().isEmpty())
+        failure = QStringLiteral("fresh cached quote was fetched again");
+
+      enter(QStringLiteral("ac"));
+      enter(QStringLiteral("acme"));
+      if (failure.isEmpty() && !waitUntil([&] {
+            return quotes.currentPrice(QStringLiteral("ACME"), QDateTime::currentDateTimeUtc()).hasPrice()
+                   && !w.quoteFetchRunning();
+          }))
+        failure = QStringLiteral("symbol entry did not fetch a quote before saving");
+      if (failure.isEmpty() && provider.requests() != QStringList{QStringLiteral("ACME")})
+        failure = QStringLiteral("unexpected quote requests: %1").arg(provider.requests().join(','));
+      if (failure.isEmpty() && !db.brokerageEntries(*id).isEmpty())
+        failure = QStringLiteral("entry was saved before the test saved it");
+
+      provider.fake.setOffline(true);
+      enter(QStringLiteral("offline"));
+      if (failure.isEmpty() && !waitUntil([&] {
+            return provider.requests().contains(QStringLiteral("OFFLINE")) && !w.quoteFetchRunning();
+          }))
+        failure = QStringLiteral("stale quote was not refreshed");
+      const auto offline = quotes.currentPrice(QStringLiteral("OFFLINE"), QDateTime::currentDateTimeUtc());
+      if (failure.isEmpty() && (!offline.hasPrice() || offline.price != 120000 || !offline.stale))
+        failure = QStringLiteral("offline fallback did not keep the cached price");
+      provider.fake.setOffline(false);
+
+      symbol->setText(QStringLiteral("acme"));
+      shares->setText(QStringLiteral("2"));
+      dialog->findChild<QLineEdit *>(QStringLiteral("entryCost"))->setText(QStringLiteral("40.00"));
+      QTest::keyClick(shares, Qt::Key_Return);
+      if (failure.isEmpty() && db.brokerageEntries(*id).size() != 1)
+        failure = QStringLiteral("entry was not saved");
+      dialog->reject();
+    });
+    w.newEntry();
+    QVERIFY(opened);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QTRY_COMPARE(provider.requests().count(QStringLiteral("ACME")), 2);
+    QTRY_VERIFY(!w.quoteFetchRunning());
+    QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Total = %1").arg(formatCents(11000)));
+  }
+
+  void registerColumnsShowFullDatesAndHeaders() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto bank = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0});
+    const auto brok = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 10000, 0});
+    BankEntry e;
+    e.accountId = *bank;
+    e.date = QDate(2026, 12, 28);
+    e.amount = 100;
+    QVERIFY(db.addBankEntry(e));
+    BrokerageEntry b;
+    b.accountId = *brok;
+    b.date = e.date;
+    b.type = QStringLiteral("buy");
+    b.symbol = QStringLiteral("ACME");
+    b.shares = kSharesScale;
+    QVERIFY(db.addBrokerageEntry(b));
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    for (const qint64 id : {*bank, *brok}) {
+      w.showAccount(id);
+      auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>();
+      QVERIFY(table);
+      QVERIFY(table->columnWidth(0) >= table->fontMetrics().horizontalAdvance(QStringLiteral("2026-12-28")) + 10);
+      for (int c = 0; c < table->columnCount(); ++c) {
+        const QString label = table->horizontalHeaderItem(c)->text();
+        QFont bold = theme::font();
+        bold.setBold(true);
+        QVERIFY2(table->columnWidth(c) >= QFontMetrics(bold).horizontalAdvance(label) + 10, qPrintable(label));
+        QVERIFY(table->columnViewportPosition(c) + table->columnWidth(c) <= table->viewport()->width());
+        if (auto *item = table->item(0, c))
+          QVERIFY2(table->columnWidth(c) >= table->fontMetrics().horizontalAdvance(item->text()) + 10,
+                   qPrintable(item->text()));
+      }
+    }
   }
 };
 

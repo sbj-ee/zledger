@@ -4,6 +4,7 @@
 #include <QEvent>
 #include <QFontDatabase>
 #include <QFontInfo>
+#include <QFontMetrics>
 #include <QHeaderView>
 #include <QStyle>
 #include <QListWidget>
@@ -24,10 +25,91 @@ const QColor kMargin("#e0b4a6");
 const QColor kSelected("#e6d9b8");
 
 
+QString resolvedFamily();
+
+// Register headers use the same compact padding for every column.
+class RegisterHeader : public QHeaderView {
+public:
+  explicit RegisterHeader(QWidget *parent) : QHeaderView(Qt::Horizontal, parent) {}
+
+  QFont headerFont() const {
+    QFont f(resolvedFamily(), 11);
+    f.setStyleHint(QFont::Serif);
+    f.setBold(true);
+    return f;
+  }
+
+protected:
+  void paintSection(QPainter *painter, const QRect &rect, int logicalIndex) const override {
+    if (!rect.isValid())
+      return;
+    painter->save();
+    painter->setClipRect(rect, Qt::IntersectClip);
+    painter->fillRect(rect, kPaperDark);
+    painter->fillRect(QRect(rect.left(), rect.bottom() - 1, rect.width(), 2), QColor("#a39475"));
+    painter->setPen(QColor("#d8ccb0"));
+    painter->drawLine(rect.topRight(), rect.bottomRight());
+    painter->setFont(headerFont());
+    painter->setPen(kBlack);
+    const QString text = model()->headerData(logicalIndex, Qt::Horizontal, Qt::DisplayRole).toString();
+    painter->drawText(rect.adjusted(5, 0, -5, -2), static_cast<int>(defaultAlignment()), text);
+    painter->restore();
+  }
+};
+
 // QTableWidget that continues the ruled lines below its last row.
 class LedgerTable : public QTableWidget {
 public:
   LedgerTable(int rows, int columns, QWidget *parent) : QTableWidget(rows, columns, parent) {}
+
+  void setMinimums(const QList<int> &minimums, int description) {
+    m_minimums = minimums;
+    m_description = description;
+    distribute();
+  }
+
+protected:
+  bool viewportEvent(QEvent *event) override {
+    const bool result = QTableWidget::viewportEvent(event);
+    if (event->type() == QEvent::Resize)
+      distribute();
+    return result;
+  }
+
+private:
+  QList<int> m_minimums;
+  int m_description = -1;
+  bool m_distributing = false;
+
+  void distribute() {
+    if (m_minimums.isEmpty() || m_distributing)
+      return;
+    m_distributing = true;
+    int total = 0;
+    for (int w : m_minimums)
+      total += w;
+    const int available = qMax(0, viewport()->width() - total);
+    // First separate the columns a little, then give spare room to Description and Notes.
+    const int columns = static_cast<int>(m_minimums.size());
+    const int perColumn = qMin(6, available / (2 * columns));
+    const int extra = available - perColumn * columns;
+    // Give most spare room to Description and the rest to Notes.
+    int notes = -1;
+    for (int c = 0; c < m_minimums.size(); ++c) {
+      if (horizontalHeaderItem(c) && horizontalHeaderItem(c)->text() == QLatin1String("Notes"))
+        notes = c;
+    }
+    const int notesExtra = notes >= 0 ? extra / 4 : 0;
+    for (int c = 0; c < m_minimums.size() && c < columnCount(); ++c) {
+      int w = m_minimums.at(c) + perColumn;
+      if (c == m_description)
+        w += extra - notesExtra;
+      if (c == notes)
+        w += notesExtra;
+      setColumnWidth(c, w);
+    }
+    m_distributing = false;
+  }
 
 protected:
   void paintEvent(QPaintEvent *event) override {
@@ -248,6 +330,44 @@ QTableWidget *createTable(const QStringList &headers, QWidget *parent) {
 
 void styleSidebar(QListWidget *sidebar) { sidebar->setItemDelegate(new SidebarDelegate(sidebar)); }
 
+void fitRegisterColumns(QTableWidget *table, int description) {
+  auto *ledger = static_cast<LedgerTable *>(table);
+  auto *header = new RegisterHeader(table);
+  header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  header->setHighlightSections(false);
+  header->setSectionsClickable(table->horizontalHeader()->sectionsClickable());
+  header->setSortIndicatorShown(table->horizontalHeader()->isSortIndicatorShown());
+  header->setStretchLastSection(false);
+  header->setSectionResizeMode(QHeaderView::Interactive);
+  table->setHorizontalHeader(header);
+
+  QFont cellFont(resolvedFamily(), 11);
+  cellFont.setStyleHint(QFont::Serif);
+  const QFontMetrics cells(cellFont);
+  const QFontMetrics titles(header->headerFont());
+  QList<int> minimums;
+  for (int c = 0; c < table->columnCount(); ++c) {
+    const QString title = table->horizontalHeaderItem(c) ? table->horizontalHeaderItem(c)->text() : QString();
+    int width = titles.horizontalAdvance(title) + 12;
+    if (c == 0)
+      width = qMax(width, cells.horizontalAdvance(QStringLiteral("2026-12-28")) + 12);
+    for (int row = 0; row < table->rowCount(); ++row) {
+      const auto *item = table->item(row, c);
+      if (!item || item->data(Qt::CheckStateRole).isValid())
+        continue;
+      int content = cells.horizontalAdvance(item->text()) + 12;
+      // Long free text may elide; keep it available as a tooltip.
+      if (c == description || title == QLatin1String("Notes")) {
+        table->item(row, c)->setToolTip(item->text());
+        content = qMin(content, c == description ? 220 : 160);
+      }
+      width = qMax(width, content);
+    }
+    minimums << width;
+  }
+  ledger->setMinimums(minimums, description);
+}
+
 void markNegative(QWidget *widget, Cents amount) {
   widget->setProperty("negative", amount < 0);
   resetStyle(widget);
@@ -280,7 +400,11 @@ void LedgerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
     }
   } else {
     painter->setPen(amount.isValid() ? ink(amount.toLongLong()) : kBlack);
-    const QRect textRect = r.adjusted(8, 0, -8, 0);
+    const auto *view = qobject_cast<QWidget *>(parent());
+    const bool compact = view && (view->objectName() == QLatin1String("bankEntries") ||
+                                  view->objectName() == QLatin1String("brokerageEntries"));
+    const int pad = compact ? 5 : 8;
+    const QRect textRect = r.adjusted(pad, 0, -pad, 0);
     const QString text = opt.fontMetrics.elidedText(opt.text, opt.textElideMode, qMax(0, textRect.width()));
     painter->drawText(textRect, static_cast<int>(opt.displayAlignment), text);
   }

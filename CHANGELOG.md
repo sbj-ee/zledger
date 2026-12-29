@@ -19,7 +19,7 @@ All notable changes to zledger are documented here. The format follows
   for confirmation.
 - Separate Cleared and Reconciled checkboxes in the bank register, saved when
   toggled.
-- Entering or changing a brokerage symbol fetches a quote in the background
+- Leaving the brokerage symbol field or saving an entry fetches a quote in the background
   and updates holdings and the summary. If the quote is unavailable, the last
   known price is kept.
 - An empty summary says: No accounts yet. Add one with Account > New Account.

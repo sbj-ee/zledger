@@ -221,12 +221,12 @@ jobs:
       # /usr/local, or Qt install paths, cocoa and qsqlite plugins present,
       # valid ad-hoc signature, and a size well above the unbundled ~320 KB.
       - name: Check the macOS arm64 DMG contents
-        run: scripts/check-macos-dmg.sh "dist/zledger-release-macos/zledger-${GITHUB_REF_NAME#v}-Darwin.dmg"
+        run: scripts/check-macos-dmg.sh dist/zledger-release-macos/zledger-${version}-Darwin.dmg
 
       - name: Check the macOS Intel DMG contents
         run: |
           set -euo pipefail
-          dmg="dist/zledger-release-macos-intel/zledger-${GITHUB_REF_NAME#v}-Darwin-x86_64.dmg"
+          dmg=dist/zledger-release-macos-intel/zledger-${version}-Darwin-x86_64.dmg
           scripts/check-macos-dmg.sh "$dmg"
           mnt=$(mktemp -d)
           hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null

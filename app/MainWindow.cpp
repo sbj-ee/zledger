@@ -15,6 +15,8 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QLineEdit>
+#include <QPainter>
+#include <QStyleOptionFrame>
 #include <functional>
 #include <memory>
 #include <QHeaderView>
@@ -46,6 +48,33 @@
 
 namespace zledger {
 namespace {
+
+class BackupFolderEdit : public QLineEdit {
+public:
+  explicit BackupFolderEdit(QWidget *parent) : QLineEdit(parent) {
+    connect(this, &QLineEdit::textChanged, this, [this](const QString &value) { setToolTip(value); });
+  }
+
+protected:
+  void paintEvent(QPaintEvent *event) override {
+    QStyleOptionFrame panel;
+    initStyleOption(&panel);
+    const QRect contents = style()->subElementRect(QStyle::SE_LineEditContents, &panel, this);
+    const QRect area = contents.adjusted(3, 0, -3, 0);
+    if (hasFocus() || fontMetrics().horizontalAdvance(text()) <= area.width()) {
+      QLineEdit::paintEvent(event);
+      return;
+    }
+    // remains the full path.
+    // Keep the themed frame and background of the normal line edit.
+    QLineEdit::paintEvent(event);
+    QPainter painter(this);
+    painter.fillRect(contents, QColor("#fbf6e8"));
+    painter.setPen(theme::palette().color(QPalette::Text));
+    painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
+                     fontMetrics().elidedText(text(), Qt::ElideMiddle, area.width()));
+  }
+};
 
 constexpr int kEntryIdRole = Qt::UserRole + 10;
 constexpr int kAccountIdRole = Qt::UserRole + 11;
@@ -485,7 +514,7 @@ void MainWindow::showSettings() {
   backup->setObjectName(QStringLiteral("backupSettings"));
   auto *backupForm = new QFormLayout(backup);
   auto *folderRow = new QHBoxLayout;
-  auto *folderEdit = new QLineEdit(backup);
+  auto *folderEdit = new BackupFolderEdit(backup);
   folderEdit->setObjectName(QStringLiteral("backupFolder"));
   QString folderNote;
   folderEdit->setText(Backup::configuredFolder(m_db, QDir::homePath(), Backup::currentPlatform(), &folderNote));
@@ -541,7 +570,6 @@ void MainWindow::showSettings() {
     if (!dir.isEmpty())
       folderEdit->setText(dir);
     folderEdit->setCursorPosition(0);
-  folderEdit->setMinimumWidth(theme::scaled(460));
   });
   auto saveFolder = std::make_shared<std::function<bool()>>();
   *saveFolder = [this, folderEdit, backupError]() -> bool {

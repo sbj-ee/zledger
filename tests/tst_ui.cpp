@@ -1573,6 +1573,7 @@ private slots:
       QVERIFY(folderEdit);
       Q_UNUSED(folder);
       QCOMPARE(folderEdit->text(), QDir::homePath() + QStringLiteral("/Box/zledger-backups"));
+      QCOMPARE(folderEdit->toolTip(), folderEdit->text());
       QVERIFY(section->findChild<QPushButton *>(QStringLiteral("backupFolderChoose")));
       QVERIFY(section->findChild<QPushButton *>(QStringLiteral("settingsBackUpNow")));
       auto *last = section->findChild<QLabel *>(QStringLiteral("backupLastTime"));

@@ -22,14 +22,14 @@ paired posting.
 
 ## Roadmap
 
-1. **0.4.0:** backup and export.
-2. **0.5.0:** reconcile.
+1. **0.4.0:** encrypted backup and restore (done). CSV export was dropped.
+2. **0.5.0:** reconcile (next).
 
 Importing entries (CSV or OFX) is not on the roadmap; Stephen decided it is not
 needed.
 
 
-Version 0.3.6. Status of each item: **Spec** is from Stephen's
+Version 0.4.0. Status of each item: **Spec** is from Stephen's
 sketch, **Decided** is a later decision by Stephen, **Proposal** is a
 suggestion (from Chief of Staff or this design) that Stephen has not confirmed.
 
@@ -127,6 +127,129 @@ data folder). SQLite runs entirely in memory through Qt SQL's QSQLITE driver. Th
   `auth_user`, `auth_lockout`.
 
 Amounts in bank entries are signed (deposits positive, payments negative).
+
+## Backup and restore (0.4.0)
+
+Backups are copies only. Each backup takes a consistent snapshot of the
+in-memory ledger with SQLite's online backup API, into a temporary in-memory
+database. The snapshot is serialized and encrypted in memory with the ledger's
+current Argon2id password-derived key and libsodium
+`crypto_secretstream_xchacha20poly1305`. No plaintext is written to disk.
+The ciphertext is written with `QSaveFile` (a temporary file, then a rename),
+readable only by the owner.
+
+### File format
+
+| Part | Contents |
+|---|---|
+| 8 bytes | magic `ZLBACK01` |
+| 4 bytes | backup format version (1) |
+| 4 bytes | ledger schema version |
+| 8 bytes | created-at, Unix seconds UTC |
+| 2 bytes + n | app version length and app version (UTF-8) |
+| 8 + 8 bytes | Argon2id operations and memory limits |
+| 16 bytes | Argon2id salt |
+| 24 bytes | secretstream header |
+| rest | secretstream of the SQLite image, in one final chunk |
+
+Integers are big-endian. The unencrypted header up to the secretstream header
+is authenticated as additional data, so changing any of it makes decryption
+fail.
+
+Files are named `zledger-YYYYMMDD-HHMMSS-mmm.zledger-backup` in local time, with
+milliseconds. Only if that exact name already exists does zledger add `-2`,
+`-3`, and so on. Pruning orders backups by the timestamp and then the numeric
+collision suffix parsed from the name.
+
+### Folder
+
+- Linux default: `~/Box/zledger-backups`, which rclone bisync can sync to Box.
+- macOS default: `~/Library/CloudStorage/Box-Box/zledger-backups` if Box Drive
+  is present. Otherwise backups go to `backups` in the local application data
+  folder, and Settings explains this.
+- The folder is created when needed. The chosen folder, the last backup time,
+  and a fingerprint of the last backed-up ledger are stored in the encrypted
+  ledger's settings table. These are shown under **Account > Settings… > Backup**.
+
+The live ledger must never sit in a synced folder. zledger refuses a backup
+folder that is the live ledger's folder or contains it, after resolving
+symlinks. Settings warns if the live ledger is under `~/Box` or
+`~/Library/CloudStorage`.
+
+### When backups run
+
+- **Back Up Now** (**Account > Back Up Now**, or the button in Settings)
+  always writes a backup.
+- **Close and idle lock:** zledger backs up on a normal quit and when it locks,
+  including an idle lock followed by quitting from the sign-in screen, only if
+  the ledger changed since the last successful backup. Each successful backup
+  stores a fingerprint of the ledger contents with the last-backup record.
+  The fingerprint ignores the backup bookkeeping settings themselves and
+  persists across restarts. If nothing changed, zledger skips quietly.
+- **Daily:** after sign-in and once an hour while running, zledger checks the
+  last backup time. It writes a daily backup only if there is none or the last
+  one is more than 24 hours old. The hourly timer is only a check.
+
+### Retention
+
+Keep the union of:
+
+1. the newest backup for each of the 30 most recent distinct days that have
+   backups, and
+2. the newest backup for each of the 12 most recent distinct months that have
+   backups.
+
+A file that is both the newest of its day and the newest of its month is kept
+once. With enough history this keeps between 30 and 41 files: the newest
+backup of the most recent day is also the newest of its month. For example,
+with backups every day through June 15, 2027, the daily copies run from May 17
+through June 15. June 15 and May 31 are the monthly copies for June and May,
+so the monthly rule adds 10 files (April 2027 back to July 2026), for 40 in
+all.
+
+Pruning runs after a successful backup. It removes only regular files directly
+in the backup folder whose names exactly match the backup naming pattern.
+Symlinks, directories, and other files are never removed.
+
+### Restore
+
+**Account > Restore from Backup…** asks for the selected backup's password,
+which may differ from the current one. zledger decrypts and verifies the whole
+file in memory, checks the schema, and shows the created date, app version,
+schema version, account and entry counts, and grand total. Older schemas are
+migrated in memory. A backup with a newer schema is rejected with a message to
+update zledger. Nothing changes until the user confirms.
+
+After confirmation, zledger saves the current ledger and writes an encrypted
+safety copy next to the live database as
+`<db>.pre-restore-YYYYMMDD-HHMMSS.bak`. Safety copies are never overwritten or
+pruned. Only then does zledger atomically replace the live file and reopen it
+with the backup's password. The window rebuilds and shows the Summary. A wrong
+password or a corrupt or truncated file fails cleanly and changes nothing.
+
+Settings, the restore dialogs, and the README all state that a backup cannot
+be opened or recovered without its password, and that nobody can reset it.
+
+### Comparison with ztodo
+
+ztodo keeps its live data in the Box folder itself, as per-device append-only
+logs, and has no separate backup feature, timestamped backup names, or backup
+retention. zledger follows ztodo in writing to an ordinary folder that the
+user's sync client (rclone bisync on Linux, Box Drive on macOS) copies to Box,
+in finding Box at `~/Box` on Linux and `~/Library/CloudStorage/Box-Box` on
+macOS, in using a dedicated subfolder, and in writing files
+atomically with `QSaveFile`.
+
+Differences:
+
+- zledger puts only encrypted copies in Box; its live ledger stays local.
+- zledger uses timestamped, individually named files with daily and monthly
+  retention, whereas ztodo compacts its own logs.
+- ztodo also falls back to `~/box` on Linux and to `~/Box` or `~/Box Sync` on
+  macOS. zledger keeps the Linux default at `~/Box/zledger-backups` and falls
+  back to local application data on macOS.
+- ztodo stores its folder setting in the application's configuration;
+  zledger stores backup settings inside the encrypted ledger.
 
 ## Valuation
 

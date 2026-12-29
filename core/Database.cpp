@@ -8,6 +8,7 @@
 #include <QStandardPaths>
 #include <QUuid>
 #include <QVariant>
+#include <QDateTime>
 
 namespace zledger {
 namespace {
@@ -22,6 +23,7 @@ Account readAccount(const QSqlQuery &q) {
                                                                 : AccountType::Bank;
   a.startingBalance = q.value(3).toLongLong();
   a.sortOrder = q.value(4).toInt();
+  a.openingDate = QDate::fromString(q.value(5).toString(), Qt::ISODate);
   return a;
 }
 
@@ -223,6 +225,69 @@ bool Database::migrate() {
       }
     }
   }
+  if (version < 2) {
+    auto rollback = [this](const QString &error) {
+      m_db.rollback();
+      setError(error);
+      return false;
+    };
+    bool hasColumn = false;
+    {
+      QSqlQuery info(m_db);
+      if (!info.exec(QStringLiteral("PRAGMA table_info(accounts)"))) {
+        const QString error = info.lastError().text();
+        info.finish();
+        return rollback(error);
+      }
+      while (info.next())
+        if (info.value(1).toString() == QLatin1String("opening_date"))
+          hasColumn = true;
+    }
+    if (!hasColumn && !exec(QStringLiteral("ALTER TABLE accounts ADD COLUMN opening_date TEXT"))) {
+      m_db.rollback();
+      return false;
+    }
+
+    struct Opening {
+      qint64 id;
+      QDate date;
+    };
+    QVector<Opening> openings;
+    {
+      QSqlQuery q(m_db);
+      if (!q.exec(QStringLiteral(
+              "SELECT a.id, a.created_at, a.opening_date, "
+              " (SELECT MIN(d) FROM ("
+              "   SELECT entry_date AS d FROM bank_entries WHERE account_id = a.id "
+              "   UNION ALL "
+              "   SELECT entry_date AS d FROM brokerage_entries WHERE account_id = a.id)) "
+              "FROM accounts a"))) {
+        const QString error = q.lastError().text();
+        q.finish();
+        return rollback(error);
+      }
+      while (q.next()) {
+        if (QDate::fromString(q.value(2).toString(), Qt::ISODate).isValid())
+          continue; // A repeated migration keeps dates already assigned.
+        QDate opening = QDateTime::fromSecsSinceEpoch(q.value(1).toLongLong()).toLocalTime().date();
+        const QDate earliest = QDate::fromString(q.value(3).toString(), Qt::ISODate);
+        if (earliest.isValid() && (!opening.isValid() || earliest < opening))
+          opening = earliest;
+        openings.append({q.value(0).toLongLong(), opening});
+      }
+    }
+    for (const auto &o : openings) {
+      QSqlQuery u(m_db);
+      u.prepare(QStringLiteral("UPDATE accounts SET opening_date = ? WHERE id = ?"));
+      u.addBindValue(o.date.toString(Qt::ISODate));
+      u.addBindValue(o.id);
+      if (!u.exec()) {
+        const QString error = u.lastError().text();
+        u.finish();
+        return rollback(error);
+      }
+    }
+  }
   if (!exec(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion)) || !m_db.commit()) {
     setError(m_db.lastError().text());
     m_db.rollback();
@@ -240,7 +305,7 @@ QString Database::defaultPath() {
 QVector<Account> Database::accounts() {
   QVector<Account> out;
   QSqlQuery q(m_db);
-  if (!q.exec(QStringLiteral("SELECT id, name, type, starting_balance_cents, sort_order "
+  if (!q.exec(QStringLiteral("SELECT id, name, type, starting_balance_cents, sort_order, opening_date "
                              "FROM accounts ORDER BY sort_order, id"))) {
     setError(q.lastError().text());
     return out;
@@ -252,7 +317,7 @@ QVector<Account> Database::accounts() {
 
 std::optional<Account> Database::account(qint64 id) {
   QSqlQuery q(m_db);
-  q.prepare(QStringLiteral("SELECT id, name, type, starting_balance_cents, sort_order "
+  q.prepare(QStringLiteral("SELECT id, name, type, starting_balance_cents, sort_order, opening_date "
                            "FROM accounts WHERE id = ?"));
   q.addBindValue(id);
   if (!q.exec() || !q.next())
@@ -262,8 +327,8 @@ std::optional<Account> Database::account(qint64 id) {
 
 std::optional<qint64> Database::addAccount(const Account &a) {
   QSqlQuery q(m_db);
-  q.prepare(QStringLiteral("INSERT INTO accounts (name, type, starting_balance_cents, sort_order) "
-                           "VALUES (?, ?, ?, ?)"));
+  q.prepare(QStringLiteral("INSERT INTO accounts (name, type, starting_balance_cents, sort_order, opening_date) "
+                           "VALUES (?, ?, ?, ?, ?)"));
   q.addBindValue(QVariant(a.name.isNull() ? QStringLiteral("") : a.name));
   q.addBindValue(accountTypeName(a.type));
   q.addBindValue(a.startingBalance);
@@ -274,6 +339,7 @@ std::optional<qint64> Database::addAccount(const Account &a) {
       order = m.value(1).toInt() + 1;
   }
   q.addBindValue(order);
+  q.addBindValue((a.openingDate.isValid() ? a.openingDate : QDate::currentDate()).toString(Qt::ISODate));
   if (!q.exec()) {
     setError(q.lastError().text());
     return std::nullopt;
@@ -478,10 +544,13 @@ bool Database::updateAccount(const Account &a) {
     return false;
   }
   QSqlQuery q(m_db);
-  q.prepare(QStringLiteral("UPDATE accounts SET name = ?, type = ?, starting_balance_cents = ? WHERE id = ?"));
+  q.prepare(QStringLiteral("UPDATE accounts SET name = ?, type = ?, starting_balance_cents = ?, "
+                         "opening_date = COALESCE(?, opening_date) WHERE id = ?"));
   q.addBindValue(textOrEmpty(a.name));
   q.addBindValue(accountTypeName(a.type));
   q.addBindValue(a.startingBalance);
+  const QDate opening = a.openingDate.isValid() ? a.openingDate : existing->openingDate;
+  q.addBindValue(opening.toString(Qt::ISODate));
   q.addBindValue(a.id);
   if (!q.exec()) {
     setError(q.lastError().text());

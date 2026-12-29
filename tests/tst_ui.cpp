@@ -21,6 +21,10 @@
 #include <QTimer>
 
 #include <QAction>
+#include <QDir>
+#include <QFontInfo>
+#include <QSettings>
+#include <QTimeZone>
 #include <QApplication>
 #include <QIcon>
 #include <QImage>
@@ -28,6 +32,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QStackedWidget>
+#include <QStatusBar>
 #include <QTableWidget>
 #include <QtTest>
 #include <QSignalSpy>
@@ -80,8 +85,8 @@ private slots:
   void summaryIsReadOnlyAndAccountColorsDiffer() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto bankId = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0});
-    db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 50000, 1});
+    const auto bankId = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2000, 1, 1)});
+    db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 50000, 1, QDate(2000, 1, 1)});
     BankEntry e;
     e.accountId = *bankId;
     e.date = QDate(2026, 3, 2);
@@ -140,7 +145,7 @@ private slots:
 
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 0, 0});
+    const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 0, 0, QDate(2000, 1, 1)});
     BankEntry e;
     e.accountId = *id;
     e.date = QDate(2026, 3, 2);
@@ -155,8 +160,8 @@ private slots:
     QCOMPARE(summary->item(0, 2)->foreground().color(), expected);
     auto *table = w.pages()->widget(1)->findChild<QTableWidget *>();
     QVERIFY(table);
-    QCOMPARE(table->item(0, 4)->foreground().color(), expected);
-    QCOMPARE(table->item(0, 9)->foreground().color(), expected); // running balance
+    QCOMPARE(table->item(1, 4)->foreground().color(), expected);
+    QCOMPARE(table->item(1, 9)->foreground().color(), expected); // running balance
     QCOMPARE(w.summaryTotal()->property("negative").toBool(), amount < 0);
 
     // The delegate itself draws the amount in the expected ink, even selected.
@@ -202,8 +207,8 @@ private slots:
   void moveUpAndDownReordersSummary() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    db.addAccount({0, QStringLiteral("Account A"), AccountType::Bank, 0, 0});
-    db.addAccount({0, QStringLiteral("Account B"), AccountType::Brokerage, 0, 0});
+    db.addAccount({0, QStringLiteral("Account A"), AccountType::Bank, 0, 0, QDate(2000, 1, 1)});
+    db.addAccount({0, QStringLiteral("Account B"), AccountType::Brokerage, 0, 0, QDate(2000, 1, 1)});
     FakeQuoteProvider fake;
     QuoteService quotes(db, fake);
     MainWindow w(db, quotes);
@@ -258,7 +263,7 @@ private slots:
   void keyboardAddFlowSavesAndStartsNext() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0});
+    const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0, QDate(2000, 1, 1)});
     FakeQuoteProvider fake;
     QuoteService quotes(db, fake);
     MainWindow w(db, quotes);
@@ -298,14 +303,14 @@ private slots:
     QCOMPARE(db.bankEntries(*id).size(), 2);
     auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
     QVERIFY(table);
-    QCOMPARE(table->rowCount(), 2);
-    QCOMPARE(table->item(1, 9)->text(), formatCents(12100));
+    QCOMPARE(table->rowCount(), 3);
+    QCOMPARE(table->item(2, 9)->text(), formatCents(12100));
   }
 
   void inlineTogglePersists() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 0, 0});
+    const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 0, 0, QDate(2000, 1, 1)});
     BankEntry e;
     e.accountId = *id;
     e.date = QDate(2026, 4, 6);
@@ -319,17 +324,17 @@ private slots:
     w.showAccount(*id);
     auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
     QVERIFY(table);
-    table->item(0, 5)->setCheckState(Qt::Checked);
+    table->item(1, 5)->setCheckState(Qt::Checked);
     QVERIFY(db.bankEntries(*id).first().cleared);
     QVERIFY(!db.bankEntries(*id).first().reconciled);
-    table->item(0, 6)->setCheckState(Qt::Checked);
+    table->item(1, 6)->setCheckState(Qt::Checked);
     QVERIFY(db.bankEntries(*id).first().reconciled);
   }
 
   void symbolSaveFetchesQuoteAndUpdatesSummary() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto id = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 10000, 0});
+    const auto id = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 10000, 0, QDate(2000, 1, 1)});
     FakeQuoteProvider fake;
     fake.setQuote(QStringLiteral("ACME"), 250000, QDateTime::currentDateTimeUtc());
     QuoteService quotes(db, fake);
@@ -359,7 +364,7 @@ private slots:
   void symbolEntryFetchesBeforeSaving() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto id = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 10000, 0});
+    const auto id = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 10000, 0, QDate(2000, 1, 1)});
     CountingProvider provider;
     const auto now = QDateTime::currentDateTimeUtc();
     provider.fake.setQuote(QStringLiteral("ACME"), 250000, now);
@@ -439,8 +444,8 @@ private slots:
   void registerColumnsShowFullDatesAndHeaders() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto bank = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0});
-    const auto brok = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 10000, 0});
+    const auto bank = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0, QDate(2000, 1, 1)});
+    const auto brok = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 10000, 0, QDate(2000, 1, 1)});
     BankEntry e;
     e.accountId = *bank;
     e.date = QDate(2026, 12, 28);
@@ -469,9 +474,17 @@ private slots:
         bold.setBold(true);
         QVERIFY2(table->columnWidth(c) >= QFontMetrics(bold).horizontalAdvance(label) + 10, qPrintable(label));
         QVERIFY(table->columnViewportPosition(c) + table->columnWidth(c) <= table->viewport()->width());
-        if (auto *item = table->item(0, c))
+        if (auto *item = table->item(1, c))
           QVERIFY2(table->columnWidth(c) >= table->fontMetrics().horizontalAdvance(item->text()) + 10,
                    qPrintable(item->text()));
+        if (auto *opening = table->item(0, c)) {
+          int available = 0;
+          for (int k = c; k < c + table->columnSpan(0, c); ++k)
+            available += table->columnWidth(k);
+          QFont font = opening->font();
+          QVERIFY2(opening->text().isEmpty() || available >= QFontMetrics(font).horizontalAdvance(opening->text()) + 10,
+                   qPrintable(opening->text()));
+        }
       }
     }
   }
@@ -484,8 +497,8 @@ private slots:
     Database db;
     QVERIFY(db.createEncrypted(path, password));
     db.finishCreation();
-    const auto bank = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0});
-    const auto brok = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 50000, 1});
+    const auto bank = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2000, 1, 1)});
+    const auto brok = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 50000, 1, QDate(2000, 1, 1)});
     QVERIFY(bank && brok);
     for (const Cents amount : {Cents(20000), Cents(-5000)}) {
       BankEntry e;
@@ -548,8 +561,8 @@ private slots:
       QVERIFY2(failure.isEmpty(), qPrintable(failure));
       auto *bankTable = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
       QVERIFY(bankTable);
-      QCOMPARE(bankTable->item(0, 9)->text(), formatCents(220000));
-      QCOMPARE(bankTable->item(1, 9)->text(), formatCents(215000));
+      QCOMPARE(bankTable->item(1, 9)->text(), formatCents(220000));
+      QCOMPARE(bankTable->item(2, 9)->text(), formatCents(215000));
       QCOMPARE(w.summaryTable()->item(0, 0)->text(), QStringLiteral("Renamed Checking"));
       QCOMPARE(w.summaryTable()->item(0, 2)->text(), formatCents(215000));
       QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Total = %1").arg(formatCents(265000)));
@@ -559,7 +572,7 @@ private slots:
       QVERIFY2(failure.isEmpty(), qPrintable(failure));
       auto *brokTable = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("brokerageEntries"));
       QVERIFY(brokTable);
-      QCOMPARE(brokTable->item(0, 10)->text(), formatCents(-15000));
+      QCOMPARE(brokTable->item(1, 10)->text(), formatCents(-15000));
       QCOMPARE(w.summaryTable()->item(1, 0)->text(), QStringLiteral("Renamed Brokerage"));
       QCOMPARE(w.summaryTable()->item(1, 2)->text(), formatCents(-5000));
       QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Total = %1").arg(formatCents(210000)));
@@ -588,7 +601,7 @@ private slots:
   void emptyAccountTypeRemainsEditable() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto id = db.addAccount({0, QStringLiteral("Empty Account"), AccountType::Bank, 0, 0});
+    const auto id = db.addAccount({0, QStringLiteral("Empty Account"), AccountType::Bank, 0, 0, QDate(2000, 1, 1)});
     FakeQuoteProvider fake;
     QuoteService quotes(db, fake);
     MainWindow w(db, quotes);
@@ -622,8 +635,8 @@ private slots:
     QFETCH(QString, method);
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto bank = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0});
-    const auto brok = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 5000, 1});
+    const auto bank = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0, QDate(2000, 1, 1)});
+    const auto brok = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 5000, 1, QDate(2000, 1, 1)});
     FakeQuoteProvider fake;
     QuoteService quotes(db, fake);
     MainWindow w(db, quotes);
@@ -753,6 +766,522 @@ private slots:
       QVERIFY(hint);
       QCOMPARE(hint->text(),
                QStringLiteral("Values are read-only. Double-click an account to edit its settings."));
+    }
+  }
+
+  void summaryShowsOneQuoteLine() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 250000, 0, QDate(2000, 1, 1)});
+    const auto broker = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 100000, 1, QDate(2000, 1, 1)});
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+    auto *table = w.summaryTable();
+    QCOMPARE(table->columnCount(), 3);
+    QStringList headers;
+    for (int c = 0; c < table->columnCount(); ++c)
+      headers << table->horizontalHeaderItem(c)->text();
+    QCOMPARE(headers, (QStringList{QStringLiteral("Account"), QStringLiteral("Type"), QStringLiteral("Value")}));
+    QVERIFY(!w.summaryQuoteLine()->isVisible());
+
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    const QDateTime quoteTime = QDateTime::fromSecsSinceEpoch(now.toSecsSinceEpoch(), QTimeZone::utc());
+    for (const QString &symbol : {QStringLiteral("ACME"), QStringLiteral("BETA")}) {
+      BrokerageEntry e;
+      e.accountId = *broker;
+      e.date = QDate(2026, 3, 2);
+      e.type = QStringLiteral("buy");
+      e.description = QStringLiteral("Example purchase");
+      e.symbol = symbol;
+      e.shares = 2 * kSharesScale;
+      e.costBasis = 20000;
+      e.pricePerShare = 1000000;
+      QVERIFY(db.addBrokerageEntry(e));
+    }
+    fake.setQuote(QStringLiteral("ACME"), 1125000, quoteTime);
+    fake.setQuote(QStringLiteral("BETA"), 950000, quoteTime);
+    QCOMPARE(quotes.refresh({QStringLiteral("ACME"), QStringLiteral("BETA")}, now).quotesUpdated, 2);
+    w.refresh();
+
+    auto *line = w.summaryQuoteLine();
+    QVERIFY(line->isVisible());
+    const QString timeText = quoteTime.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+    QCOMPARE(line->text(), QStringLiteral("Quotes as of %1").arg(timeText));
+    QVERIFY(!line->property("stale").toBool());
+
+    const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
+    struct ResetFont {
+      ~ResetFont() { theme::setFontSize(theme::FontSize::Medium); }
+    } reset;
+    const QList<QPair<theme::FontSize, QString>> sizes = {
+        {theme::FontSize::Small, QStringLiteral("small")},
+        {theme::FontSize::Medium, QStringLiteral("medium")},
+        {theme::FontSize::Large, QStringLiteral("large")}};
+    if (!shots.isEmpty()) {
+      QDir().mkpath(shots);
+      for (const auto &size : sizes) {
+        const QString name = QStringLiteral("fontSize") + size.second.left(1).toUpper() + size.second.mid(1);
+        auto *action = w.findChild<QAction *>(name);
+        QVERIFY(action);
+        action->trigger();
+        w.sidebar()->setCurrentRow(0);
+        QTest::qWait(30);
+        QVERIFY(w.grab().save(shots + QStringLiteral("/summary-") + size.second + QStringLiteral(".png")));
+      }
+      w.findChild<QAction *>(QStringLiteral("fontSizeMedium"))->trigger();
+      w.sidebar()->setCurrentRow(2);
+      QTest::qWait(30);
+      QVERIFY(w.grab().save(shots + QStringLiteral("/brokerage-medium.png")));
+      w.sidebar()->setCurrentRow(0);
+    }
+
+    // Each brokerage account keeps the price and freshness of every symbol.
+    w.sidebar()->setCurrentRow(2);
+    auto *holdings = w.pages()->currentWidget()->findChild<QLabel *>(QStringLiteral("holdingsSummary"));
+    QVERIFY(holdings);
+    QVERIFY(holdings->text().contains(QStringLiteral("ACME:")));
+    QVERIFY(holdings->text().contains(QStringLiteral("BETA:")));
+    QVERIFY(holdings->text().contains(formatPriceE4(1125000)));
+    QVERIFY(holdings->text().contains(QStringLiteral("as of %1, fresh").arg(timeText)));
+    w.sidebar()->setCurrentRow(0);
+
+    const QString total = w.summaryTotal()->text();
+    fake.setOffline(true);
+    QSignalSpy spy(&w, &MainWindow::quoteFetchFinished);
+    w.fetchSymbolsAsync({QStringLiteral("ACME")});
+    QTRY_COMPARE(spy.count(), 1);
+    line = w.summaryQuoteLine();
+    QVERIFY(line->isVisible());
+    QVERIFY(line->property("stale").toBool());
+    QCOMPARE(line->text(), QStringLiteral("Quotes as of %1 — stale").arg(timeText));
+    QVERIFY(line->toolTip().contains(QStringLiteral("ACME: offline")));
+    QCOMPARE(w.summaryTotal()->text(), total);
+    auto *accountPage = w.pages()->widget(2);
+    holdings = accountPage->findChild<QLabel *>(QStringLiteral("holdingsSummary"));
+    QVERIFY(holdings);
+    QVERIFY(holdings->text().contains(QStringLiteral("as of %1, stale").arg(timeText)));
+    if (!shots.isEmpty()) {
+      QTest::qWait(30);
+      QVERIFY(w.grab().save(shots + QStringLiteral("/summary-stale.png")));
+    }
+
+    fake.setOffline(false);
+    w.fetchSymbolsAsync({QStringLiteral("ACME")});
+    QTRY_COMPARE(spy.count(), 2);
+    QVERIFY(!w.summaryQuoteLine()->property("stale").toBool());
+
+    const QDateTime old = quoteTime.addDays(-14);
+    QVERIFY(quotes.storeQuote(Quote{QStringLiteral("ACME"), 1125000, old}, now));
+    QVERIFY(quotes.storeQuote(Quote{QStringLiteral("BETA"), 950000, old}, now));
+    w.refresh();
+    line = w.summaryQuoteLine();
+    QVERIFY(line->property("stale").toBool());
+    QVERIFY(line->toolTip().contains(QStringLiteral("more than one trading session old")));
+
+    for (const QString &symbol : {QStringLiteral("ACME"), QStringLiteral("BETA")}) {
+      BrokerageEntry e;
+      e.accountId = *broker;
+      e.date = QDate(2026, 3, 3);
+      e.type = QStringLiteral("sell");
+      e.symbol = symbol;
+      e.shares = 2 * kSharesScale;
+      e.costBasis = 20000;
+      QVERIFY(db.addBrokerageEntry(e));
+    }
+    w.refresh();
+    QVERIFY(!w.summaryQuoteLine()->isVisible());
+  }
+
+  void fontSizeSettingPersists() {
+    struct ResetFont {
+      ~ResetFont() { theme::setFontSize(theme::FontSize::Medium); }
+    } reset;
+    for (const auto size : {theme::FontSize::Small, theme::FontSize::Large, theme::FontSize::Medium}) {
+      theme::setFontSize(size);
+      QCOMPARE(theme::fontSize(), size);
+      QSettings settings(qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/zledger/settings.ini"),
+                         QSettings::IniFormat);
+      const QString expected = size == theme::FontSize::Small ? QStringLiteral("small")
+                               : size == theme::FontSize::Large ? QStringLiteral("large")
+                                                                : QStringLiteral("medium");
+      QCOMPARE(settings.value(QStringLiteral("view/fontSize")).toString(), expected);
+    }
+
+    // Simulate a new start: read back what was written, independently of the
+    // value currently held in memory.
+    QSettings settings(qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/zledger/settings.ini"),
+                       QSettings::IniFormat);
+    settings.setValue(QStringLiteral("view/fontSize"), QStringLiteral("large"));
+    settings.sync();
+    theme::loadFontSize();
+    QCOMPARE(theme::fontSize(), theme::FontSize::Large);
+    {
+      Database db;
+      QVERIFY(db.open(QStringLiteral(":memory:")));
+      FakeQuoteProvider fake;
+      QuoteService quotes(db, fake);
+      MainWindow w(db, quotes);
+      auto *large = w.findChild<QAction *>(QStringLiteral("fontSizeLarge"));
+      QVERIFY(large && large->isChecked());
+      QVERIFY(w.styleSheet().contains(QStringLiteral("font-size: 14pt;")));
+    }
+    settings.setValue(QStringLiteral("view/fontSize"), QStringLiteral("unknown"));
+    settings.sync();
+    theme::loadFontSize();
+    QCOMPARE(theme::fontSize(), theme::FontSize::Medium);
+  }
+
+  void fontSizeShortcutsStepAndClamp() {
+    struct ResetFont {
+      ~ResetFont() { theme::setFontSize(theme::FontSize::Medium); }
+    } reset;
+    theme::setFontSize(theme::FontSize::Medium);
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    w.summaryTable()->setFocus();
+
+    QMenu *view = w.findChild<QMenu *>(QStringLiteral("viewMenu"));
+    QMenu *fontMenu = w.findChild<QMenu *>(QStringLiteral("fontSizeMenu"));
+    QVERIFY(view && fontMenu);
+    QStringList labels;
+    for (QAction *a : fontMenu->actions()) {
+      QVERIFY(a->isCheckable());
+      labels << a->text();
+    }
+    QCOMPARE(labels, (QStringList{QStringLiteral("&Small"), QStringLiteral("&Medium"), QStringLiteral("&Large")}));
+    auto *small = w.findChild<QAction *>(QStringLiteral("fontSizeSmall"));
+    auto *medium = w.findChild<QAction *>(QStringLiteral("fontSizeMedium"));
+    auto *large = w.findChild<QAction *>(QStringLiteral("fontSizeLarge"));
+    QVERIFY(medium->isChecked());
+
+    QTest::keyClick(&w, Qt::Key_Equal, Qt::ControlModifier);
+    QTRY_COMPARE(theme::fontSize(), theme::FontSize::Large);
+    QVERIFY(large->isChecked() && !medium->isChecked() && !small->isChecked());
+    QTest::keyClick(&w, Qt::Key_Equal, Qt::ControlModifier);
+    QTest::qWait(30);
+    QCOMPARE(theme::fontSize(), theme::FontSize::Large);
+
+    QTest::keyClick(&w, Qt::Key_0, Qt::ControlModifier);
+    QTRY_COMPARE(theme::fontSize(), theme::FontSize::Medium);
+    QTest::keyClick(&w, Qt::Key_Plus, Qt::ControlModifier);
+    QTRY_COMPARE(theme::fontSize(), theme::FontSize::Large);
+
+    QTest::keyClick(&w, Qt::Key_Minus, Qt::ControlModifier);
+    QTRY_COMPARE(theme::fontSize(), theme::FontSize::Medium);
+    QTest::keyClick(&w, Qt::Key_Minus, Qt::ControlModifier);
+    QTRY_COMPARE(theme::fontSize(), theme::FontSize::Small);
+    QTest::keyClick(&w, Qt::Key_Minus, Qt::ControlModifier);
+    QTest::qWait(30);
+    QCOMPARE(theme::fontSize(), theme::FontSize::Small);
+    QVERIFY(small->isChecked() && !medium->isChecked() && !large->isChecked());
+
+    auto *increase = w.findChild<QAction *>(QStringLiteral("fontSizeIncrease"));
+    auto *decrease = w.findChild<QAction *>(QStringLiteral("fontSizeDecrease"));
+    QVERIFY(increase && decrease);
+    QVERIFY(increase->shortcuts().contains(QKeySequence(QKeySequence::ZoomIn)));
+    QVERIFY(decrease->shortcuts().contains(QKeySequence(QKeySequence::ZoomOut)));
+
+    QTest::keyClick(&w, Qt::Key_0, Qt::ControlModifier);
+    QTRY_COMPARE(theme::fontSize(), theme::FontSize::Medium);
+    QVERIFY(medium->isChecked());
+    large->trigger();
+    QCOMPARE(theme::fontSize(), theme::FontSize::Large);
+  }
+
+  void fontSizeScalesTablesRulesAndDialogs() {
+    struct ResetFont {
+      ~ResetFont() { theme::setFontSize(theme::FontSize::Medium); }
+    } reset;
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto bank = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2000, 1, 1)});
+    for (int i = 0; i < 3; ++i) {
+      BankEntry e;
+      e.accountId = *bank;
+      e.date = QDate(2026, 3, 2 + i);
+      e.description = QStringLiteral("Example entry");
+      e.amount = 1000;
+      QVERIFY(db.addBankEntry(e));
+    }
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+    int previousRow = 0;
+    qreal previousTotal = 0;
+    qreal previousDialog = 0;
+    const QStringList names = {QStringLiteral("fontSizeSmall"), QStringLiteral("fontSizeMedium"),
+                               QStringLiteral("fontSizeLarge")};
+    for (const QString &name : names) {
+      w.findChild<QAction *>(name)->trigger();
+      w.showSummary();
+      QTest::qWait(30);
+
+      const int height = theme::rowHeight();
+      QVERIFY(height > previousRow);
+      previousRow = height;
+      auto *summary = w.summaryTable();
+      QCOMPARE(summary->rowHeight(0), height);
+
+      // Measure the actual ruled lines painted below the summary's last row.
+      const QImage image = summary->viewport()->grab().toImage();
+      const int x = qMin(image.width() - 2, summary->columnViewportPosition(1) + 5);
+      const int start = summary->rowViewportPosition(0) + summary->rowHeight(0);
+      QVERIFY(start > 0);
+      QList<int> rules;
+      const int first = summary->rowViewportPosition(0);
+      for (int y = qMax(0, first); y < image.height(); ++y) {
+        if (image.pixelColor(x, y) == QColor(QStringLiteral("#d5ccb4")))
+          rules << y;
+      }
+      QVERIFY2(rules.size() >= 3, qPrintable(QString::number(rules.size())));
+      for (int i = 1; i < rules.size(); ++i)
+        QCOMPARE(rules.at(i) - rules.at(i - 1), height);
+      QCOMPARE(summary->property("ruledLineSpacing").toInt(), height);
+
+      w.showAccount(*bank);
+      QTest::qWait(30);
+      auto *entries = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
+      QVERIFY(entries);
+      for (int row = 0; row < entries->rowCount(); ++row)
+        QCOMPARE(entries->rowHeight(row), height);
+      QCOMPARE(entries->verticalHeader()->defaultSectionSize(), height);
+
+      const qreal totalSize = QFontInfo(w.summaryTotal()->font()).pointSizeF();
+      QVERIFY2(totalSize > previousTotal, qPrintable(QString::number(totalSize)));
+      previousTotal = totalSize;
+      const qreal quoteSize = QFontInfo(w.summaryQuoteLine()->font()).pointSizeF();
+      QCOMPARE(quoteSize, QFontInfo(theme::font()).pointSizeF());
+
+      AccountDialog dialog(&w);
+      dialog.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+      auto *field = dialog.findChild<QLineEdit *>(QStringLiteral("accountName"));
+      QVERIFY(field);
+      const qreal dialogSize = QFontInfo(field->font()).pointSizeF();
+      QCOMPARE(dialogSize, QFontInfo(theme::font()).pointSizeF());
+      QVERIFY(dialogSize > previousDialog);
+      previousDialog = dialogSize;
+      QCOMPARE(QFontInfo(QApplication::font()).pointSizeF(), QFontInfo(theme::font()).pointSizeF());
+    }
+  }
+
+  void openingBalanceDatesControlRegistersAndSummary() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    {
+      AccountDialog dialog;
+      auto *picker = dialog.findChild<QDateEdit *>(QStringLiteral("openingDate"));
+      QVERIFY(picker);
+      QCOMPARE(picker->date(), QDate::currentDate());
+      QVERIFY(picker->calendarPopup());
+      QVERIFY(picker->isEnabled() && !picker->isReadOnly());
+    }
+
+    const QDate opening(2026, 12, 31);
+    Account bankAccount{0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, opening};
+    Account brokerAccount{0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 200000, 1, opening};
+    const auto bank = db.addAccount(bankAccount);
+    const auto broker = db.addAccount(brokerAccount);
+    QVERIFY(bank && broker);
+
+    auto addBank = [&](QDate date, const QString &description, Cents amount) {
+      BankEntry e;
+      e.accountId = *bank;
+      e.date = date;
+      e.description = description;
+      e.amount = amount;
+      return db.addBankEntry(e).has_value();
+    };
+    QVERIFY(addBank(QDate(2027, 1, 1), QStringLiteral("New Year deposit"), 5000));
+    QVERIFY(addBank(QDate(2027, 1, 2), QStringLiteral("Groceries"), -2500));
+
+    auto addBroker = [&](QDate date, const QString &symbol, Cents cost) {
+      BrokerageEntry e;
+      e.accountId = *broker;
+      e.date = date;
+      e.type = QStringLiteral("buy");
+      e.symbol = symbol;
+      e.shares = kSharesScale;
+      e.costBasis = cost;
+      return db.addBrokerageEntry(e).has_value();
+    };
+    QVERIFY(addBroker(QDate(2027, 1, 1), QStringLiteral("ACME"), 10000));
+
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    QVERIFY(quotes.storeQuote(Quote{QStringLiteral("ACME"), 1200000, now}, now));
+    QVERIFY(quotes.storeQuote(Quote{QStringLiteral("OLD"), 500000, now}, now));
+    Valuator valuator(db, quotes);
+
+    // December 31, 2026 statement balances; entries start January 1, 2027.
+    QCOMPARE(valuator.valueAccount(*db.account(*bank), now).value, Cents(102500));
+    QCOMPARE(valuator.valueAccount(*db.account(*broker), now).value, Cents(202000));
+    QCOMPARE(valuator.summary(now).total, Cents(304500));
+
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.sidebar()->setCurrentRow(1);
+    auto bankTable = [&] {
+      return w.pages()->widget(1)->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
+    };
+    auto *t = bankTable();
+    QVERIFY(t);
+    QCOMPARE(t->rowCount(), 3);
+    QCOMPARE(t->property("openingRow").toInt(), 0);
+    QCOMPARE(t->item(0, 1)->text(), QStringLiteral("Opening balance, 2026-12-31"));
+    QCOMPARE(t->item(0, 4)->text(), formatCents(100000));
+    QCOMPARE(t->item(0, 9)->text(), formatCents(100000));
+    QCOMPARE(t->item(1, 9)->text(), formatCents(105000));
+    QCOMPARE(t->item(2, 9)->text(), formatCents(102500));
+
+    // Saving through the dialog before the opening date warns but saves.
+    QString failure;
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<BankEntryDialog *>(QApplication::activeModalWidget());
+      if (!dialog) {
+        failure = QStringLiteral("bank dialog did not open");
+        return;
+      }
+      auto *warning = dialog->findChild<QLabel *>(QStringLiteral("openingDateWarning"));
+      if (!warning || warning->isVisible())
+        failure = QStringLiteral("unexpected initial warning");
+      dialog->findChild<QDateEdit *>(QStringLiteral("entryDate"))->setDate(QDate(2026, 12, 30));
+      dialog->findChild<QLineEdit *>(QStringLiteral("entryDescription"))->setText(QStringLiteral("Earlier purchase"));
+      dialog->findChild<QLineEdit *>(QStringLiteral("entryAmount"))->setText(QStringLiteral("-75.00"));
+      QTest::keyClick(dialog->findChild<QLineEdit *>(QStringLiteral("entryAmount")), Qt::Key_Return);
+      if (!warning || !warning->isVisible() || !warning->text().contains(QStringLiteral("2026-12-31")))
+        failure = QStringLiteral("saving before the opening date did not show a warning");
+
+      dialog->findChild<QDateEdit *>(QStringLiteral("entryDate"))->setDate(opening);
+      dialog->findChild<QLineEdit *>(QStringLiteral("entryDescription"))->setText(QStringLiteral("Entry on opening date"));
+      dialog->findChild<QLineEdit *>(QStringLiteral("entryAmount"))->setText(QStringLiteral("1.00"));
+      QTest::keyClick(dialog->findChild<QLineEdit *>(QStringLiteral("entryAmount")), Qt::Key_Return);
+      if (warning && warning->isVisible())
+        failure = QStringLiteral("an entry on the opening date should not warn");
+      dialog->reject();
+    });
+    w.newEntry();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(db.bankEntries(*bank).size(), 4);
+
+    t = bankTable();
+    QCOMPARE(t->rowCount(), 5);
+    QCOMPARE(t->property("openingRow").toInt(), 1);
+    QVERIFY(t->item(0, 3)->text().startsWith(QStringLiteral("⚠")));
+    QVERIFY(t->item(0, 3)->text().contains(QStringLiteral("before opening date, not in balance")));
+    QCOMPARE(t->item(0, 9)->text(), QStringLiteral("—"));
+    QVERIFY(t->item(0, 0)->toolTip().contains(QStringLiteral("before opening date, not in balance")));
+    QCOMPARE(t->item(1, 9)->text(), formatCents(100000));
+    QCOMPARE(t->item(2, 9)->text(), formatCents(100100));
+    QCOMPARE(t->item(4, 9)->text(), formatCents(102600));
+
+    // The opening row is fixed and cannot be edited as an entry.
+    t->setCurrentCell(1, 0);
+    w.editEntry();
+    QCOMPARE(db.bankEntries(*bank).size(), 4);
+
+    w.sidebar()->setCurrentRow(2);
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<BrokerageEntryDialog *>(QApplication::activeModalWidget());
+      if (!dialog) {
+        failure = QStringLiteral("brokerage dialog did not open");
+        return;
+      }
+      dialog->findChild<QDateEdit *>(QStringLiteral("entryDate"))->setDate(QDate(2026, 12, 29));
+      dialog->findChild<QLineEdit *>(QStringLiteral("entrySymbol"))->setText(QStringLiteral("old"));
+      dialog->findChild<QLineEdit *>(QStringLiteral("entryShares"))->setText(QStringLiteral("1"));
+      dialog->findChild<QLineEdit *>(QStringLiteral("entryCost"))->setText(QStringLiteral("40.00"));
+      QTest::keyClick(dialog->findChild<QLineEdit *>(QStringLiteral("entryCost")), Qt::Key_Return);
+      auto *warning = dialog->findChild<QLabel *>(QStringLiteral("openingDateWarning"));
+      if (!warning || !warning->isVisible())
+        failure = QStringLiteral("brokerage entry before the opening date did not warn");
+      dialog->reject();
+    });
+    fake.setQuote(QStringLiteral("OLD"), 500000, now);
+    w.newEntry();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(db.brokerageEntries(*broker).size(), 2);
+
+    const AccountValue bv = valuator.valueAccount(*db.account(*broker), now);
+    QCOMPARE(bv.cash, Cents(190000));
+    QCOMPARE(bv.holdings.size(), 1);
+    QCOMPARE(bv.holdings.first().position.symbol, QStringLiteral("ACME"));
+    QCOMPARE(bv.value, Cents(202000));
+    QCOMPARE(quotes.heldSymbols(), QStringList{QStringLiteral("ACME")});
+    auto *bt = w.pages()->widget(2)->findChild<QTableWidget *>(QStringLiteral("brokerageEntries"));
+    QVERIFY(bt);
+    QCOMPARE(bt->rowCount(), 3);
+    QVERIFY(bt->item(0, 2)->text().contains(QStringLiteral("before opening date, not in balance")));
+    QCOMPARE(bt->item(0, 10)->text(), QStringLiteral("—"));
+    QCOMPARE(bt->item(1, 1)->text(), QStringLiteral("Opening balance, 2026-12-31"));
+    QCOMPARE(bt->item(1, 10)->text(), formatCents(200000));
+    QCOMPARE(bt->item(2, 10)->text(), formatCents(190000));
+    QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Total = %1").arg(formatCents(304600)));
+
+    // Editing an account with entries still allows changing the opening date.
+    w.sidebar()->setCurrentRow(1);
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<AccountDialog *>(QApplication::activeModalWidget());
+      if (!dialog) {
+        failure = QStringLiteral("account dialog did not open");
+        return;
+      }
+      auto *picker = dialog->findChild<QDateEdit *>(QStringLiteral("openingDate"));
+      if (!picker || !picker->isEnabled() || picker->isReadOnly() || picker->date() != opening) {
+        failure = QStringLiteral("opening date is not editable");
+        dialog->reject();
+        return;
+      }
+      picker->setDate(QDate(2027, 1, 2));
+      bool saved = false;
+      for (auto *button : dialog->findChildren<QPushButton *>()) {
+        if (button->text() == QLatin1String("Save")) {
+          button->click();
+          saved = true;
+          break;
+        }
+      }
+      if (!saved || dialog->isVisible()) {
+        failure = QStringLiteral("account dialog did not save");
+        dialog->reject();
+      }
+    });
+    w.editAccount();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(db.account(*bank)->openingDate, QDate(2027, 1, 2));
+    QCOMPARE(valuator.valueAccount(*db.account(*bank), now).value, Cents(97500));
+    QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Total = %1").arg(formatCents(299500)));
+
+    // Restore the statement date for the screenshot.
+    Account restored = *db.account(*bank);
+    restored.openingDate = opening;
+    QVERIFY(db.updateAccount(restored));
+    w.refresh();
+    w.sidebar()->setCurrentRow(1);
+    const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QDir().mkpath(shots);
+      w.statusBar()->clearMessage();
+      QTest::qWait(30);
+      QVERIFY(w.grab().save(shots + QStringLiteral("/account-opening-balance.png")));
+      w.sidebar()->setCurrentRow(2);
+      QTest::qWait(30);
+      QVERIFY(w.grab().save(shots + QStringLiteral("/brokerage-opening-balance.png")));
     }
   }
 

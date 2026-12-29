@@ -14,7 +14,8 @@ namespace zledger {
 Cents bankBalance(const Account &a, const QVector<BankEntry> &entries) {
   Cents balance = a.startingBalance;
   for (const auto &e : entries)
-    balance += e.amount;
+    if (!beforeOpening(a, e.date))
+      balance += e.amount;
   return balance;
 }
 
@@ -22,7 +23,8 @@ QVector<Cents> runningBalances(const Account &a, const QVector<BankEntry> &entri
   QVector<Cents> out;
   Cents balance = a.startingBalance;
   for (const auto &e : entries) {
-    balance += e.amount;
+    if (!beforeOpening(a, e.date))
+      balance += e.amount;
     out.append(balance);
   }
   return out;
@@ -88,6 +90,8 @@ QVector<Position> positions(const QVector<BrokerageEntry> &entries) {
 Cents brokerageCash(const Account &a, const QVector<BrokerageEntry> &entries) {
   Cents cash = a.startingBalance;
   for (const auto &e : entries) {
+    if (beforeOpening(a, e.date))
+      continue;
     if (e.cashAmount) { // proposal: explicit cash amount wins
       cash += *e.cashAmount;
       continue;
@@ -110,7 +114,7 @@ AccountValue Valuator::valueAccount(const Account &a, const QDateTime &now) {
     v.value = bankBalance(a, m_db.bankEntries(a.id));
     return v;
   }
-  const auto entries = m_db.brokerageEntries(a.id);
+  const auto entries = entriesFromOpening(a, m_db.brokerageEntries(a.id));
   v.cash = brokerageCash(a, entries);
   v.value = v.cash;
   for (const Position &p : positions(entries)) {

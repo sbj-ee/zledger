@@ -15,8 +15,8 @@ private slots:
     QVERIFY2(db.open(QStringLiteral(":memory:")), qPrintable(db.lastError()));
     QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
 
-    Account bank{0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0};
-    Account brok{0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 50000, 1};
+    Account bank{0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2000, 1, 1)};
+    Account brok{0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 50000, 1, QDate(2000, 1, 1)};
     const auto bankId = db.addAccount(bank);
     const auto brokId = db.addAccount(brok);
     QVERIFY(bankId && brokId);
@@ -70,9 +70,9 @@ private slots:
   void accountOrder() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto a = db.addAccount({0, QStringLiteral("Account A"), AccountType::Bank, 0, 0});
-    const auto b = db.addAccount({0, QStringLiteral("Account B"), AccountType::Brokerage, 0, 0});
-    const auto c = db.addAccount({0, QStringLiteral("Account C"), AccountType::Bank, 0, 0});
+    const auto a = db.addAccount({0, QStringLiteral("Account A"), AccountType::Bank, 0, 0, QDate(2000, 1, 1)});
+    const auto b = db.addAccount({0, QStringLiteral("Account B"), AccountType::Brokerage, 0, 0, QDate(2000, 1, 1)});
+    const auto c = db.addAccount({0, QStringLiteral("Account C"), AccountType::Bank, 0, 0, QDate(2000, 1, 1)});
     auto order = [&] {
       QStringList out;
       for (const auto &x : db.accounts())
@@ -93,9 +93,9 @@ private slots:
   void accountCrudAndDeleteGuard() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto a = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0});
-    const auto b = db.addAccount({0, QStringLiteral("Sample Savings"), AccountType::Bank, 20000, 0});
-    const auto c = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 0, 0});
+    const auto a = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0, QDate(2000, 1, 1)});
+    const auto b = db.addAccount({0, QStringLiteral("Sample Savings"), AccountType::Bank, 20000, 0, QDate(2000, 1, 1)});
+    const auto c = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 0, 0, QDate(2000, 1, 1)});
     QVERIFY(a && b && c);
     QCOMPARE(db.accounts().last().name, QStringLiteral("Sample Brokerage"));
     QCOMPARE(db.accounts().last().sortOrder, 2);
@@ -130,7 +130,7 @@ private slots:
   void entryCrudAndRunningBalance() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0});
+    const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0, QDate(2000, 1, 1)});
     BankEntry deposit;
     deposit.accountId = *id;
     deposit.date = QDate(2026, 4, 2);
@@ -163,7 +163,7 @@ private slots:
     QCOMPARE(rows.size(), 1);
     QCOMPARE(runningBalances(*db.account(*id), rows), QVector<Cents>({9100}));
 
-    const auto brok = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 0, 0});
+    const auto brok = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 0, 0, QDate(2000, 1, 1)});
     BrokerageEntry buy;
     buy.accountId = *brok;
     buy.date = QDate(2026, 4, 4);
@@ -187,7 +187,7 @@ private slots:
   void inlineFlagsPersist() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 0, 0});
+    const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 0, 0, QDate(2000, 1, 1)});
     BankEntry e;
     e.accountId = *id;
     e.date = QDate(2026, 4, 5);

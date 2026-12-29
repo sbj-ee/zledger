@@ -2,9 +2,11 @@
 
 #include "Editors.hpp"
 #include "EntryRules.hpp"
+#include "QuoteFreshness.hpp"
 #include "Updater.hpp"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QDateTime>
 #include <QHeaderView>
 #include <QHBoxLayout>
@@ -17,8 +19,10 @@
 #include <QPushButton>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QStatusBar>
 #include <QTableWidget>
 #include <QThread>
+#include <QTimer>
 #include <QTimeZone>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -65,10 +69,80 @@ QTableWidget *readOnlyTable(const QStringList &headers, QWidget *parent) {
   return t;
 }
 
+const char *const kBeforeOpening = "before opening date, not in balance";
+
+// Adds the fixed opening row and marks entries dated before it. Entries are
+// ordered by date, so earlier entries appear above the opening row.
+void addOpeningRow(QTableWidget *t, const Account &a, const QVector<QDate> &dates) {
+  const bool bank = a.type == AccountType::Bank;
+  const QString before = QString::fromLatin1(kBeforeOpening);
+  int openingRow = -1;
+  for (int i = 0; i < dates.size(); ++i) {
+    if (beforeOpening(a, dates.at(i))) {
+      const int descriptionColumn = bank ? 3 : 2;
+      auto *description = t->item(i, descriptionColumn);
+      const QString original = description->text();
+      description->setText(original.isEmpty()
+                               ? QStringLiteral("⚠ ") + before
+                               : QStringLiteral("⚠ ") + before + QStringLiteral(" — ") + original);
+      delete t->takeItem(i, bank ? 9 : 10);
+      t->setItem(i, bank ? 9 : 10, ro(QStringLiteral("—"), Qt::AlignRight | Qt::AlignVCenter));
+      const QString tip = QStringLiteral("Dated before the opening balance on %1: %2. "
+                                         "The opening balance already includes this entry.")
+                              .arg(a.openingDate.toString(Qt::ISODate), before);
+      for (int c = 0; c < t->columnCount(); ++c) {
+        if (auto *item = t->item(i, c)) {
+          item->setData(theme::kPreOpeningRole, true);
+          item->setToolTip(item->toolTip().isEmpty() ? tip : item->toolTip() + QLatin1Char('\n') + tip);
+        }
+      }
+    } else if (openingRow < 0) {
+      openingRow = i;
+    }
+  }
+  if (openingRow < 0)
+    openingRow = static_cast<int>(dates.size());
+  t->insertRow(openingRow);
+  for (int c = 0; c < t->columnCount(); ++c) {
+    auto *item = ro(QString());
+    t->setItem(openingRow, c, item);
+  }
+  const QString date = a.openingDate.isValid() ? a.openingDate.toString(Qt::ISODate) : QString();
+  const QString text = date.isEmpty() ? QStringLiteral("Opening balance")
+                                      : QStringLiteral("Opening balance, %1").arg(date);
+  t->item(openingRow, 0)->setText(date);
+  // Span the columns before the amount so the full opening label is visible
+  // without widening the register.
+  const int span = bank ? 3 : 4;
+  t->item(openingRow, 1)->setText(text);
+  t->setSpan(openingRow, 1, 1, span);
+  const int amountColumn = bank ? 4 : 8;
+  delete t->takeItem(openingRow, amountColumn);
+  t->setItem(openingRow, amountColumn, money(a.startingBalance));
+  const int balanceColumn = bank ? 9 : 10;
+  delete t->takeItem(openingRow, balanceColumn);
+  t->setItem(openingRow, balanceColumn, money(a.startingBalance));
+  for (int c = 0; c < t->columnCount(); ++c) {
+    auto *item = t->item(openingRow, c);
+    QFont f = theme::font();
+    f.setBold(true);
+    item->setFont(f);
+    item->setData(theme::kOpeningRole, true);
+    item->setToolTip(a.type == AccountType::Bank
+                         ? QStringLiteral("Opening balance. Running balances start from this amount.")
+                         : QStringLiteral("Opening cash balance. Cash and holdings are calculated from this date onward."));
+  }
+  t->setProperty("openingRow", openingRow);
+}
+
 QVector<Cents> brokerageRunningCash(const Account &a, const QVector<BrokerageEntry> &entries) {
   QVector<Cents> out;
   Cents cash = a.startingBalance;
   for (const auto &e : entries) {
+    if (beforeOpening(a, e.date)) {
+      out.append(cash);
+      continue;
+    }
     if (e.cashAmount) {
       cash += *e.cashAmount;
     } else if (e.type == QLatin1String("buy") || e.type == QLatin1String("fee")) {
@@ -138,6 +212,56 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   m_deleteEntry->setObjectName(QStringLiteral("deleteEntryAction"));
   connect(m_deleteEntry, &QAction::triggered, this, &MainWindow::deleteEntry);
 
+  auto *viewMenu = menuBar()->addMenu(QStringLiteral("&View"));
+  viewMenu->setObjectName(QStringLiteral("viewMenu"));
+  auto *fontMenu = viewMenu->addMenu(QStringLiteral("&Font Size"));
+  fontMenu->setObjectName(QStringLiteral("fontSizeMenu"));
+  auto *fontGroup = new QActionGroup(this);
+  fontGroup->setExclusive(true);
+  struct FontChoice {
+    theme::FontSize size;
+    const char *label;
+    const char *name;
+  };
+  const FontChoice choices[] = {
+      {theme::FontSize::Small, "&Small", "fontSizeSmall"},
+      {theme::FontSize::Medium, "&Medium", "fontSizeMedium"},
+      {theme::FontSize::Large, "&Large", "fontSizeLarge"},
+  };
+  for (const auto &choice : choices) {
+    auto *action = fontMenu->addAction(QString::fromLatin1(choice.label));
+    action->setObjectName(QString::fromLatin1(choice.name));
+    action->setCheckable(true);
+    action->setChecked(theme::fontSize() == choice.size);
+    action->setData(static_cast<int>(choice.size));
+    fontGroup->addAction(action);
+    const auto size = choice.size;
+    connect(action, &QAction::triggered, this, [this, size] { changeFontSize(static_cast<int>(size)); });
+  }
+  viewMenu->addSeparator();
+  auto addZoom = [this, viewMenu](const QString &label, const QString &name, const QList<QKeySequence> &keys,
+                                  auto handler) {
+    auto *action = viewMenu->addAction(label);
+    action->setObjectName(name);
+    QList<QKeySequence> unique;
+    for (const auto &key : keys)
+      if (!key.isEmpty() && !unique.contains(key))
+        unique << key;
+    action->setShortcuts(unique);
+    action->setShortcutContext(Qt::WindowShortcut);
+    connect(action, &QAction::triggered, this, handler);
+  };
+  addZoom(QStringLiteral("Increase Font Size"), QStringLiteral("fontSizeIncrease"),
+          {QKeySequence(QStringLiteral("Ctrl+=")), QKeySequence(Qt::CTRL | Qt::Key_Plus),
+           QKeySequence(QStringLiteral("Ctrl+Shift+=")), QKeySequence(QKeySequence::ZoomIn)},
+          [this] { changeFontSize(static_cast<int>(theme::fontSize()) + 1); });
+  addZoom(QStringLiteral("Decrease Font Size"), QStringLiteral("fontSizeDecrease"),
+          {QKeySequence(QStringLiteral("Ctrl+-")), QKeySequence(QKeySequence::ZoomOut)},
+          [this] { changeFontSize(static_cast<int>(theme::fontSize()) - 1); });
+  addZoom(QStringLiteral("Reset Font Size"), QStringLiteral("fontSizeReset"),
+          {QKeySequence(QStringLiteral("Ctrl+0"))},
+          [this] { changeFontSize(static_cast<int>(theme::FontSize::Medium)); });
+
   auto *helpMenu = menuBar()->addMenu(QStringLiteral("&Help"));
   auto *checkUpdates = helpMenu->addAction(QStringLiteral("&Check for Updates…"));
   checkUpdates->setObjectName(QStringLiteral("checkForUpdatesAction"));
@@ -198,6 +322,12 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
       showAccountContextMenu(item->data(Qt::UserRole).toLongLong(), global);
   });
 
+  // Mark the quote line stale if a trading session ends while the window is open.
+  auto *quoteClock = new QTimer(this);
+  quoteClock->setInterval(60 * 1000);
+  connect(quoteClock, &QTimer::timeout, this, &MainWindow::updateQuoteStatus);
+  quoteClock->start();
+
   connect(m_sidebar, &QListWidget::currentRowChanged, this, [this](int row) {
     if (row < 0)
       return;
@@ -235,9 +365,7 @@ QWidget *MainWindow::buildSummaryPage() {
   m_emptyHint->setWordWrap(true);
   layout->addWidget(m_emptyHint);
 
-  m_summaryTable = readOnlyTable({QStringLiteral("Account"), QStringLiteral("Type"), QStringLiteral("Value"),
-                                  QStringLiteral("Quotes")},
-                                 page);
+  m_summaryTable = readOnlyTable({QStringLiteral("Account"), QStringLiteral("Type"), QStringLiteral("Value")}, page);
   m_summaryTable->setObjectName(QStringLiteral("summaryTable"));
   connect(m_summaryTable, &QTableWidget::currentCellChanged, this,
           [this](int, int, int, int) {
@@ -271,7 +399,7 @@ QWidget *MainWindow::buildSummaryPage() {
 
   m_total = new QLabel(page);
   m_total->setObjectName(QStringLiteral("summaryTotal"));
-  QFont f = m_total->font();
+  QFont f = theme::font();
   f.setBold(true);
   f.setPointSizeF(f.pointSizeF() * 1.2);
   m_total->setFont(f);
@@ -280,6 +408,9 @@ QWidget *MainWindow::buildSummaryPage() {
 
   m_quoteStatus = new QLabel(page);
   m_quoteStatus->setObjectName(QStringLiteral("quoteStatus"));
+  m_quoteStatus->setTextFormat(Qt::PlainText);
+  m_quoteStatus->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  m_quoteStatus->hide();
   layout->addWidget(m_quoteStatus);
   return page;
 }
@@ -292,9 +423,9 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
   page->setAutoFillBackground(true);
   auto *layout = new QVBoxLayout(page);
   layout->setContentsMargins(18, 14, 18, 14);
-  auto *header = new QLabel(QStringLiteral("<h2>%1</h2><p>%2 account &nbsp; Starting balance: %3</p>")
+  auto *header = new QLabel(QStringLiteral("<h2>%1</h2><p>%2 account &nbsp; Starting balance: %3 &nbsp; Opening balance date: %4</p>")
                                 .arg(a.name.toHtmlEscaped(), bank ? QStringLiteral("Bank") : QStringLiteral("Brokerage"),
-                                     theme::amountHtml(a.startingBalance)),
+                                     theme::amountHtml(a.startingBalance), a.openingDate.toString(Qt::ISODate)),
                             page);
   header->setObjectName(QStringLiteral("accountHeader"));
   header->setProperty("accountType", accountTypeName(a.type));
@@ -345,6 +476,12 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
       t->setItem(i, 9, money(running.at(i)));
       t->item(i, 0)->setData(kEntryIdRole, e.id);
     }
+    {
+      QVector<QDate> dates;
+      for (const auto &e : entries)
+        dates << e.date;
+      addOpeningRow(t, a, dates);
+    }
     connect(t, &QTableWidget::itemChanged, this, [this, t](QTableWidgetItem *item) {
       if (m_loading || !item)
         return;
@@ -385,25 +522,52 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
       t->setItem(i, 9, ro(e.notes));
       t->setItem(i, 10, money(running.at(i)));
     }
+    {
+      QVector<QDate> dates;
+      for (const auto &e : entries)
+        dates << e.date;
+      addOpeningRow(t, a, dates);
+    }
     connect(t, &QTableWidget::cellDoubleClicked, this, [this](int, int) { editEntry(); });
     layout->addWidget(t);
 
-    const auto holdings = positions(entries);
+    const auto holdings = positions(entriesFromOpening(a, entries));
     if (!holdings.isEmpty()) {
       auto *holdingsLabel = new QLabel(page);
       holdingsLabel->setObjectName(QStringLiteral("holdingsSummary"));
       QStringList lines;
+      QStringList holdingTips;
       Valuator valuator(m_db, m_quotes);
       const AccountValue value = valuator.valueAccount(a, QDateTime::currentDateTimeUtc());
       for (const HoldingValue &h : value.holdings) {
         QString price = h.price.hasPrice() ? formatPriceE4(h.price.price) : QStringLiteral("price missing");
-        if (h.price.stale)
-          price += QStringLiteral(" (stale)");
-        lines << QStringLiteral("%1: %2 shares at %3 = %4")
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        const QString failure = m_quotes.refreshFailure(h.position.symbol);
+        const bool stale = quoteOlderThanOneSession(h.price, now) || !failure.isEmpty();
+        QString freshness;
+        if (h.price.source == ResolvedPrice::Source::CostBasis)
+          freshness = QStringLiteral("cost basis, stale");
+        else if (!h.price.hasPrice())
+          freshness = QStringLiteral("no quote");
+        else
+          freshness = QStringLiteral("as of %1, %2")
+                          .arg(priceTimeText(h.price), stale ? QStringLiteral("stale") : QStringLiteral("fresh"));
+        lines << QStringLiteral("%1: %2 shares at %3 = %4 — %5")
                      .arg(h.position.symbol, formatSharesE6(h.position.shares), price,
-                          h.price.hasPrice() ? formatCents(h.marketValue) : QStringLiteral("—"));
+                          h.price.hasPrice() ? formatCents(h.marketValue) : QStringLiteral("—"), freshness);
+        if (!failure.isEmpty())
+          holdingTips << QStringLiteral("%1: the last refresh failed: %2. The last known price is carried forward.")
+                             .arg(h.position.symbol, failure);
+        else if (stale && h.price.hasPrice())
+          holdingTips << QStringLiteral("%1: no market price from the last trading session. The last known price is carried forward.")
+                             .arg(h.position.symbol);
       }
       holdingsLabel->setText(QStringLiteral("Holdings\n") + lines.join(QLatin1Char('\n')));
+      holdingsLabel->setTextFormat(Qt::PlainText);
+      if (!holdingTips.isEmpty())
+        holdingsLabel->setToolTip(QStringLiteral("<qt>%1</qt>")
+                                      .arg(holdingTips.join(QLatin1Char('\n')).toHtmlEscaped().replace(
+                                          QLatin1Char('\n'), QStringLiteral("<br>"))));
       layout->addWidget(holdingsLabel);
     }
   }
@@ -444,14 +608,6 @@ void MainWindow::refresh() {
     m_summaryTable->setItem(row, 0, accountItem);
     m_summaryTable->setItem(row, 1, ro(bank ? QStringLiteral("Bank") : QStringLiteral("Brokerage")));
     m_summaryTable->setItem(row, 2, money(v.value));
-    QString status;
-    if (v.incomplete)
-      status = QStringLiteral("price missing");
-    else if (v.stale)
-      status = v.oldestPriceAsOf.isValid()
-                   ? QStringLiteral("stale as of %1").arg(v.oldestPriceAsOf.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")))
-                   : QStringLiteral("stale");
-    m_summaryTable->setItem(row, 3, ro(status));
     m_summaryTable->item(row, 0)->setData(theme::kAccentRole, theme::accountAccent(bank));
     m_summaryTable->item(row, 1)->setBackground(QColor(QLatin1String(bank ? kBankColor : kBrokerageColor)));
     ++row;
@@ -463,9 +619,9 @@ void MainWindow::refresh() {
     item->setData(theme::kAccentRole, theme::accountAccent(bank));
   }
   m_sidebar->blockSignals(false);
-  m_summaryTable->setColumnWidth(0, 240);
-  m_summaryTable->setColumnWidth(1, 130);
-  m_summaryTable->setColumnWidth(2, 180);
+  m_summaryTable->setColumnWidth(0, theme::scaled(240));
+  m_summaryTable->setColumnWidth(1, theme::scaled(130));
+  m_summaryTable->setColumnWidth(2, theme::scaled(180));
   m_emptyHint->setVisible(s.accounts.isEmpty());
 
   QString total = QStringLiteral("Total = %1").arg(formatCents(s.total));
@@ -473,8 +629,8 @@ void MainWindow::refresh() {
     total += QStringLiteral("  (incomplete: a holding has no known price)");
   m_total->setText(total);
   theme::markNegative(m_total, s.total);
-  m_quoteStatus->setText(s.stale ? QStringLiteral("Some brokerage prices are stale (last known price carried forward).")
-                                 : QString());
+  m_summarySnapshot = s;
+  updateQuoteStatus();
 
   int select = 0;
   for (int i = 0; i < m_sidebar->count(); ++i) {
@@ -489,6 +645,51 @@ void MainWindow::refresh() {
   m_loading = false;
   updateMoveActions();
   updateEditActions();
+}
+
+void MainWindow::changeFontSize(int size) {
+  const double before = theme::scaleFactor();
+  const auto target = static_cast<theme::FontSize>(qBound(0, size, 2));
+  theme::setFontSize(target);
+  const double after = theme::scaleFactor();
+  const auto actions = findChildren<QAction *>();
+  for (QAction *action : actions) {
+    if (action->objectName().startsWith(QLatin1String("fontSize")) && action->isCheckable())
+      action->setChecked(action->data().toInt() == static_cast<int>(target));
+  }
+  if (before == after)
+    return;
+  if (auto *splitter = qobject_cast<QSplitter *>(centralWidget())) {
+    QList<int> sizes = splitter->sizes();
+    if (sizes.size() == 2 && sizes.at(0) > 0) {
+      const int total = sizes.at(0) + sizes.at(1);
+      const int side = qMin(total / 2, qRound(sizes.at(0) * after / before));
+      splitter->setSizes({side, total - side});
+    }
+  }
+  refresh();
+}
+
+void MainWindow::warnIfBeforeOpening(qint64 accountId, QDate date) {
+  const auto a = m_db.account(accountId);
+  if (a && beforeOpening(*a, date)) {
+    statusBar()->showMessage(
+        QStringLiteral("Warning: saved an entry dated %1, before the opening balance date (%2). "
+                       "It is not added to the balance.")
+            .arg(date.toString(Qt::ISODate), a->openingDate.toString(Qt::ISODate)),
+        15000);
+  } else {
+    statusBar()->clearMessage();
+  }
+}
+
+void MainWindow::updateQuoteStatus() {
+  const SummaryQuoteStatus status = summaryQuoteStatus(m_summarySnapshot, m_quotes, QDateTime::currentDateTimeUtc());
+  m_quoteStatus->setText(status.text);
+  m_quoteStatus->setToolTip(status.toolTip);
+  m_quoteStatus->setProperty("stale", status.stale);
+  theme::repolish(m_quoteStatus);
+  m_quoteStatus->setVisible(status.visible);
 }
 
 void MainWindow::moveSelected(int direction) {
@@ -698,9 +899,11 @@ void MainWindow::newEntry() {
       }
       entry.id = *saved;
       refresh();
+      warnIfBeforeOpening(entry.accountId, entry.date);
       showAccount(entry.accountId);
       return true;
     }, this);
+    dialog.setOpeningDate(account->openingDate);
     dialog.exec();
   } else {
     BrokerageEntryDialog dialog(id, true, [this](BrokerageEntry &entry, QString *error) {
@@ -712,9 +915,11 @@ void MainWindow::newEntry() {
       }
       entry.id = *saved;
       refresh();
+      warnIfBeforeOpening(entry.accountId, entry.date);
       showAccount(entry.accountId);
       return true;
     }, this);
+    dialog.setOpeningDate(account->openingDate);
     connect(&dialog, &BrokerageEntryDialog::symbolEntered, this, &MainWindow::prefetchSymbol);
     dialog.exec();
     fetchSymbolsAsync(dialog.savedSymbols());
@@ -746,8 +951,10 @@ void MainWindow::editEntry() {
           *error = m_db.lastError();
         return false;
       }
+      warnIfBeforeOpening(entry.accountId, entry.date);
       return true;
     }, this);
+    dialog.setOpeningDate(account->openingDate);
     dialog.setEntry(found);
     dialog.exec();
   } else {
@@ -769,9 +976,11 @@ void MainWindow::editEntry() {
           *error = m_db.lastError();
         return false;
       }
+      warnIfBeforeOpening(entry.accountId, entry.date);
       return true;
     }, this);
     dialog.setEntry(found);
+    dialog.setOpeningDate(account->openingDate);
     connect(&dialog, &BrokerageEntryDialog::symbolEntered, this, &MainWindow::prefetchSymbol);
     dialog.exec();
     QStringList symbols = dialog.savedSymbols();
@@ -803,7 +1012,7 @@ void MainWindow::deleteEntry() {
 }
 
 void MainWindow::toggleBankFlag(QTableWidget *table, int row, int column) {
-  if (!table->item(row, 0))
+  if (!table->item(row, 0) || table->item(row, 0)->data(kEntryIdRole).toLongLong() == 0)
     return;
   const qint64 id = table->item(row, 0)->data(kEntryIdRole).toLongLong();
   const bool cleared = table->item(row, kClearedColumn)->checkState() == Qt::Checked;
@@ -845,8 +1054,12 @@ void MainWindow::startNextFetch() {
   auto *thread = new QuoteFetchThread(m_quotes.provider(), symbol, this);
   m_fetchThread = thread;
   connect(thread, &QThread::finished, this, [this, thread] {
-    if (thread->quote)
-      m_quotes.storeQuote(*thread->quote, QDateTime::currentDateTimeUtc());
+    if (thread->quote) {
+      if (!m_quotes.storeQuote(*thread->quote, QDateTime::currentDateTimeUtc()))
+        m_quotes.recordRefreshFailure(thread->symbol(), QStringLiteral("the quote could not be stored"));
+    } else {
+      m_quotes.recordRefreshFailure(thread->symbol(), thread->error);
+    }
     if (m_fetchThread == thread)
       m_fetchThread = nullptr;
     thread->deleteLater();

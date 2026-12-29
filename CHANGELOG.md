@@ -4,6 +4,26 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] — 2026-12-29
+
+### Added
+
+- Opening balance date for each account, editable in New Account and Edit
+  Account. Registers show a fixed opening row. Entries before that date are
+  saved with a warning, shown above the opening row, and excluded from running
+  balances, holdings, and account values. Existing ledgers migrate to schema 2
+  after an encrypted backup is written next to the ledger.
+- **View > Font Size** with Small, Medium (default), and Large. Ctrl+= or Ctrl++
+  increases the size, Ctrl+- decreases it, and Ctrl+0 resets it (Cmd on macOS).
+  The choice is saved between launches.
+
+### Changed
+
+- The Summary no longer has a Quotes column. A single "Quotes as of" line below
+  the Total shows when the newest quote is from and turns red when quotes are
+  stale. Each brokerage account shows the price, time, and freshness of every
+  holding.
+
 ## [0.3.2] — 2026-12-29
 
 ### Fixed

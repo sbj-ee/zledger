@@ -76,6 +76,11 @@ public:
   bool storeCloses(const QString &symbol, const QVector<DailyClose> &rows);
   bool storeQuote(const Quote &q, const QDateTime &fetchedAt);
 
+  // Remembers the failure of the latest quote refresh for a symbol, across
+  // locking and restarting. A successfully stored quote clears it.
+  void recordRefreshFailure(const QString &symbol, const QString &error);
+  QString refreshFailure(const QString &symbol);
+
   // Provider used by background fetches. Call fetchQuote only from one thread at a time.
   QuoteProvider &provider() { return m_provider; }
 

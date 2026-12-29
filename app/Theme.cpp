@@ -1,6 +1,13 @@
 #include "Theme.hpp"
 
 #include <QApplication>
+#include <QDialog>
+#include <QDir>
+#include <QFileInfo>
+#include <QLayout>
+#include <QRegularExpression>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QEvent>
 #include <QFontDatabase>
 #include <QFontInfo>
@@ -27,13 +34,40 @@ const QColor kSelected("#e6d9b8");
 
 QString resolvedFamily();
 
+FontSize g_size = FontSize::Medium;
+bool g_loaded = false;
+
+QString preferencesPath() {
+  QString root;
+  const QByteArray xdg = qgetenv("XDG_CONFIG_HOME");
+  if (!xdg.isEmpty())
+    root = QFile::decodeName(xdg);
+  else
+    root = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+  return root + QStringLiteral("/zledger/settings.ini");
+}
+
+double factor() {
+  if (!g_loaded)
+    loadFontSize();
+  switch (g_size) {
+  case FontSize::Small: return 9.0 / 11.0;
+  case FontSize::Large: return 14.0 / 11.0;
+  case FontSize::Medium: break;
+  }
+  return 1.0;
+}
+
+int px(int value) { return qRound(value * factor()); }
+
+
 // Register headers use the same compact padding for every column.
 class RegisterHeader : public QHeaderView {
 public:
   explicit RegisterHeader(QWidget *parent) : QHeaderView(Qt::Horizontal, parent) {}
 
   QFont headerFont() const {
-    QFont f(resolvedFamily(), 11);
+    QFont f = theme::font();
     f.setStyleHint(QFont::Serif);
     f.setBold(true);
     return f;
@@ -52,7 +86,7 @@ protected:
     painter->setFont(headerFont());
     painter->setPen(kBlack);
     const QString text = model()->headerData(logicalIndex, Qt::Horizontal, Qt::DisplayRole).toString();
-    painter->drawText(rect.adjusted(5, 0, -5, -2), static_cast<int>(defaultAlignment()), text);
+    painter->drawText(rect.adjusted(px(5), 0, -px(5), -2), static_cast<int>(defaultAlignment()), text);
     painter->restore();
   }
 };
@@ -91,7 +125,7 @@ private:
     const int available = qMax(0, viewport()->width() - total);
     // First separate the columns a little, then give spare room to Description and Notes.
     const int columns = static_cast<int>(m_minimums.size());
-    const int perColumn = qMin(6, available / (2 * columns));
+    const int perColumn = qMin(px(6), available / (2 * columns));
     const int extra = available - perColumn * columns;
     // Give most spare room to Description and the rest to Notes.
     int notes = -1;
@@ -116,7 +150,8 @@ protected:
     QTableWidget::paintEvent(event);
     QPainter p(viewport());
     const QRect area = viewport()->rect();
-    const int height = verticalHeader()->defaultSectionSize();
+    const int height = theme::rowHeight();
+    setProperty("ruledLineSpacing", height);
     int y = 0;
     if (rowCount() > 0)
       y = rowViewportPosition(rowCount() - 1) + rowHeight(rowCount() - 1);
@@ -148,6 +183,79 @@ QString resolvedFamily() {
   return QFontInfo(generic).family();
 }
 
+void scaleLayout(QLayout *layout) {
+  if (!layout)
+    return;
+  const double current = factor();
+  if (!layout->property("zledgerBaseMargins").isValid()) {
+    layout->setProperty("zledgerBaseMargins", QVariant::fromValue(layout->contentsMargins()));
+    layout->setProperty("zledgerBaseSpacing", layout->spacing());
+  }
+  const QMargins m = layout->property("zledgerBaseMargins").value<QMargins>();
+  const int spacing = layout->property("zledgerBaseSpacing").toInt();
+
+  // Negative values mean Qt defaults derived from the style. Resolve those only
+  // when scaling away from the default size.
+  auto scaleMargin = [current](int value, int fallback) {
+    if (value >= 0)
+      return qRound(value * current);
+    return current == 1.0 ? value : qRound(fallback * current);
+  };
+  int fallback = 11;
+  if (qobject_cast<QLayout *>(layout->parent()))
+    fallback = 0;
+  else if (QWidget *owner = layout->parentWidget())
+    fallback = owner->isWindow() ? 11 : 9;
+  if (m.left() >= 0 || m.top() >= 0 || m.right() >= 0 || m.bottom() >= 0 || current != 1.0) {
+    layout->setContentsMargins(scaleMargin(m.left(), fallback), scaleMargin(m.top(), fallback),
+                               scaleMargin(m.right(), fallback), scaleMargin(m.bottom(), fallback));
+  }
+  if (spacing >= 0)
+    layout->setSpacing(qRound(spacing * current));
+  else
+    layout->setSpacing(current == 1.0 ? -1 : qRound(6 * current));
+
+  for (int i = 0; i < layout->count(); ++i) {
+    if (QLayout *child = layout->itemAt(i)->layout())
+      scaleLayout(child);
+  }
+  layout->invalidate();
+}
+
+void scaleWidgetLayouts(QWidget *widget) {
+  if (widget->layout())
+    scaleLayout(widget->layout());
+  if (qobject_cast<QDialog *>(widget)) {
+    if (!widget->property("zledgerBaseMinimum").isValid())
+      widget->setProperty("zledgerBaseMinimum", QVariant::fromValue(widget->minimumSize()));
+    const QSize base = widget->property("zledgerBaseMinimum").toSize();
+    const QSize wanted(px(base.width()), px(base.height()));
+    if (widget->minimumWidth() != wanted.width() && base.width() > 0)
+      widget->setMinimumWidth(wanted.width());
+    if (widget->minimumHeight() != wanted.height() && base.height() > 0)
+      widget->setMinimumHeight(wanted.height());
+  }
+}
+
+class ScaleFilter : public QObject {
+public:
+  explicit ScaleFilter(QObject *parent) : QObject(parent) {}
+
+protected:
+  bool eventFilter(QObject *object, QEvent *event) override {
+    if ((event->type() == QEvent::Polish || event->type() == QEvent::Show) && object->isWidgetType())
+      scaleWidgetLayouts(static_cast<QWidget *>(object));
+    return QObject::eventFilter(object, event);
+  }
+};
+
+void installScaleFilter() {
+  if (!qApp || qApp->property("zledgerScaleFilter").toBool())
+    return;
+  qApp->setProperty("zledgerScaleFilter", true);
+  qApp->installEventFilter(new ScaleFilter(qApp));
+}
+
 void resetStyle(QWidget *w) {
   w->style()->unpolish(w);
   w->style()->polish(w);
@@ -156,12 +264,76 @@ void resetStyle(QWidget *w) {
 
 } // namespace
 
+void loadFontSize() {
+  QSettings settings(preferencesPath(), QSettings::IniFormat);
+  const QString value = settings.value(QStringLiteral("view/fontSize"), QStringLiteral("medium")).toString();
+  g_size = FontSize::Medium;
+  if (value == QLatin1String("small"))
+    g_size = FontSize::Small;
+  else if (value == QLatin1String("large"))
+    g_size = FontSize::Large;
+  g_loaded = true;
+}
+
+FontSize fontSize() {
+  if (!g_loaded)
+    loadFontSize();
+  return g_size;
+}
+
+double scaleFactor() { return factor(); }
+int scaled(int pixels) { return px(pixels); }
+
+int rowHeight() {
+  // 32 pixels at Medium; always enough room for the current font.
+  return qMax(px(32), QFontMetrics(font()).height() + px(8));
+}
+
+void setFontSize(FontSize size) {
+  const int clamped = qBound(0, static_cast<int>(size), 2);
+  g_size = static_cast<FontSize>(clamped);
+  g_loaded = true;
+  const QString path = preferencesPath();
+  QDir().mkpath(QFileInfo(path).absolutePath());
+  {
+    QSettings settings(path, QSettings::IniFormat);
+    const QString value = g_size == FontSize::Small ? QStringLiteral("small")
+                          : g_size == FontSize::Large ? QStringLiteral("large")
+                                                      : QStringLiteral("medium");
+    settings.setValue(QStringLiteral("view/fontSize"), value);
+    settings.sync();
+  }
+  if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance())) {
+    app->setPalette(palette());
+    app->setFont(font());
+    // The main window rebuilds its pages. Restyle every themed top-level window,
+    // including open dialogs; dialogs opened later call apply() themselves.
+    const auto windows = app->topLevelWidgets();
+    for (QWidget *w : windows) {
+      if (w->property("zledgerThemed").toBool() || qobject_cast<QDialog *>(w)) {
+        apply(w);
+        scaleWidgetLayouts(w);
+        const auto children = w->findChildren<QWidget *>();
+        for (QWidget *child : children)
+          scaleWidgetLayouts(child);
+      }
+    }
+    if (!app->styleSheet().isEmpty())
+      app->setStyleSheet(styleSheet());
+  }
+}
+
+void stepFontSize(int steps) {
+  setFontSize(static_cast<FontSize>(qBound(0, static_cast<int>(fontSize()) + steps, 2)));
+}
+
 QColor ink(Cents amount) { return amount < 0 ? kRed : kBlack; }
 
 QColor accountAccent(bool bank) { return QColor(bank ? QStringLiteral("#52748c") : QStringLiteral("#5d7d50")); }
 
 QFont font() {
-  QFont f(resolvedFamily(), 11);
+  QFont f(resolvedFamily());
+  f.setPointSizeF(11.0 * factor());
   f.setStyleHint(QFont::Serif);
   return f;
 }
@@ -193,15 +365,15 @@ QMainWindow, QDialog, QStackedWidget, QSplitter,
 QWidget#summaryPage, QWidget#bankPage, QWidget#brokeragePage {
   background-color: @paper;
 }
-QWidget { color: @ink; font-family: "@font"; font-size: 11pt; }
+QWidget { color: @ink; font-family: "@font"; font-size: @basefont@; }
 QToolBar {
   background-color: @dark;
   border: none;
   border-bottom: 2px solid #a39475;
-  spacing: 4px;
-  padding: 4px 8px;
+  spacing: @4px@;
+  padding: @4px@ @8px@;
 }
-QToolButton { background: transparent; border: 1px solid transparent; padding: 3px 9px; }
+QToolButton { background: transparent; border: 1px solid transparent; padding: @3px@ @9px@; }
 QToolButton:hover { background: @paper; border-color: #c4b695; }
 QToolButton:pressed { background: #e6d9b8; }
 QSplitter::handle { background: #cfc2a4; width: 1px; }
@@ -210,10 +382,10 @@ QListWidget#sidebar {
   background-color: #f0e7d0;
   border: none;
   border-right: 1px solid #cfc2a4;
-  padding-top: 8px;
+  padding-top: @8px@;
   outline: none;
 }
-QListWidget#sidebar::item { padding: 9px 12px; border-bottom: 1px solid @rule; }
+QListWidget#sidebar::item { padding: @9px@ @12px@; border-bottom: 1px solid @rule; }
 
 QTableWidget {
   background-color: @paper;
@@ -231,13 +403,13 @@ QHeaderView::section {
   border: none;
   border-bottom: 2px solid #a39475;
   border-right: 1px solid #d8ccb0;
-  padding: 6px 4px;
+  padding: @6px@ @4px@;
 }
 QTableCornerButton::section { background-color: @dark; border: none; }
 
 QLabel#accountHeader {
   background: transparent;
-  padding: 8px 12px;
+  padding: @8px@ @12px@;
 }
 QWidget#accountHeaderBar {
   border-bottom: 1px solid #c4b695;
@@ -250,13 +422,15 @@ QWidget#accountHeaderBar[accountType="brokerage"] {
   background-color: @brokerage;
   border-left: 6px solid #5d7d50;
 }
+QLabel#openingDateWarning { color: @red; }
 QLabel#summaryHint, QLabel#quoteStatus, QLabel#accountNote { color: #665b48; font-style: italic; }
+QLabel#quoteStatus[stale="true"] { color: @red; font-weight: bold; }
 QLabel#summaryTotal {
   font-weight: bold;
-  font-size: 14pt;
+  font-size: @totalfont@;
   border-top: 1px solid #8f8064;
   border-bottom: 3px double #8f8064;
-  padding: 8px 6px;
+  padding: @8px@ @6px@;
 }
 QLabel#summaryTotal[negative="true"] { color: @red; }
 
@@ -265,7 +439,7 @@ QLineEdit {
   color: @ink;
   border: 1px solid #b9aa89;
   border-bottom: 2px solid #9e8e6d;
-  padding: 5px 7px;
+  padding: @5px@ @7px@;
   selection-background-color: #e6d9b8;
   selection-color: @ink;
 }
@@ -274,8 +448,8 @@ QPushButton {
   background-color: @dark;
   color: @ink;
   border: 1px solid #a89570;
-  padding: 5px 14px;
-  min-width: 60px;
+  padding: @5px@ @14px@;
+  min-width: @60px@;
 }
 QPushButton:hover { background-color: #e3d6b6; }
 QPushButton:pressed { background-color: #d8c9a5; }
@@ -283,13 +457,27 @@ QPushButton:default { border-color: #6f6048; }
 QComboBox:disabled { color: #857b68; background-color: #ece2c8; }
 QPushButton:disabled { color: #857b68; background-color: @paper; border-color: #cfc2a4; }
 
-QScrollBar:vertical { background: @paper; width: 12px; margin: 0; }
-QScrollBar::handle:vertical { background: #c8b995; min-height: 24px; }
-QScrollBar:horizontal { background: @paper; height: 12px; margin: 0; }
-QScrollBar::handle:horizontal { background: #c8b995; min-width: 24px; }
+QScrollBar:vertical { background: @paper; width: @12px@; margin: 0; }
+QScrollBar::handle:vertical { background: #c8b995; min-height: @24px@; }
+QScrollBar:horizontal { background: @paper; height: @12px@; margin: 0; }
+QScrollBar::handle:horizontal { background: #c8b995; min-width: @24px@; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QToolTip { background-color: #fbf6e8; color: @ink; border: 1px solid #a89570; }
 )");
+  static const QRegularExpression metric(QStringLiteral("@([0-9]+)px@"));
+  QString scaledCss;
+  qsizetype last = 0;
+  auto it = metric.globalMatch(css);
+  while (it.hasNext()) {
+    const auto match = it.next();
+    scaledCss += css.mid(last, match.capturedStart() - last);
+    scaledCss += QString::number(px(match.captured(1).toInt())) + QStringLiteral("px");
+    last = match.capturedEnd();
+  }
+  scaledCss += css.mid(last);
+  css = scaledCss;
+  css.replace(QStringLiteral("@basefont@"), QStringLiteral("%1pt").arg(11.0 * factor()));
+  css.replace(QStringLiteral("@totalfont@"), QStringLiteral("%1pt").arg(14.0 * factor()));
   css.replace(QStringLiteral("@paper"), kPaper.name());
   css.replace(QStringLiteral("@dark"), kPaperDark.name());
   css.replace(QStringLiteral("@ink"), kBlack.name());
@@ -302,12 +490,15 @@ QToolTip { background-color: #fbf6e8; color: @ink; border: 1px solid #a89570; }
 }
 
 void apply(QApplication &app) {
+  installScaleFilter();
   app.setPalette(palette());
   app.setFont(font());
   app.setStyleSheet(styleSheet());
 }
 
 void apply(QWidget *widget) {
+  installScaleFilter();
+  widget->setProperty("zledgerThemed", true);
   widget->setPalette(palette());
   widget->setFont(font());
   widget->setStyleSheet(styleSheet());
@@ -323,7 +514,7 @@ QTableWidget *createTable(const QStringList &headers, QWidget *parent) {
   t->setShowGrid(false);
   t->setAlternatingRowColors(false);
   t->setFrameShape(QFrame::NoFrame);
-  t->verticalHeader()->setDefaultSectionSize(32);
+  t->verticalHeader()->setDefaultSectionSize(rowHeight());
   t->verticalHeader()->setVisible(false);
   t->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   t->horizontalHeader()->setHighlightSections(false);
@@ -345,25 +536,33 @@ void fitRegisterColumns(QTableWidget *table, int description) {
   header->setSectionResizeMode(QHeaderView::Interactive);
   table->setHorizontalHeader(header);
 
-  QFont cellFont(resolvedFamily(), 11);
-  cellFont.setStyleHint(QFont::Serif);
+  const QFont cellFont = font();
   const QFontMetrics cells(cellFont);
   const QFontMetrics titles(header->headerFont());
   QList<int> minimums;
   for (int c = 0; c < table->columnCount(); ++c) {
     const QString title = table->horizontalHeaderItem(c) ? table->horizontalHeaderItem(c)->text() : QString();
-    int width = titles.horizontalAdvance(title) + 12;
+    int width = titles.horizontalAdvance(title) + px(12);
     if (c == 0)
-      width = qMax(width, cells.horizontalAdvance(QStringLiteral("2026-12-28")) + 12);
+      width = qMax(width, cells.horizontalAdvance(QStringLiteral("2026-12-28")) + px(12));
     for (int row = 0; row < table->rowCount(); ++row) {
       const auto *item = table->item(row, c);
       if (!item || item->data(Qt::CheckStateRole).isValid())
         continue;
-      int content = cells.horizontalAdvance(item->text()) + 12;
+      const QFontMetrics &metrics = item->data(kOpeningRole).toBool() ? titles : cells;
+      int content = metrics.horizontalAdvance(item->text()) + px(12);
+      // The opening label spans several columns.
+      if (item->data(kOpeningRole).toBool() && c == 1)
+        continue;
       // Long free text may elide; keep it available as a tooltip.
       if (c == description || title == QLatin1String("Notes")) {
-        table->item(row, c)->setToolTip(item->text());
-        content = qMin(content, c == description ? 220 : 160);
+        if (item->data(kPreOpeningRole).toBool()) {
+          if (!item->text().isEmpty())
+            table->item(row, c)->setToolTip(item->text() + QLatin1Char('\n') + item->toolTip());
+        } else {
+          table->item(row, c)->setToolTip(item->text());
+        }
+        content = qMin(content, c == description ? px(220) : px(160));
       }
       width = qMax(width, content);
     }
@@ -371,6 +570,8 @@ void fitRegisterColumns(QTableWidget *table, int description) {
   }
   ledger->setMinimums(minimums, description);
 }
+
+void repolish(QWidget *widget) { resetStyle(widget); }
 
 void markNegative(QWidget *widget, Cents amount) {
   widget->setProperty("negative", amount < 0);
@@ -383,9 +584,14 @@ void LedgerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
   painter->save();
   const QRect r = opt.rect;
   const bool selected = opt.state.testFlag(QStyle::State_Selected);
+  const bool preOpening = index.data(kPreOpeningRole).toBool();
   QColor background = kPaper;
   if (selected)
     background = kSelected;
+  else if (preOpening)
+    background = QColor(QStringLiteral("#f1dfc8"));
+  else if (index.data(kOpeningRole).toBool())
+    background = kPaperDark;
   else if (opt.backgroundBrush.style() != Qt::NoBrush)
     background = opt.backgroundBrush.color();
   painter->fillRect(r, background);
@@ -393,7 +599,8 @@ void LedgerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
   const QVariant amount = index.data(kAmountRole);
   painter->setFont(opt.font);
   if ((index.flags() & Qt::ItemIsUserCheckable) && index.data(Qt::CheckStateRole).isValid()) {
-    const QRect box(r.center().x() - 7, r.center().y() - 7, 14, 14);
+    const int half = px(7);
+    const QRect box(r.center().x() - half, r.center().y() - half, 2 * half, 2 * half);
     painter->setPen(QPen(kBlack, 1));
     painter->setBrush(kField);
     painter->drawRect(box);
@@ -403,11 +610,11 @@ void LedgerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
       painter->drawLine(box.left() + 6, box.bottom() - 3, box.right() - 2, box.top() + 3);
     }
   } else {
-    painter->setPen(amount.isValid() ? ink(amount.toLongLong()) : kBlack);
+    painter->setPen(preOpening ? kRed : amount.isValid() ? ink(amount.toLongLong()) : kBlack);
     const auto *view = qobject_cast<QWidget *>(parent());
     const bool compact = view && (view->objectName() == QLatin1String("bankEntries") ||
                                   view->objectName() == QLatin1String("brokerageEntries"));
-    const int pad = compact ? 5 : 8;
+    const int pad = compact ? px(5) : px(8);
     const QRect textRect = r.adjusted(pad, 0, -pad, 0);
     const QString text = opt.fontMetrics.elidedText(opt.text, opt.textElideMode, qMax(0, textRect.width()));
     painter->drawText(textRect, static_cast<int>(opt.displayAlignment), text);

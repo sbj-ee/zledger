@@ -20,7 +20,7 @@ namespace zledger {
 // authenticated ciphertext on disk. open(":memory:") is for transient use.
 class Database {
 public:
-  static constexpr int kSchemaVersion = 1;
+  static constexpr int kSchemaVersion = 2;
 
   Database();
   ~Database();

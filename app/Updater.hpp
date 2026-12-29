@@ -3,15 +3,15 @@
 #include "Update.hpp"
 
 #include <QObject>
+#include <QNetworkReply>
 #include <QPointer>
+#include <QTemporaryDir>
 #include <QUrl>
 
 #include <memory>
 
 class QNetworkAccessManager;
-class QNetworkReply;
 class QFile;
-#include <QTemporaryDir>
 class QWidget;
 class QAction;
 

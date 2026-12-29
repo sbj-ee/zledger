@@ -9,6 +9,7 @@
 #include <QActionGroup>
 #include <QDateTime>
 #include <QHeaderView>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QKeySequence>
 #include <QLabel>
@@ -320,7 +321,36 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   splitter->addWidget(m_pages);
   splitter->setStretchFactor(1, 1);
   splitter->setSizes({theme::scaled(200), 1240});
-  setCentralWidget(splitter);
+  auto *central = new QWidget(this);
+  auto *centralLayout = new QVBoxLayout(central);
+  centralLayout->setContentsMargins(0, 0, 0, 0);
+  centralLayout->setSpacing(0);
+  splitter->setObjectName(QStringLiteral("mainSplitter"));
+
+  auto *notice = new QFrame(central);
+  notice->setObjectName(QStringLiteral("idleLockNotice"));
+  auto *noticeLayout = new QHBoxLayout(notice);
+  noticeLayout->setContentsMargins(theme::scaled(12), theme::scaled(8), theme::scaled(12), theme::scaled(8));
+  m_idleNoticeLabel = new QLabel(notice);
+  m_idleNoticeLabel->setObjectName(QStringLiteral("idleLockNoticeLabel"));
+  auto *stay = new QPushButton(QStringLiteral("Stay Unlocked"), notice);
+  stay->setObjectName(QStringLiteral("stayUnlockedButton"));
+  noticeLayout->addWidget(m_idleNoticeLabel, 1);
+  noticeLayout->addWidget(stay);
+  connect(stay, &QPushButton::clicked, this, &MainWindow::stayUnlockedRequested);
+  notice->hide();
+  m_idleNotice = notice;
+
+  centralLayout->addWidget(notice);
+  centralLayout->addWidget(splitter, 1);
+  setCentralWidget(central);
+
+  m_idleCountdown = new QLabel(this);
+  m_idleCountdown->setObjectName(QStringLiteral("idleLockCountdown"));
+  m_idleCountdown->setContentsMargins(theme::scaled(8), 0, theme::scaled(8), 0);
+  m_idleCountdown->setToolTip(QStringLiteral("Time until zledger locks because of inactivity."));
+  statusBar()->addPermanentWidget(m_idleCountdown);
+  m_idleCountdown->hide();
 
   m_sidebar->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(m_sidebar, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
@@ -352,6 +382,30 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
     updateEditActions();
   });
   refresh();
+}
+
+void MainWindow::setIdleCountdown(qint64 remainingMs) {
+  remainingMs = qMax<qint64>(0, remainingMs);
+  const qint64 seconds = (remainingMs + 999) / 1000;
+  const QString text = remainingMs < 60000
+                           ? QStringLiteral("Locks in %1 s").arg(seconds)
+                           : QStringLiteral("Locks in %1 min").arg((remainingMs + 59999) / 60000);
+  if (m_idleCountdown->text() != text)
+    m_idleCountdown->setText(text);
+  m_idleCountdown->show();
+  if (remainingMs > 0 && remainingMs <= 60000) {
+    m_idleNoticeLabel->setText(QStringLiteral("Locking in %1 s").arg(seconds));
+    m_idleNotice->show();
+  } else {
+    m_idleNotice->hide();
+  }
+}
+
+void MainWindow::clearIdleCountdown() {
+  m_idleCountdown->clear();
+  m_idleCountdown->hide();
+  m_idleNoticeLabel->clear();
+  m_idleNotice->hide();
 }
 
 MainWindow::~MainWindow() {
@@ -676,7 +730,7 @@ void MainWindow::changeFontSize(int size) {
   }
   if (before == after)
     return;
-  if (auto *splitter = qobject_cast<QSplitter *>(centralWidget())) {
+  if (auto *splitter = centralWidget()->findChild<QSplitter *>(QStringLiteral("mainSplitter"))) {
     QList<int> sizes = splitter->sizes();
     if (sizes.size() == 2 && sizes.at(0) > 0) {
       const int total = sizes.at(0) + sizes.at(1);

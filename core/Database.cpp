@@ -12,6 +12,8 @@
 namespace zledger {
 namespace {
 
+bool ensureTransfer(QSqlDatabase &db, const std::optional<qint64> &id, QString *error);
+
 Account readAccount(const QSqlQuery &q) {
   Account a;
   a.id = q.value(0).toLongLong();
@@ -354,6 +356,11 @@ QVector<BankEntry> Database::bankEntries(qint64 accountId) {
 }
 
 std::optional<qint64> Database::addBankEntry(const BankEntry &e) {
+  QString transferError;
+  if (!ensureTransfer(m_db, e.transferId, &transferError)) {
+    setError(transferError);
+    return std::nullopt;
+  }
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
       "INSERT INTO bank_entries (account_id, entry_date, type, number, description, amount_cents, "
@@ -437,6 +444,206 @@ std::optional<qint64> Database::addBrokerageEntry(const BrokerageEntry &e) {
   q.finish();
   persistChange();
   return id;
+}
+
+
+namespace {
+
+QString textOrEmpty(const QString &s) { return s.isNull() ? QStringLiteral("") : s; }
+
+bool ensureTransfer(QSqlDatabase &db, const std::optional<qint64> &id, QString *error) {
+  if (!id)
+    return true;
+  QSqlQuery q(db);
+  q.prepare(QStringLiteral("INSERT OR IGNORE INTO transfers (id) VALUES (?)"));
+  q.addBindValue(*id);
+  if (!q.exec()) {
+    if (error)
+      *error = q.lastError().text();
+    return false;
+  }
+  return true;
+}
+
+} // namespace
+
+bool Database::updateAccount(const Account &a) {
+  const auto existing = account(a.id);
+  if (!existing) {
+    setError(QStringLiteral("The account no longer exists."));
+    return false;
+  }
+  if (existing->type != a.type && entryCount(a.id) > 0) {
+    setError(QStringLiteral("The account type cannot change while the account has entries."));
+    return false;
+  }
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("UPDATE accounts SET name = ?, type = ?, starting_balance_cents = ? WHERE id = ?"));
+  q.addBindValue(textOrEmpty(a.name));
+  q.addBindValue(accountTypeName(a.type));
+  q.addBindValue(a.startingBalance);
+  q.addBindValue(a.id);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return false;
+  }
+  q.finish();
+  persistChange();
+  return true;
+}
+
+int Database::entryCount(qint64 accountId) {
+  int count = 0;
+  for (const char *table : {"bank_entries", "brokerage_entries"}) {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM %1 WHERE account_id = ?").arg(QLatin1String(table)));
+    q.addBindValue(accountId);
+    if (q.exec() && q.next())
+      count += q.value(0).toInt();
+  }
+  return count;
+}
+
+bool Database::deleteAccount(qint64 id) {
+  if (!account(id)) {
+    setError(QStringLiteral("The account no longer exists."));
+    return false;
+  }
+  const int n = entryCount(id);
+  if (n > 0) {
+    setError(n == 1 ? QStringLiteral("This account has 1 entry. Delete its entries before deleting the account.")
+                    : QStringLiteral("This account has %1 entries. Delete its entries before deleting the account.").arg(n));
+    return false;
+  }
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("DELETE FROM accounts WHERE id = ?"));
+  q.addBindValue(id);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return false;
+  }
+  q.finish();
+  persistChange();
+  return true;
+}
+
+bool Database::updateBankEntry(const BankEntry &e) {
+  QString error;
+  if (!ensureTransfer(m_db, e.transferId, &error)) {
+    setError(error);
+    return false;
+  }
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral(
+      "UPDATE bank_entries SET entry_date = ?, type = ?, number = ?, description = ?, amount_cents = ?, "
+      "cleared = ?, reconciled = ?, notes = ?, category = ?, transfer_id = ? WHERE id = ? AND account_id = ?"));
+  q.addBindValue(e.date.toString(Qt::ISODate));
+  q.addBindValue(textOrEmpty(e.type));
+  q.addBindValue(textOrEmpty(e.number));
+  q.addBindValue(textOrEmpty(e.description));
+  q.addBindValue(e.amount);
+  q.addBindValue(e.cleared ? 1 : 0);
+  q.addBindValue(e.reconciled ? 1 : 0);
+  q.addBindValue(textOrEmpty(e.notes));
+  q.addBindValue(textOrEmpty(e.category));
+  q.addBindValue(e.transferId ? QVariant(*e.transferId) : QVariant(QMetaType(QMetaType::LongLong)));
+  q.addBindValue(e.id);
+  q.addBindValue(e.accountId);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return false;
+  }
+  if (q.numRowsAffected() == 0) {
+    setError(QStringLiteral("The entry no longer exists."));
+    return false;
+  }
+  q.finish();
+  persistChange();
+  return true;
+}
+
+bool Database::deleteBankEntry(qint64 id) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("DELETE FROM bank_entries WHERE id = ?"));
+  q.addBindValue(id);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return false;
+  }
+  if (q.numRowsAffected() == 0) {
+    setError(QStringLiteral("The entry no longer exists."));
+    return false;
+  }
+  q.finish();
+  persistChange();
+  return true;
+}
+
+bool Database::setBankEntryFlags(qint64 id, bool cleared, bool reconciled) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("UPDATE bank_entries SET cleared = ?, reconciled = ? WHERE id = ?"));
+  q.addBindValue(cleared ? 1 : 0);
+  q.addBindValue(reconciled ? 1 : 0);
+  q.addBindValue(id);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return false;
+  }
+  if (q.numRowsAffected() == 0) {
+    setError(QStringLiteral("The entry no longer exists."));
+    return false;
+  }
+  q.finish();
+  persistChange();
+  return true;
+}
+
+bool Database::updateBrokerageEntry(const BrokerageEntry &e) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral(
+      "UPDATE brokerage_entries SET entry_date = ?, type = ?, description = ?, symbol = ?, shares_e6 = ?, "
+      "cost_basis_cents = ?, notes = ?, price_e4 = ?, fees_cents = ?, cash_amount_cents = ? "
+      "WHERE id = ? AND account_id = ?"));
+  q.addBindValue(e.date.toString(Qt::ISODate));
+  q.addBindValue(textOrEmpty(e.type));
+  q.addBindValue(textOrEmpty(e.description));
+  q.addBindValue(textOrEmpty(e.symbol));
+  q.addBindValue(e.shares);
+  q.addBindValue(e.costBasis);
+  q.addBindValue(textOrEmpty(e.notes));
+  q.addBindValue(e.pricePerShare ? QVariant(*e.pricePerShare) : QVariant(QMetaType(QMetaType::LongLong)));
+  q.addBindValue(e.fees);
+  q.addBindValue(e.cashAmount ? QVariant(*e.cashAmount) : QVariant(QMetaType(QMetaType::LongLong)));
+  q.addBindValue(e.id);
+  q.addBindValue(e.accountId);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return false;
+  }
+  if (q.numRowsAffected() == 0) {
+    setError(QStringLiteral("The entry no longer exists."));
+    return false;
+  }
+  q.finish();
+  persistChange();
+  return true;
+}
+
+bool Database::deleteBrokerageEntry(qint64 id) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("DELETE FROM brokerage_entries WHERE id = ?"));
+  q.addBindValue(id);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return false;
+  }
+  if (q.numRowsAffected() == 0) {
+    setError(QStringLiteral("The entry no longer exists."));
+    return false;
+  }
+  q.finish();
+  persistChange();
+  return true;
 }
 
 QString Database::setting(const QString &key, const QString &fallback) {

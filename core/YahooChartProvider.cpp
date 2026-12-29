@@ -59,7 +59,10 @@ std::optional<QByteArray> YahooChartProvider::get(const QString &url, QString *e
   QNetworkRequest req{QUrl(url)};
   req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Mozilla/5.0 (zledger)"));
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-  QNetworkReply *reply = m_nam->get(req);
+  // Create the manager on the calling thread so a background quote fetch
+  // does not use a manager that belongs to the UI thread.
+  QNetworkAccessManager nam;
+  QNetworkReply *reply = nam.get(req);
   QEventLoop loop;
   QTimer timer;
   timer.setSingleShot(true);

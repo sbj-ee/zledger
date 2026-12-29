@@ -1,14 +1,23 @@
 #include "MainWindow.hpp"
 
+#include "Editors.hpp"
+#include "EntryRules.hpp"
+
 #include <QAction>
 #include <QDateTime>
 #include <QHeaderView>
+#include <QHBoxLayout>
+#include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTableWidget>
+#include <QThread>
 #include <QTimeZone>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -17,6 +26,11 @@
 
 namespace zledger {
 namespace {
+
+constexpr int kEntryIdRole = Qt::UserRole + 10;
+constexpr int kAccountIdRole = Qt::UserRole + 11;
+constexpr int kClearedColumn = 5;
+constexpr int kReconciledColumn = 6;
 
 QTableWidgetItem *ro(const QString &text, Qt::Alignment align = Qt::AlignLeft | Qt::AlignVCenter) {
   auto *item = new QTableWidgetItem(text);
@@ -32,14 +46,58 @@ QTableWidgetItem *money(Cents amount) {
   return item;
 }
 
+QTableWidgetItem *checkItem(bool checked) {
+  auto *item = new QTableWidgetItem;
+  item->setFlags((item->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsEditable);
+  item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+  item->setTextAlignment(Qt::AlignCenter);
+  return item;
+}
+
 QTableWidget *readOnlyTable(const QStringList &headers, QWidget *parent) {
   auto *t = theme::createTable(headers, parent);
   t->setEditTriggers(QAbstractItemView::NoEditTriggers);
   t->setSelectionBehavior(QAbstractItemView::SelectRows);
+  t->setSelectionMode(QAbstractItemView::SingleSelection);
   t->horizontalHeader()->setStretchLastSection(true);
   t->verticalHeader()->setVisible(false);
   return t;
 }
+
+QVector<Cents> brokerageRunningCash(const Account &a, const QVector<BrokerageEntry> &entries) {
+  QVector<Cents> out;
+  Cents cash = a.startingBalance;
+  for (const auto &e : entries) {
+    if (e.cashAmount) {
+      cash += *e.cashAmount;
+    } else if (e.type == QLatin1String("buy") || e.type == QLatin1String("fee")) {
+      cash -= e.costBasis + e.fees;
+    } else if (e.type == QLatin1String("sell")) {
+      cash += e.costBasis - e.fees;
+    } else if (e.type == QLatin1String("div") || e.type == QLatin1String("interest")) {
+      cash += e.costBasis;
+    }
+    out.append(cash);
+  }
+  return out;
+}
+
+class QuoteFetchThread : public QThread {
+public:
+  QuoteFetchThread(QuoteProvider &provider, QString symbol, QObject *parent)
+      : QThread(parent), m_provider(provider), m_symbol(std::move(symbol)) {}
+
+  std::optional<Quote> quote;
+  QString error;
+  QString symbol() const { return m_symbol; }
+
+protected:
+  void run() override { quote = m_provider.fetchQuote(m_symbol, &error); }
+
+private:
+  QuoteProvider &m_provider;
+  QString m_symbol;
+};
 
 } // namespace
 
@@ -49,16 +107,44 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   setWindowTitle(QStringLiteral("zledger %1 — Summary").arg(QLatin1String(kVersionString)));
   resize(1180, 680);
 
+  auto *accountMenu = menuBar()->addMenu(QStringLiteral("&Account"));
+  auto *newAccountAction = accountMenu->addAction(QStringLiteral("&New Account…"));
+  newAccountAction->setObjectName(QStringLiteral("newAccountAction"));
+  newAccountAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+N")));
+  connect(newAccountAction, &QAction::triggered, this, &MainWindow::newAccount);
+  m_editAccount = accountMenu->addAction(QStringLiteral("&Edit Account…"));
+  m_editAccount->setObjectName(QStringLiteral("editAccountAction"));
+  m_editAccount->setShortcut(QKeySequence(QStringLiteral("Ctrl+E")));
+  connect(m_editAccount, &QAction::triggered, this, &MainWindow::editAccount);
+  m_deleteAccount = accountMenu->addAction(QStringLiteral("&Delete Account…"));
+  m_deleteAccount->setObjectName(QStringLiteral("deleteAccountAction"));
+  connect(m_deleteAccount, &QAction::triggered, this, &MainWindow::deleteAccount);
+
+  auto *entryMenu = menuBar()->addMenu(QStringLiteral("&Entry"));
+  m_newEntry = entryMenu->addAction(QStringLiteral("&New Entry…"));
+  m_newEntry->setObjectName(QStringLiteral("newEntryAction"));
+  m_newEntry->setShortcut(QKeySequence(QStringLiteral("Ctrl+N")));
+  connect(m_newEntry, &QAction::triggered, this, &MainWindow::newEntry);
+  auto *insertEntry = new QAction(this);
+  insertEntry->setShortcut(QKeySequence(Qt::Key_Insert));
+  insertEntry->setShortcutContext(Qt::WindowShortcut);
+  addAction(insertEntry);
+  connect(insertEntry, &QAction::triggered, this, &MainWindow::newEntry);
+  m_editEntry = entryMenu->addAction(QStringLiteral("&Edit Entry…"));
+  m_editEntry->setObjectName(QStringLiteral("editEntryAction"));
+  connect(m_editEntry, &QAction::triggered, this, &MainWindow::editEntry);
+  m_deleteEntry = entryMenu->addAction(QStringLiteral("&Delete Entry…"));
+  m_deleteEntry->setObjectName(QStringLiteral("deleteEntryAction"));
+  connect(m_deleteEntry, &QAction::triggered, this, &MainWindow::deleteEntry);
+
   auto *toolbar = addToolBar(QStringLiteral("Main"));
   toolbar->setMovable(false);
+  toolbar->addAction(newAccountAction);
   auto *summaryAction = toolbar->addAction(QStringLiteral("Summary"));
   connect(summaryAction, &QAction::triggered, this, &MainWindow::showSummary);
   auto *refreshAction = toolbar->addAction(QStringLiteral("Refresh Quotes"));
   connect(refreshAction, &QAction::triggered, this, [this] {
-    m_quotes.refresh(m_quotes.heldSymbols());
-    if (m_db.isEncrypted() && !m_db.save(false))
-      QMessageBox::warning(this, QStringLiteral("zledger"), m_db.lastError());
-    refresh();
+    fetchSymbolsAsync(m_quotes.heldSymbols());
   });
   m_moveUp = toolbar->addAction(QStringLiteral("Move Up"));
   m_moveUp->setObjectName(QStringLiteral("moveUpAction"));
@@ -86,6 +172,19 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   splitter->setSizes({180, 1000});
   setCentralWidget(splitter);
 
+  m_sidebar->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(m_sidebar, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+    QListWidgetItem *item = m_sidebar->itemAt(pos);
+    QPoint global = m_sidebar->viewport()->mapToGlobal(pos);
+    if (pos.x() < 0 || pos.y() < 0) {
+      item = m_sidebar->currentItem();
+      if (item)
+        global = m_sidebar->viewport()->mapToGlobal(m_sidebar->visualItemRect(item).center());
+    }
+    if (item)
+      showAccountContextMenu(item->data(Qt::UserRole).toLongLong(), global);
+  });
+
   connect(m_sidebar, &QListWidget::currentRowChanged, this, [this](int row) {
     if (row < 0)
       return;
@@ -94,8 +193,17 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
       showSummary();
     else
       showAccount(id);
+    updateEditActions();
   });
   refresh();
+}
+
+MainWindow::~MainWindow() {
+  if (m_fetchThread) {
+    m_fetchThread->wait();
+    delete m_fetchThread;
+    m_fetchThread = nullptr;
+  }
 }
 
 QWidget *MainWindow::buildSummaryPage() {
@@ -105,20 +213,47 @@ QWidget *MainWindow::buildSummaryPage() {
   layout->setContentsMargins(18, 14, 18, 14);
   auto *title = new QLabel(QStringLiteral("<h2>Summary</h2>"), page);
   layout->addWidget(title);
-  auto *hint = new QLabel(QStringLiteral("Read-only. Nothing can be edited on this screen."), page);
+  auto *hint = new QLabel(QStringLiteral("Values are read-only. Double-click an account to edit its settings."), page);
   hint->setObjectName(QStringLiteral("summaryHint"));
   layout->addWidget(hint);
+
+  m_emptyHint = new QLabel(QStringLiteral("No accounts yet. Add one with Account > New Account"), page);
+  m_emptyHint->setObjectName(QStringLiteral("emptyAccountsHint"));
+  m_emptyHint->setWordWrap(true);
+  layout->addWidget(m_emptyHint);
 
   m_summaryTable = readOnlyTable({QStringLiteral("Account"), QStringLiteral("Type"), QStringLiteral("Value"),
                                   QStringLiteral("Quotes")},
                                  page);
   m_summaryTable->setObjectName(QStringLiteral("summaryTable"));
-  m_summaryTable->setSelectionMode(QAbstractItemView::SingleSelection);
   connect(m_summaryTable, &QTableWidget::currentCellChanged, this,
           [this](int, int, int, int) {
-            if (m_pages->currentWidget() && m_pages->currentWidget()->objectName() == QLatin1String("summaryPage"))
+            if (m_pages->currentWidget() && m_pages->currentWidget()->objectName() == QLatin1String("summaryPage")) {
               updateMoveActions();
+              updateEditActions();
+            }
           });
+  connect(m_summaryTable, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+    if (row >= 0 && m_summaryTable->item(row, 0))
+      editAccountById(m_summaryTable->item(row, 0)->data(kAccountIdRole).toLongLong());
+  });
+  m_summaryTable->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(m_summaryTable, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+    QTableWidgetItem *item = m_summaryTable->itemAt(pos);
+    QPoint global = m_summaryTable->viewport()->mapToGlobal(pos);
+    if (pos.x() < 0 || pos.y() < 0) {
+      item = m_summaryTable->currentItem();
+      if (item)
+        global = m_summaryTable->viewport()->mapToGlobal(m_summaryTable->visualItemRect(item).center());
+    }
+    if (!item)
+      return;
+    const int row = item->row();
+    const qint64 id = m_summaryTable->item(row, 0)->data(kAccountIdRole).toLongLong();
+    m_summaryTable->setCurrentCell(row, item->column());
+    m_summaryTable->selectRow(row);
+    showAccountContextMenu(id, global);
+  });
   layout->addWidget(m_summaryTable);
 
   m_total = new QLabel(page);
@@ -140,6 +275,7 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
   const bool bank = a.type == AccountType::Bank;
   auto *page = new QWidget(this);
   page->setObjectName(bank ? QStringLiteral("bankPage") : QStringLiteral("brokeragePage"));
+  page->setProperty("accountId", a.id);
   page->setAutoFillBackground(true);
   auto *layout = new QVBoxLayout(page);
   layout->setContentsMargins(18, 14, 18, 14);
@@ -149,14 +285,29 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
                             page);
   header->setObjectName(QStringLiteral("accountHeader"));
   header->setProperty("accountType", accountTypeName(a.type));
-  layout->addWidget(header);
+  header->setWordWrap(true);
+  auto *headerBar = new QWidget(page);
+  headerBar->setObjectName(QStringLiteral("accountHeaderBar"));
+  headerBar->setProperty("accountType", accountTypeName(a.type));
+  headerBar->setAttribute(Qt::WA_StyledBackground, true);
+  auto *headerLayout = new QHBoxLayout(headerBar);
+  headerLayout->setContentsMargins(0, 0, 12, 0);
+  headerLayout->addWidget(header, 1);
+  auto *editButton = new QPushButton(QStringLiteral("Edit Account…"), headerBar);
+  editButton->setObjectName(QStringLiteral("editAccountButton"));
+  editButton->setToolTip(QStringLiteral("Edit the account name and starting balance (Ctrl+E)"));
+  headerLayout->addWidget(editButton, 0, Qt::AlignVCenter);
+  const qint64 accountId = a.id;
+  connect(editButton, &QPushButton::clicked, this, [this, accountId] { editAccountById(accountId); });
+  layout->addWidget(headerBar);
 
   if (bank) {
     auto *t = readOnlyTable({QStringLiteral("Date"), QStringLiteral("Type"), QStringLiteral("Number"),
-                             QStringLiteral("Description"), QStringLiteral("Amount"),
-                             QStringLiteral("Cleared / Reconciled"), QStringLiteral("Notes"),
+                             QStringLiteral("Description"), QStringLiteral("Amount"), QStringLiteral("Cleared"),
+                             QStringLiteral("Reconciled"), QStringLiteral("Category"), QStringLiteral("Notes"),
                              QStringLiteral("Balance")},
                             page);
+    t->setObjectName(QStringLiteral("bankEntries"));
     const auto entries = m_db.bankEntries(a.id);
     const auto running = runningBalances(a, entries);
     for (int i = 0; i < entries.size(); ++i) {
@@ -167,47 +318,94 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
       t->setItem(i, 2, ro(e.number));
       t->setItem(i, 3, ro(e.description));
       t->setItem(i, 4, money(e.amount));
-      t->setItem(i, 5, ro(e.reconciled ? QStringLiteral("Reconciled")
-                                       : (e.cleared ? QStringLiteral("Cleared") : QString())));
-      t->setItem(i, 6, ro(e.notes));
-      t->setItem(i, 7, money(running.at(i)));
+      auto *cleared = checkItem(e.cleared);
+      auto *reconciled = checkItem(e.reconciled);
+      cleared->setData(kEntryIdRole, e.id);
+      reconciled->setData(kEntryIdRole, e.id);
+      t->setItem(i, kClearedColumn, cleared);
+      t->setItem(i, kReconciledColumn, reconciled);
+      t->setItem(i, 7, ro(e.category));
+      QString notes = e.notes;
+      if (e.transferId)
+        notes += (notes.isEmpty() ? QString() : QStringLiteral(" ")) + QStringLiteral("[transfer %1]").arg(*e.transferId);
+      t->setItem(i, 8, ro(notes));
+      t->setItem(i, 9, money(running.at(i)));
+      t->item(i, 0)->setData(kEntryIdRole, e.id);
     }
+    connect(t, &QTableWidget::itemChanged, this, [this, t](QTableWidgetItem *item) {
+      if (m_loading || !item)
+        return;
+      if (item->column() == kClearedColumn || item->column() == kReconciledColumn)
+        toggleBankFlag(t, item->row(), item->column());
+    });
+    connect(t, &QTableWidget::cellDoubleClicked, this, [this](int, int column) {
+      if (column != kClearedColumn && column != kReconciledColumn)
+        editEntry();
+    });
     layout->addWidget(t);
   } else {
     auto *t = readOnlyTable({QStringLiteral("Date"), QStringLiteral("Type"), QStringLiteral("Description"),
-                             QStringLiteral("Symbol"), QStringLiteral("Shares"), QStringLiteral("Cost Basis"),
-                             QStringLiteral("Notes")},
+                             QStringLiteral("Symbol"), QStringLiteral("Shares"), QStringLiteral("Price"),
+                             QStringLiteral("Cost Basis"), QStringLiteral("Fees"), QStringLiteral("Cash Amount"),
+                             QStringLiteral("Notes"), QStringLiteral("Balance")},
                             page);
+    t->setObjectName(QStringLiteral("brokerageEntries"));
     const auto entries = m_db.brokerageEntries(a.id);
+    const auto running = brokerageRunningCash(a, entries);
     for (int i = 0; i < entries.size(); ++i) {
       const auto &e = entries.at(i);
       t->insertRow(i);
       t->setItem(i, 0, ro(e.date.toString(Qt::ISODate)));
+      t->item(i, 0)->setData(kEntryIdRole, e.id);
       t->setItem(i, 1, ro(e.type));
       t->setItem(i, 2, ro(e.description));
       t->setItem(i, 3, ro(e.symbol));
       t->setItem(i, 4, ro(formatSharesE6(e.shares), Qt::AlignRight | Qt::AlignVCenter));
-      t->setItem(i, 5, money(e.costBasis));
-      t->setItem(i, 6, ro(e.notes));
+      t->setItem(i, 5, ro(e.pricePerShare ? formatPriceE4(*e.pricePerShare) : QString(),
+                          Qt::AlignRight | Qt::AlignVCenter));
+      t->setItem(i, 6, money(e.costBasis));
+      t->setItem(i, 7, money(e.fees));
+      if (e.cashAmount)
+        t->setItem(i, 8, money(*e.cashAmount));
+      else
+        t->setItem(i, 8, ro(QString()));
+      t->setItem(i, 9, ro(e.notes));
+      t->setItem(i, 10, money(running.at(i)));
     }
+    connect(t, &QTableWidget::cellDoubleClicked, this, [this](int, int) { editEntry(); });
     layout->addWidget(t);
+
+    const auto holdings = positions(entries);
+    if (!holdings.isEmpty()) {
+      auto *holdingsLabel = new QLabel(page);
+      holdingsLabel->setObjectName(QStringLiteral("holdingsSummary"));
+      QStringList lines;
+      Valuator valuator(m_db, m_quotes);
+      const AccountValue value = valuator.valueAccount(a, QDateTime::currentDateTimeUtc());
+      for (const HoldingValue &h : value.holdings) {
+        QString price = h.price.hasPrice() ? formatPriceE4(h.price.price) : QStringLiteral("price missing");
+        if (h.price.stale)
+          price += QStringLiteral(" (stale)");
+        lines << QStringLiteral("%1: %2 shares at %3 = %4")
+                     .arg(h.position.symbol, formatSharesE6(h.position.shares), price,
+                          h.price.hasPrice() ? formatCents(h.marketValue) : QStringLiteral("—"));
+      }
+      holdingsLabel->setText(QStringLiteral("Holdings\n") + lines.join(QLatin1Char('\n')));
+      layout->addWidget(holdingsLabel);
+    }
   }
-  auto *note = new QLabel(QStringLiteral("Editing entries arrives in a later version."), page);
+  for (auto *table : page->findChildren<QTableWidget *>()) {
+    theme::fitRegisterColumns(table, bank ? 3 : 2);
+  }
+  auto *note = new QLabel(QStringLiteral("Ctrl+N or Insert adds an entry. Double-click an entry to edit it."), page);
   note->setObjectName(QStringLiteral("accountNote"));
   layout->addWidget(note);
-  for (auto *table : page->findChildren<QTableWidget *>()) {
-    const QList<int> widths = bank ? QList<int>{112, 88, 82, 160, 108, 185, 70, 108}
-                                   : QList<int>{116, 90, 220, 100, 100, 120, 110};
-    for (int c = 0; c < widths.size(); ++c)
-      table->setColumnWidth(c, widths.at(c));
-    table->horizontalHeader()->setStretchLastSection(false);
-    table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-  }
   return page;
 }
 
 void MainWindow::refresh() {
   const qint64 previous = m_sidebar->currentItem() ? m_sidebar->currentItem()->data(Qt::UserRole).toLongLong() : 0;
+  m_loading = true;
   while (m_pages->count() > 0) {
     QWidget *w = m_pages->widget(0);
     m_pages->removeWidget(w);
@@ -228,7 +426,9 @@ void MainWindow::refresh() {
   for (const AccountValue &v : s.accounts) {
     const bool bank = v.account.type == AccountType::Bank;
     m_summaryTable->insertRow(row);
-    m_summaryTable->setItem(row, 0, ro(v.account.name));
+    auto *accountItem = ro(v.account.name);
+    accountItem->setData(kAccountIdRole, v.account.id);
+    m_summaryTable->setItem(row, 0, accountItem);
     m_summaryTable->setItem(row, 1, ro(bank ? QStringLiteral("Bank") : QStringLiteral("Brokerage")));
     m_summaryTable->setItem(row, 2, money(v.value));
     QString status;
@@ -253,6 +453,7 @@ void MainWindow::refresh() {
   m_summaryTable->setColumnWidth(0, 240);
   m_summaryTable->setColumnWidth(1, 130);
   m_summaryTable->setColumnWidth(2, 180);
+  m_emptyHint->setVisible(s.accounts.isEmpty());
 
   QString total = QStringLiteral("Total = %1").arg(formatCents(s.total));
   if (s.incomplete)
@@ -262,14 +463,19 @@ void MainWindow::refresh() {
   m_quoteStatus->setText(s.stale ? QStringLiteral("Some brokerage prices are stale (last known price carried forward).")
                                  : QString());
 
-  // Restore selection.
   int select = 0;
   for (int i = 0; i < m_sidebar->count(); ++i) {
     if (m_sidebar->item(i)->data(Qt::UserRole).toLongLong() == previous)
       select = i;
   }
   m_sidebar->setCurrentRow(select);
+  if (select == 0)
+    showSummary();
+  else
+    showAccount(previous);
+  m_loading = false;
   updateMoveActions();
+  updateEditActions();
 }
 
 void MainWindow::moveSelected(int direction) {
@@ -315,22 +521,330 @@ void MainWindow::updateMoveActions() {
   m_moveDown->setEnabled(index > 0 && index < m_sidebar->count() - 1);
 }
 
+void MainWindow::updateEditActions() {
+  const bool hasAccount = selectedAccount() != 0;
+  m_editAccount->setEnabled(hasAccount);
+  m_deleteAccount->setEnabled(hasAccount);
+  const bool onAccount = m_pages->currentIndex() > 0;
+  m_newEntry->setEnabled(onAccount);
+  m_editEntry->setEnabled(onAccount && selectedEntryId() != 0);
+  m_deleteEntry->setEnabled(onAccount && selectedEntryId() != 0);
+}
+
 void MainWindow::showSummary() {
   m_pages->setCurrentIndex(0);
   updateMoveActions();
+  updateEditActions();
   setWindowTitle(QStringLiteral("zledger %1 — Summary").arg(QLatin1String(kVersionString)));
 }
 
 void MainWindow::showAccount(qint64 accountId) {
   for (int i = 0; i < m_sidebar->count(); ++i) {
     if (m_sidebar->item(i)->data(Qt::UserRole).toLongLong() == accountId) {
-      m_pages->setCurrentIndex(i); // page 0 is the summary; sidebar row i maps to page i
+      m_sidebar->blockSignals(true);
+      m_sidebar->setCurrentRow(i);
+      m_sidebar->blockSignals(false);
+      m_pages->setCurrentIndex(i);
       updateMoveActions();
+      updateEditActions();
       setWindowTitle(QStringLiteral("zledger %1 — %2")
                          .arg(QLatin1String(kVersionString), m_sidebar->item(i)->text()));
       return;
     }
   }
+}
+
+void MainWindow::newAccount() {
+  AccountDialog dialog(this);
+  if (dialog.exec() != QDialog::Accepted)
+    return;
+  Account a = dialog.account();
+  a.sortOrder = 0;
+  const auto id = m_db.addAccount(a);
+  if (!id) {
+    QMessageBox::warning(this, QStringLiteral("zledger"), m_db.lastError());
+    return;
+  }
+  refresh();
+  showAccount(*id);
+}
+
+void MainWindow::showAccountContextMenu(qint64 id, const QPoint &globalPos) {
+  if (id == 0 || !m_db.account(id))
+    return;
+  QMenu menu(this);
+  menu.setObjectName(QStringLiteral("accountContextMenu"));
+  auto *edit = menu.addAction(QStringLiteral("Edit Account…"));
+  edit->setObjectName(QStringLiteral("contextEditAccountAction"));
+  auto *remove = menu.addAction(QStringLiteral("Delete Account…"));
+  remove->setObjectName(QStringLiteral("contextDeleteAccountAction"));
+  QAction *chosen = menu.exec(globalPos);
+  if (chosen == edit)
+    editAccountById(id);
+  else if (chosen == remove)
+    deleteAccountById(id);
+}
+
+void MainWindow::editAccount() { editAccountById(selectedAccount()); }
+
+void MainWindow::editAccountById(qint64 id) {
+  const auto account = m_db.account(id);
+  if (!account)
+    return;
+  AccountDialog dialog(this);
+  dialog.setAccount(*account);
+  dialog.setTypeLocked(m_db.entryCount(id));
+  if (dialog.exec() != QDialog::Accepted)
+    return;
+  Account updated = dialog.account();
+  updated.id = id;
+  if (!m_db.updateAccount(updated)) {
+    QMessageBox::warning(this, QStringLiteral("zledger"), m_db.lastError());
+    return;
+  }
+  const bool fromSummary = m_pages->currentIndex() == 0;
+  refresh();
+  showAccount(id);
+  if (fromSummary) {
+    m_sidebar->blockSignals(true);
+    m_sidebar->setCurrentRow(0);
+    m_sidebar->blockSignals(false);
+    showSummary();
+    for (int row = 0; row < m_summaryTable->rowCount(); ++row) {
+      if (m_summaryTable->item(row, 0)->data(kAccountIdRole).toLongLong() == id) {
+        m_summaryTable->setCurrentCell(row, 0);
+        m_summaryTable->selectRow(row);
+        break;
+      }
+    }
+    updateMoveActions();
+    updateEditActions();
+  }
+}
+
+void MainWindow::deleteAccount() { deleteAccountById(selectedAccount()); }
+
+void MainWindow::deleteAccountById(qint64 id) {
+  const auto account = m_db.account(id);
+  if (!account)
+    return;
+  const int n = m_db.entryCount(id);
+  if (n > 0) {
+    QMessageBox::information(
+        this, QStringLiteral("Delete Account"),
+        n == 1 ? QStringLiteral("%1 has 1 entry. Delete its entries before deleting the account.").arg(account->name)
+               : QStringLiteral("%1 has %2 entries. Delete its entries before deleting the account.")
+                     .arg(account->name)
+                     .arg(n));
+    return;
+  }
+  const auto choice = QMessageBox::question(
+      this, QStringLiteral("Delete Account"),
+      QStringLiteral("Delete the account %1?").arg(account->name), QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+  if (choice != QMessageBox::Yes)
+    return;
+  if (!m_db.deleteAccount(id)) {
+    QMessageBox::warning(this, QStringLiteral("zledger"), m_db.lastError());
+    return;
+  }
+  refresh();
+  showSummary();
+}
+
+QTableWidget *MainWindow::currentEntryTable() const {
+  QWidget *page = m_pages->currentWidget();
+  if (!page || m_pages->currentIndex() == 0)
+    return nullptr;
+  if (auto *t = page->findChild<QTableWidget *>(QStringLiteral("bankEntries")))
+    return t;
+  return page->findChild<QTableWidget *>(QStringLiteral("brokerageEntries"));
+}
+
+qint64 MainWindow::selectedEntryId() const {
+  QTableWidget *table = currentEntryTable();
+  if (!table || table->currentRow() < 0 || !table->item(table->currentRow(), 0))
+    return 0;
+  return table->item(table->currentRow(), 0)->data(kEntryIdRole).toLongLong();
+}
+
+void MainWindow::newEntry() {
+  const qint64 id = selectedAccount();
+  const auto account = m_db.account(id);
+  if (!account || m_pages->currentIndex() == 0) {
+    QMessageBox::information(this, QStringLiteral("New Entry"),
+                             QStringLiteral("Open an account before adding an entry."));
+    return;
+  }
+  if (account->type == AccountType::Bank) {
+    BankEntryDialog dialog(id, true, [this](BankEntry &entry, QString *error) {
+      const auto saved = m_db.addBankEntry(entry);
+      if (!saved) {
+        if (error)
+          *error = m_db.lastError();
+        return false;
+      }
+      entry.id = *saved;
+      refresh();
+      showAccount(entry.accountId);
+      return true;
+    }, this);
+    dialog.exec();
+  } else {
+    BrokerageEntryDialog dialog(id, true, [this](BrokerageEntry &entry, QString *error) {
+      const auto saved = m_db.addBrokerageEntry(entry);
+      if (!saved) {
+        if (error)
+          *error = m_db.lastError();
+        return false;
+      }
+      entry.id = *saved;
+      refresh();
+      showAccount(entry.accountId);
+      return true;
+    }, this);
+    connect(&dialog, &BrokerageEntryDialog::symbolEntered, this, &MainWindow::prefetchSymbol);
+    dialog.exec();
+    fetchSymbolsAsync(dialog.savedSymbols());
+  }
+  refresh();
+  showAccount(id);
+}
+
+void MainWindow::editEntry() {
+  const qint64 accountId = selectedAccount();
+  const auto account = m_db.account(accountId);
+  const qint64 entryId = selectedEntryId();
+  if (!account || entryId == 0)
+    return;
+  if (account->type == AccountType::Bank) {
+    BankEntry found;
+    bool ok = false;
+    for (const auto &e : m_db.bankEntries(accountId)) {
+      if (e.id == entryId) {
+        found = e;
+        ok = true;
+      }
+    }
+    if (!ok)
+      return;
+    BankEntryDialog dialog(accountId, false, [this](BankEntry &entry, QString *error) {
+      if (!m_db.updateBankEntry(entry)) {
+        if (error)
+          *error = m_db.lastError();
+        return false;
+      }
+      return true;
+    }, this);
+    dialog.setEntry(found);
+    dialog.exec();
+  } else {
+    BrokerageEntry found;
+    QString previousSymbol;
+    bool ok = false;
+    for (const auto &e : m_db.brokerageEntries(accountId)) {
+      if (e.id == entryId) {
+        found = e;
+        previousSymbol = e.symbol;
+        ok = true;
+      }
+    }
+    if (!ok)
+      return;
+    BrokerageEntryDialog dialog(accountId, false, [this](BrokerageEntry &entry, QString *error) {
+      if (!m_db.updateBrokerageEntry(entry)) {
+        if (error)
+          *error = m_db.lastError();
+        return false;
+      }
+      return true;
+    }, this);
+    dialog.setEntry(found);
+    connect(&dialog, &BrokerageEntryDialog::symbolEntered, this, &MainWindow::prefetchSymbol);
+    dialog.exec();
+    QStringList symbols = dialog.savedSymbols();
+    if (!previousSymbol.isEmpty() && !symbols.contains(previousSymbol))
+      symbols << previousSymbol;
+    fetchSymbolsAsync(symbols);
+  }
+  refresh();
+  showAccount(accountId);
+}
+
+void MainWindow::deleteEntry() {
+  const qint64 accountId = selectedAccount();
+  const auto account = m_db.account(accountId);
+  const qint64 entryId = selectedEntryId();
+  if (!account || entryId == 0)
+    return;
+  const auto choice = QMessageBox::question(this, QStringLiteral("Delete Entry"),
+                                            QStringLiteral("Delete the selected entry?"),
+                                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+  if (choice != QMessageBox::Yes)
+    return;
+  const bool ok = account->type == AccountType::Bank ? m_db.deleteBankEntry(entryId)
+                                                     : m_db.deleteBrokerageEntry(entryId);
+  if (!ok)
+    QMessageBox::warning(this, QStringLiteral("zledger"), m_db.lastError());
+  refresh();
+  showAccount(accountId);
+}
+
+void MainWindow::toggleBankFlag(QTableWidget *table, int row, int column) {
+  if (!table->item(row, 0))
+    return;
+  const qint64 id = table->item(row, 0)->data(kEntryIdRole).toLongLong();
+  const bool cleared = table->item(row, kClearedColumn)->checkState() == Qt::Checked;
+  const bool reconciled = table->item(row, kReconciledColumn)->checkState() == Qt::Checked;
+  if (!m_db.setBankEntryFlags(id, cleared, reconciled))
+    QMessageBox::warning(this, QStringLiteral("zledger"), m_db.lastError());
+  Q_UNUSED(column);
+}
+
+void MainWindow::fetchSymbolsAsync(const QStringList &symbols) {
+  for (const QString &symbol : symbols) {
+    const QString normalized = normalizeSymbol(symbol);
+    if (!normalized.isEmpty() && !m_fetchQueue.contains(normalized))
+      m_fetchQueue << normalized;
+  }
+  startNextFetch();
+}
+
+void MainWindow::prefetchSymbol(const QString &symbol) {
+  const QString normalized = normalizeSymbol(symbol);
+  if (normalized.isEmpty())
+    return;
+  if (m_fetchQueue.contains(normalized))
+    return;
+  const auto *running = static_cast<QuoteFetchThread *>(m_fetchThread);
+  if (running && running->symbol() == normalized)
+    return;
+  const ResolvedPrice cached = m_quotes.currentPrice(normalized, QDateTime::currentDateTimeUtc());
+  if (cached.hasPrice() && cached.source == ResolvedPrice::Source::Live && !cached.stale)
+    return;
+  fetchSymbolsAsync({normalized});
+}
+
+void MainWindow::startNextFetch() {
+  if (m_fetchRunning || m_fetchQueue.isEmpty())
+    return;
+  const QString symbol = m_fetchQueue.takeFirst();
+  m_fetchRunning = true;
+  auto *thread = new QuoteFetchThread(m_quotes.provider(), symbol, this);
+  m_fetchThread = thread;
+  connect(thread, &QThread::finished, this, [this, thread] {
+    if (thread->quote)
+      m_quotes.storeQuote(*thread->quote, QDateTime::currentDateTimeUtc());
+    if (m_fetchThread == thread)
+      m_fetchThread = nullptr;
+    thread->deleteLater();
+    m_fetchRunning = false;
+    refresh();
+    if (m_fetchQueue.isEmpty())
+      emit quoteFetchFinished();
+    else
+      startNextFetch();
+  });
+  thread->start();
 }
 
 } // namespace zledger

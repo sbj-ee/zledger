@@ -74,10 +74,25 @@ public:
   // end or if the account does not exist.
   bool moveAccount(qint64 id, int direction);
 
+  // Updates name, type and starting balance. sort_order is unchanged.
+  // Changing the type is refused while the account has entries.
+  bool updateAccount(const Account &a);
+  // Deletes an account only when it has no entries. Returns false and sets
+  // lastError() when entries remain or the account does not exist.
+  bool deleteAccount(qint64 id);
+  // Number of bank or brokerage entries in the account.
+  int entryCount(qint64 accountId);
+
   QVector<BankEntry> bankEntries(qint64 accountId);
   std::optional<qint64> addBankEntry(const BankEntry &e);
+  bool updateBankEntry(const BankEntry &e);
+  bool deleteBankEntry(qint64 id);
+  // Sets the cleared and reconciled flags independently.
+  bool setBankEntryFlags(qint64 id, bool cleared, bool reconciled);
   QVector<BrokerageEntry> brokerageEntries(qint64 accountId);
   std::optional<qint64> addBrokerageEntry(const BrokerageEntry &e);
+  bool updateBrokerageEntry(const BrokerageEntry &e);
+  bool deleteBrokerageEntry(qint64 id);
 
   // Settings (key/value)
   QString setting(const QString &key, const QString &fallback = QString());

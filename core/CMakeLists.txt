@@ -3,6 +3,8 @@ add_library(zledger_core STATIC
   Money.hpp
   Model.hpp
   Database.cpp
+  EntryRules.cpp
+  EntryRules.hpp
   EncryptedDatabase.cpp
   Database.hpp
   Valuation.cpp

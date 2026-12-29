@@ -4,6 +4,35 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] — 2026-12-28
+
+### Added
+
+- Add, edit, and delete accounts from the Account menu and the toolbar.
+  New Account uses Ctrl+Shift+N. New accounts are placed at the end of the
+  user-set order.
+- Edit Account is available from Account > Edit Account… (Ctrl+E), the
+  right-click menu in the sidebar and summary, a double-click on a summary
+  row, and the Edit Account… button on each account screen. The name and
+  starting balance can be changed at any time, and balances update
+  immediately. The type is locked while the account has entries.
+- Deleting an account asks for confirmation and is blocked while the account
+  has entries.
+- Add, edit, and delete bank and brokerage entries, including the adopted
+  extra fields. Ctrl+N or Insert opens a new entry with today's date. Enter
+  saves and starts the next entry, and Esc cancels. Deleting an entry asks
+  for confirmation.
+- Separate Cleared and Reconciled checkboxes in the bank register, saved when
+  toggled.
+- Leaving the brokerage symbol field or saving an entry fetches a quote in the background
+  and updates holdings and the summary. If the quote is unavailable, the last
+  known price is kept.
+- An empty summary says: No accounts yet. Add one with Account > New Account.
+
+### Changed
+
+- The manual CI command in the README now uses `--ref main`.
+
 ## [0.1.0] — Unreleased
 
 ### Added

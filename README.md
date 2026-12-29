@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.1.0** — scaffold, not released.
+**0.2.0** — account and entry editing, not released.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS (Apple
 Silicon), built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -18,12 +18,30 @@ live quotes.
 The visual theme is inspired by Ledger A, the small personal ledger John D.
 Rockefeller began in 1855 while working as a teenage clerk.
 
+## Getting started
+
+1. **First run.** zledger asks you to choose a password. There is no default
+   password. Later starts ask for that password before any ledger data is shown.
+2. **Add an account.** Choose **Account > New Account…** or press Ctrl+Shift+N.
+   Enter the name, choose Bank or Brokerage, and enter the starting balance.
+   The new account is added at the end of the account order and appears in the
+   sidebar and on the summary.
+   To change an existing account, choose **Account > Edit Account…** (Ctrl+E),
+   right-click the account in the sidebar or summary, double-click its row in
+   the summary, or use **Edit Account…** at the top of the account screen.
+   The name and starting balance can always be changed. The type can change
+   only while the account has no entries.
+3. **Add entries.** Open the account, then choose **Entry > New Entry…**, or
+   press Ctrl+N or Insert. The date starts as today. Tab moves through the
+   fields. Enter saves the entry and starts the next one. Esc closes the editor.
+   Double-click an entry to edit it. On a bank account, click Cleared or
+   Reconciled to change that flag.
+
 ## Status
 
-Early scaffold (0.1.0). The sign-in gate, storage schema, valuation, quote
-cache and the summary and account screens are in place; editing entries,
-account management and settings screens come next. See
-[docs/DESIGN.md](docs/DESIGN.md).
+Version 0.2.0 adds account and entry editing. The sign-in gate, encrypted
+storage, valuation, quote cache, summary, and account screens are in place.
+Settings screens come next. See [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Features in the scaffold
 
@@ -92,7 +110,7 @@ The macOS arm64 CI job is manual-only for now; pull requests and pushes to
 the **Actions** tab on GitHub, select **CI**, and choose **Run workflow**, or run:
 
 ```sh
-gh workflow run ci.yml -R sbj-ee/zledger --ref scaffold/0.1.0
+gh workflow run ci.yml -R sbj-ee/zledger --ref main
 ```
 
 GitHub makes manual runs available only after the workflow file is on the

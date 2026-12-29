@@ -76,6 +76,9 @@ public:
   bool storeCloses(const QString &symbol, const QVector<DailyClose> &rows);
   bool storeQuote(const Quote &q, const QDateTime &fetchedAt);
 
+  // Provider used by background fetches. Call fetchQuote only from one thread at a time.
+  QuoteProvider &provider() { return m_provider; }
+
 private:
   Database &m_db;
   QuoteProvider &m_provider;

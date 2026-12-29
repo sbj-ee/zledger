@@ -4,6 +4,37 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] — 2026-12-29
+
+### Added
+
+- Bank account reconcile. **Account > Reconcile…** asks for the statement date
+  and statement ending balance, lists the account's not-yet-reconciled entries
+  on or before the statement date, and lets each one be ticked as cleared.
+- The reconcile dialog shows the starting reconciled balance, cleared balance,
+  statement ending balance, and difference, exact to the cent. **Finish** is
+  available only when the difference is $0.00, and only when the statement
+  date is on or after the opening balance date and after the last reconciled
+  statement. Finish marks the ticked entries reconciled and records the
+  statement date, ending balance, and finished time.
+- **Account > Reconcile History…** lists the finished reconciles for a bank
+  account.
+- Schema 3 adds the per-account reconcile history table. Cleared and
+  reconciled were already separate flags. The encrypted pre-upgrade copy is
+  saved as `<ledger>.pre-schema-2.bak`.
+
+### Changed
+
+- The bank register shows one **C** marker column instead of the Cleared and
+  Reconciled checkboxes: blank for not cleared, **c** for cleared, and **R**
+  for reconciled. Cleared ticks are made in the reconcile dialog or the entry
+  editor.
+- Editing or deleting a reconciled entry asks for confirmation that explains
+  the risk. The Reconciled checkbox in the entry editor is read-only, so only
+  finishing a reconcile marks an entry reconciled.
+- Cleared ticks made in the reconcile dialog are saved as they are made, so
+  closing the dialog keeps them without reconciling anything.
+
 ## [0.4.0] — 2026-12-29
 
 ### Added

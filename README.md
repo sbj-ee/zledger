@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.4.0** — encrypted backup and restore.
+**0.5.0** — bank account reconcile.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -39,8 +39,9 @@ Rockefeller began in 1855 while working as a teenage clerk.
 3. **Add entries.** Open the account, then choose **Entry > New Entry…**, or
    press Ctrl+N or Insert. The date starts as today. Tab moves through the
    fields. Enter saves the entry and starts the next one. Esc closes the editor.
-   Double-click an entry to edit it. On a bank account, click Cleared or
-   Reconciled to change that flag.
+   Double-click an entry to edit it. On a bank account, the **C** column shows
+   a blank for an entry that has not cleared, **c** for a cleared entry, and
+   **R** for a reconciled entry.
 
 ## Status
 
@@ -72,6 +73,50 @@ and nobody can reset it.**
   the file, and shows a summary. After you confirm, zledger saves an encrypted
   safety copy of the current ledger next to it, then restores the backup. The
   restored ledger opens with the backup's password.
+
+## Reconcile
+
+Reconcile compares a bank account with a statement, one entry at a time.
+Brokerage accounts are not reconciled.
+
+1. Open the bank account, or select it on the Summary, and choose
+   **Account > Reconcile…**. The action is available only for bank accounts.
+2. Enter the **statement date** and the **statement ending balance** from the
+   statement.
+3. The list shows the account's entries that are not yet reconciled and are
+   dated on or before the statement date. Entries dated before the opening
+   balance date are left out, because they are not in the balance. Tick each
+   entry that appears on the statement as cleared.
+4. The dialog shows, exact to the cent:
+   - **Starting reconciled balance**: the ending balance of the last finished
+     reconcile, or the opening balance if the account has never been
+     reconciled.
+   - **Cleared balance**: the starting balance plus the ticked entries.
+   - **Statement ending balance**.
+   - **Difference**: the statement ending balance minus the cleared balance.
+5. **Finish** is available only when the difference is exactly $0.00. Finish
+   marks the ticked entries reconciled and adds a row to the account's
+   reconcile history. **Close** keeps the cleared ticks but reconciles nothing.
+
+The statement date must be on or after the opening balance date and after the
+last reconciled statement date.
+
+Cleared ticks are saved as they are made, so they are kept if you close the
+dialog. The **C** column in the bank register shows the result: blank for not
+cleared, **c** for cleared, and **R** for reconciled.
+
+Reconciled entries are protected. Editing or deleting one asks for
+confirmation first, because the change can make the account stop matching the
+statement it was reconciled against. The Reconciled checkbox in the entry
+editor is read-only; only Finish sets it.
+
+**Account > Reconcile History…** lists the finished reconciles for the
+selected bank account, with each statement date, ending balance, and the time
+it was finished.
+
+Ledgers from earlier versions are upgraded to schema 3, which adds the
+reconcile history. Before the upgrade, zledger saves an encrypted copy of the
+ledger next to it as `<ledger>.pre-schema-2.bak`.
 
 ## Updates
 

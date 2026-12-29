@@ -23,13 +23,13 @@ paired posting.
 ## Roadmap
 
 1. **0.4.0:** encrypted backup and restore (done). CSV export was dropped.
-2. **0.5.0:** reconcile (next).
+2. **0.5.0:** reconcile (done for bank accounts).
 
 Importing entries (CSV or OFX) is not on the roadmap; Stephen decided it is not
 needed.
 
 
-Version 0.4.0. Status of each item: **Spec** is from Stephen's
+Version 0.5.0. Status of each item: **Spec** is from Stephen's
 sketch, **Decided** is a later decision by Stephen, **Proposal** is a
 suggestion (from Chief of Staff or this design) that Stephen has not confirmed.
 
@@ -287,6 +287,43 @@ zledger copies the original encrypted file to `<db>.pre-schema-1.bak`. An
 existing different backup is never overwritten; another numbered name is used.
 Reopening a migrated ledger does nothing.
 
+## Reconcile (0.5.0)
+
+Bank accounts only. Brokerage reconcile is not included, because brokerage
+accounts hold shares and cash and would need a different comparison.
+
+- **Start.** **Account > Reconcile…** is enabled only when a bank account is
+  selected, on its page or on the Summary. The user enters the statement date
+  and the statement ending balance.
+- **List.** The dialog lists the account's entries that are not reconciled,
+  dated on or after the opening balance date and on or before the statement
+  date, each with a Cleared checkbox. There is no automatic matching; the user
+  compares each line with the statement.
+- **Numbers.** All amounts are integer cents.
+  - Starting reconciled balance: the ending balance of the account's last
+    finished reconcile. If the account has no reconcile history, it is the
+    opening balance plus any entries marked reconciled before 0.5.0 (dated on
+    or after the opening date and on or before the statement date).
+  - Cleared balance: the starting balance plus the listed entries that are
+    ticked cleared.
+  - Difference: the statement ending balance minus the cleared balance.
+- **Finish.** Enabled only when the difference is exactly $0.00, a valid
+  statement ending balance is entered, the statement date is on or after the
+  opening balance date, and the statement date is after the last reconciled
+  statement date. Finish marks the ticked entries reconciled (and cleared) and
+  adds a history row, in one transaction.
+- **Close.** Closing or cancelling keeps the cleared ticks, which are saved as
+  they are made, and reconciles nothing.
+- **Register.** The bank register has one **C** marker column: blank for not
+  cleared, **c** for cleared, and **R** for reconciled.
+- **Protection.** Editing or deleting a reconciled entry asks for confirmation
+  that explains the change can make the account stop matching the reconciled
+  statement.
+- **History.** Schema 3 adds `reconcile_history` (account, statement date,
+  ending balance in cents, finished-at time in Unix seconds UTC).
+  **Account > Reconcile History…** shows it for the selected bank account.
+  The encrypted pre-upgrade copy is `<ledger>.pre-schema-2.bak`.
+
 ## Live quotes
 
 **Source (Decided).** EquityTracker gets quotes for free through **yfinance 1.9.0**,
@@ -443,8 +480,9 @@ Entries can be added, edited, and deleted on both account types. The add editor
 starts with today's date. Tab moves between fields, Enter saves and starts the
 next entry, and Esc cancels. Invalid dates, amounts with more than two decimal
 places, and share quantities with more than six decimal places are rejected
-with an inline error. Bank Cleared and Reconciled flags are separate checkboxes
-and are saved when toggled. The bank register shows the running balance, and
+with an inline error. The entry editor has a Cleared checkbox. Its
+Reconciled checkbox is read-only, because only finishing a reconcile marks an
+entry reconciled. The bank register shows the running balance, and
 the brokerage register shows running cash.
 
 Leaving the symbol field or finishing editing it starts a debounced background

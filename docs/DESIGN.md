@@ -304,7 +304,30 @@ The release workflow builds:
 - macOS Intel on `macos-15-intel`, the Intel runner zwriter uses
 
 An asset gate runs after those builds and before publishing. It fails if any
-of the three packages is missing. The publish job signs `SHA256SUMS` and fails
+of the three packages is missing.
+
+### macOS bundles
+
+Each macOS DMG holds a self-contained `zledger.app`, following zwriter. When
+`cpack -G DragNDrop` stages the app, `cmake/MacDeploy.cmake.in` runs
+`macdeployqt`, which copies the Qt frameworks and plugins (including
+`platforms/libqcocoa` and `sqldrivers/libqsqlite`) into the bundle. libsodium is
+copied into `Contents/Frameworks` if `macdeployqt` did not copy it. The script
+then removes rpaths that point outside the bundle, gives the main binary the
+rpath `@executable_path/../Frameworks`, rewrites install names and dependencies
+to `@executable_path/...`, writes `Contents/Resources/qt.conf`, and ad-hoc signs
+the app with `codesign --force --deep -s -`. On Intel, the rebuilt SQLite driver
+in the Qt plugin directory is the one `macdeployqt` bundles.
+
+`scripts/check-macos-bundle.sh` fails if any Mach-O file in the bundle links,
+names, or searches a path other than `@rpath`, `@executable_path`,
+`@loader_path`, `/System`, or `/usr/lib`, or if the cocoa plugin, the SQLite
+driver, `qt.conf`, or libsodium is missing, or the signature does not verify.
+`scripts/check-macos-dmg.sh` mounts a DMG, fails if it is under 10 MiB (the
+unbundled 0.3.0 DMGs were about 320 KB), runs the bundle check, and smoke
+launches the bundled binary with `--version` and `QT_QPA_PLATFORM=offscreen`.
+Both macOS CI jobs, both macOS release jobs, and the release asset gate run it,
+so an unbundled DMG fails before a release is published. The publish job signs `SHA256SUMS` and fails
 before creating the release if any package, `SHA256SUMS`, or
 `SHA256SUMS.minisig` is missing. `tst_update` runs in CI and checks that the workflow's uploaded, gated, and
 published files match `selectPackageAsset()`. `scripts/check-release-assets.sh`

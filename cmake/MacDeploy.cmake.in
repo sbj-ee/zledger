@@ -1,0 +1,191 @@
+# Generated from cmake/MacDeploy.cmake.in. Runs at install time (inside
+# `cpack -G DragNDrop`) on the installed zledger.app: macdeployqt, bundle
+# libsodium if needed, fix install names and rpaths, write qt.conf, ad-hoc
+# sign, and check the bundle. Modeled on zwriter's cmake/MacDeploy.cmake.in.
+set(_app "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/zledger.app")
+if(NOT EXISTS "${_app}/Contents/MacOS/zledger")
+  message(FATAL_ERROR "zledger deploy: ${_app} not found")
+endif()
+
+function(_run)
+  execute_process(COMMAND ${ARGN} RESULT_VARIABLE _rc)
+  if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "zledger deploy: command failed (${_rc}): ${ARGN}")
+  endif()
+endfunction()
+
+message(STATUS "zledger deploy: macdeployqt ${_app}")
+set(_libpath)
+if(NOT "@ZLEDGER_SODIUM_LIBDIR@" STREQUAL "")
+  list(APPEND _libpath "-libpath=@ZLEDGER_SODIUM_LIBDIR@")
+endif()
+# Newer macdeployqt (Qt 6.12) ad-hoc signs by default. Skip that: the bundle is
+# still modified below, and it is signed exactly once at the end.
+set(_signopts)
+execute_process(COMMAND "@ZLEDGER_MACDEPLOYQT@" -help
+  OUTPUT_VARIABLE _help_out ERROR_VARIABLE _help_err)
+if("${_help_out}${_help_err}" MATCHES "-no-codesign")
+  list(APPEND _signopts -no-codesign)
+endif()
+_run("@ZLEDGER_MACDEPLOYQT@" "${_app}" -always-overwrite -verbose=1 ${_signopts} ${_libpath})
+
+# zledger uses only SQLite. Other SQL drivers depend on external client
+# libraries (ODBC, PostgreSQL, Mimer, ...) that are not bundled.
+file(GLOB _sqldrivers LIST_DIRECTORIES true "${_app}/Contents/PlugIns/sqldrivers/*")
+foreach(_driver IN LISTS _sqldrivers)
+  get_filename_component(_name "${_driver}" NAME)
+  if(NOT _name STREQUAL "libqsqlite.dylib")
+    message(STATUS "zledger deploy: removing unused SQL driver ${_name}")
+    file(REMOVE_RECURSE "${_driver}")
+  endif()
+endforeach()
+
+# libsodium: if macdeployqt did not copy it, copy it into Contents/Frameworks.
+file(GLOB _sodium_bundled "${_app}/Contents/Frameworks/libsodium*.dylib")
+if(NOT _sodium_bundled)
+  set(_sodium_src "")
+  execute_process(COMMAND otool -L "${_app}/Contents/MacOS/zledger" OUTPUT_VARIABLE _deps)
+  if(_deps MATCHES "\t([^ \t]*libsodium[^ \t]*\.dylib)")
+    set(_sodium_src "${CMAKE_MATCH_1}")
+  endif()
+  if(NOT _sodium_src OR NOT EXISTS "${_sodium_src}")
+    if(EXISTS "@ZLEDGER_SODIUM_LIBDIR@/libsodium.dylib")
+      set(_sodium_src "@ZLEDGER_SODIUM_LIBDIR@/libsodium.dylib")
+    endif()
+  endif()
+  if(NOT _sodium_src OR NOT EXISTS "${_sodium_src}")
+    message(FATAL_ERROR "zledger deploy: cannot find libsodium to bundle")
+  endif()
+  file(REAL_PATH "${_sodium_src}" _sodium_real)
+  get_filename_component(_sodium_name "${_sodium_real}" NAME)
+  message(STATUS "zledger deploy: copying ${_sodium_real} into Contents/Frameworks")
+  file(MAKE_DIRECTORY "${_app}/Contents/Frameworks")
+  _run(cp -L "${_sodium_real}" "${_app}/Contents/Frameworks/${_sodium_name}")
+  # cp keeps the source mode; make sure it is writable for install_name_tool.
+  file(CHMOD "${_app}/Contents/Frameworks/${_sodium_name}"
+       PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+endif()
+
+# The offscreen platform plugin lets CI smoke-launch the bundled binary with
+# QT_QPA_PLATFORM=offscreen. macdeployqt normally copies it; add it if not.
+# Homebrew's plugin directory links into the Cellar, and file(COPY) may copy
+# that link instead of the file. Resolve the real file and copy its contents.
+foreach(_plugin platforms/libqcocoa.dylib platforms/libqoffscreen.dylib
+                sqldrivers/libqsqlite.dylib)
+  set(_dst "${_app}/Contents/PlugIns/${_plugin}")
+  set(_external FALSE)
+  if(IS_SYMLINK "${_dst}")
+    set(_external TRUE)
+  endif()
+  if((NOT EXISTS "${_dst}" OR _external) AND EXISTS "@ZLEDGER_QT_PLUGINS@/${_plugin}")
+    file(REAL_PATH "@ZLEDGER_QT_PLUGINS@/${_plugin}" _src)
+    get_filename_component(_dstdir "${_dst}" DIRECTORY)
+    file(MAKE_DIRECTORY "${_dstdir}")
+    file(REMOVE "${_dst}")
+    message(STATUS "zledger deploy: copying ${_src} to PlugIns/${_plugin}")
+    _run(cp -L "${_src}" "${_dst}")
+    if(IS_SYMLINK "${_dst}" OR NOT EXISTS "${_dst}")
+      message(FATAL_ERROR "zledger deploy: failed to copy ${_plugin} into the bundle")
+    endif()
+  endif()
+endforeach()
+
+# Plugin lookup stays pinned inside the bundle.
+# A qt.conf at the top of Contents would make code signing fail.
+if(EXISTS "${_app}/Contents/qt.conf" OR EXISTS "${_app}/Contents/MacOS/qt.conf")
+  file(REMOVE "${_app}/Contents/qt.conf" "${_app}/Contents/MacOS/qt.conf")
+endif()
+file(MAKE_DIRECTORY "${_app}/Contents/Resources")
+file(WRITE "${_app}/Contents/Resources/qt.conf"
+  "[Paths]\nPlugins = PlugIns\n")
+
+# Copy Qt frameworks that macdeployqt missed (Homebrew splits Qt into several
+# packages) and remove dangling symlinks before fixing and signing.
+_run(python3 "@ZLEDGER_FINISH_BUNDLE@" "${_app}" "@ZLEDGER_QT_LIBS@" "@ZLEDGER_QT_PLUGINS@")
+
+# Fix every Mach-O file in the bundle:
+#  - drop LC_RPATH entries that point outside the bundle
+#  - give the main binary the rpath @executable_path/../Frameworks
+#  - point each copied library's own id (LC_ID_DYLIB) into the bundle
+#  - redirect any dependency that still points at an absolute path outside
+#    /System and /usr/lib to the bundled copy
+file(GLOB_RECURSE _machos LIST_DIRECTORIES false "${_app}/Contents/*")
+foreach(_f IN LISTS _machos)
+  if(IS_SYMLINK "${_f}")
+    continue()
+  endif()
+  execute_process(COMMAND file -b "${_f}" OUTPUT_VARIABLE _kind)
+  if(NOT _kind MATCHES "Mach-O")
+    continue()
+  endif()
+  file(CHMOD "${_f}"
+       PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+
+  execute_process(COMMAND otool -l "${_f}" OUTPUT_VARIABLE _loads)
+  string(REGEX MATCHALL "path [^\n]+ \\(offset" _rp "${_loads}")
+  set(_has_bundle_rpath FALSE)
+  foreach(_line IN LISTS _rp)
+    string(REGEX REPLACE "^path (.+) \\(offset$" "\\1" _p "${_line}")
+    if(_p STREQUAL "@executable_path/../Frameworks")
+      set(_has_bundle_rpath TRUE)
+    elseif(NOT _p MATCHES "^@")
+      message(STATUS "zledger deploy: delete rpath ${_p} from ${_f}")
+      _run(install_name_tool -delete_rpath "${_p}" "${_f}")
+    endif()
+  endforeach()
+  if(_f STREQUAL "${_app}/Contents/MacOS/zledger" AND NOT _has_bundle_rpath)
+    message(STATUS "zledger deploy: add rpath @executable_path/../Frameworks to the main binary")
+    _run(install_name_tool -add_rpath "@executable_path/../Frameworks" "${_f}")
+  endif()
+
+  execute_process(COMMAND otool -D "${_f}" OUTPUT_VARIABLE _d)
+  set(_id "")
+  if(_d MATCHES "\n([^\n]+)")
+    string(STRIP "${CMAKE_MATCH_1}" _id)
+  endif()
+  if(_id AND NOT _id MATCHES "^@")
+    file(RELATIVE_PATH _rel "${_app}/Contents/MacOS" "${_f}")
+    message(STATUS "zledger deploy: id ${_id} -> @executable_path/${_rel}")
+    _run(install_name_tool -id "@executable_path/${_rel}" "${_f}")
+  endif()
+
+  execute_process(COMMAND otool -L "${_f}" OUTPUT_VARIABLE _deps)
+  string(REGEX MATCHALL "\t/[^ \t]+" _abs "${_deps}")
+  foreach(_dep IN LISTS _abs)
+    string(STRIP "${_dep}" _dep)
+    if(_dep STREQUAL _id)
+      continue()
+    endif()
+    if(_dep MATCHES "^/System/" OR _dep MATCHES "^/usr/lib/")
+      continue()
+    endif()
+    set(_target "")
+    if(_dep MATCHES "([^/]+\.framework/.+)$")
+      set(_target "${CMAKE_MATCH_1}")
+    else()
+      get_filename_component(_target "${_dep}" NAME)
+    endif()
+    if(EXISTS "${_app}/Contents/Frameworks/${_target}")
+      message(STATUS "zledger deploy: ${_f}: ${_dep} -> @executable_path/../Frameworks/${_target}")
+      _run(install_name_tool -change "${_dep}" "@executable_path/../Frameworks/${_target}" "${_f}")
+    else()
+      message(WARNING "zledger deploy: ${_f} links ${_dep}, which is not bundled")
+    endif()
+  endforeach()
+endforeach()
+
+# Only standard macOS bundle entries may be directly inside Contents.
+file(GLOB _top LIST_DIRECTORIES true "${_app}/Contents/*")
+file(GLOB _hidden LIST_DIRECTORIES true "${_app}/Contents/.*")
+foreach(_entry IN LISTS _top _hidden)
+  get_filename_component(_name "${_entry}" NAME)
+  if(NOT _name MATCHES "^(Info\\.plist|MacOS|Frameworks|PlugIns|Resources|PkgInfo|_CodeSignature)$")
+    message(FATAL_ERROR "zledger deploy: unexpected entry in Contents: ${_name}")
+  endif()
+endforeach()
+message(STATUS "zledger deploy: Contents entries: ${_top}")
+
+message(STATUS "zledger deploy: ad-hoc codesign")
+_run(codesign --force --deep -s - "${_app}")
+_run(codesign --verify --deep --strict --verbose=2 "${_app}")
+_run(bash "@ZLEDGER_CHECK_BUNDLE@" "${_app}")

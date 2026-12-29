@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.3.4** — menus stay in the window, the toolbar stays visible, and the Summary quotes line.
+**0.3.5** — menus stay in the window, the toolbar stays visible, and the Summary quotes line.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps

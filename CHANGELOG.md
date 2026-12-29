@@ -4,6 +4,14 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.5] — 2026-12-29
+
+### Fixed
+
+- `QuoteService::heldSymbols()` now computes open holdings per account using
+  `positions()` and `entriesFromOpening()`, so stock splits and cross-account
+  activity no longer drop open symbols from quote refreshes.
+
 ## [0.3.4] — 2026-12-29
 
 ### Fixed

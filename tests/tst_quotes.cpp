@@ -239,6 +239,67 @@ private slots:
     QVERIFY(s.text.startsWith(QStringLiteral("Quotes as of ")));
   }
 
+  void heldSymbolsHandlesSplitsAndMultipleAccounts() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    FakeQuoteProvider fake;
+    QuoteService svc(db, fake);
+    const auto acctA = db.addAccount({0, QStringLiteral("Account A"), AccountType::Brokerage, 0, 0, QDate(2026, 1, 1)});
+    const auto acctB = db.addAccount({0, QStringLiteral("Account B"), AccountType::Brokerage, 0, 1, QDate(2026, 1, 1)});
+    QVERIFY(acctA && acctB);
+
+    // Pre-opening buy is excluded.
+    BrokerageEntry pre;
+    pre.accountId = *acctA;
+    pre.date = QDate(2025, 12, 31);
+    pre.type = QStringLiteral("buy");
+    pre.symbol = QStringLiteral("OLDX");
+    pre.shares = 5 * kSharesScale;
+    pre.costBasis = 50000;
+    QVERIFY(db.addBrokerageEntry(pre));
+
+    // Buy 10, 2:1 split -> 20, sell 10 -> 10 still open.
+    BrokerageEntry buy;
+    buy.accountId = *acctA;
+    buy.date = QDate(2026, 2, 1);
+    buy.type = QStringLiteral("buy");
+    buy.symbol = QStringLiteral("SPLT");
+    buy.shares = 10 * kSharesScale;
+    buy.costBasis = 100000;
+    QVERIFY(db.addBrokerageEntry(buy));
+    BrokerageEntry split = buy;
+    split.date = QDate(2026, 3, 1);
+    split.type = QStringLiteral("split");
+    split.shares = 2 * kSharesScale;
+    split.costBasis = 0;
+    QVERIFY(db.addBrokerageEntry(split));
+    BrokerageEntry sell = buy;
+    sell.date = QDate(2026, 4, 1);
+    sell.type = QStringLiteral("sell");
+    QVERIFY(db.addBrokerageEntry(sell));
+
+    // Closed position (buy 5, sell 5) is excluded.
+    BrokerageEntry doneBuy = buy;
+    doneBuy.symbol = QStringLiteral("DONE");
+    doneBuy.shares = 5 * kSharesScale;
+    QVERIFY(db.addBrokerageEntry(doneBuy));
+    BrokerageEntry doneSell = doneBuy;
+    doneSell.date = QDate(2026, 4, 1);
+    doneSell.type = QStringLiteral("sell");
+    QVERIFY(db.addBrokerageEntry(doneSell));
+
+    // Open in A, stray sell clamped to 0 in B -> still held in A.
+    BrokerageEntry crossA = buy;
+    crossA.symbol = QStringLiteral("XACT");
+    QVERIFY(db.addBrokerageEntry(crossA));
+    BrokerageEntry crossB = crossA;
+    crossB.accountId = *acctB;
+    crossB.type = QStringLiteral("sell");
+    QVERIFY(db.addBrokerageEntry(crossB));
+
+    QCOMPARE(svc.heldSymbols(), QStringList({QStringLiteral("SPLT"), QStringLiteral("XACT")}));
+  }
+
   void invalidClosesAreNeverStored() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));

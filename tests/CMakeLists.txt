@@ -38,3 +38,5 @@ target_sources(tst_update PRIVATE
 
 add_test(NAME release_assets
   COMMAND ${CMAKE_SOURCE_DIR}/scripts/check-release-assets.sh)
+
+target_compile_definitions(tst_update PRIVATE ZLEDGER_SOURCE_DIR="${CMAKE_SOURCE_DIR}")

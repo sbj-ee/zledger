@@ -432,6 +432,10 @@ void Updater::onDownloadFinished(bool ok, const QString &packagePath, const QStr
 
 void Updater::installVerified(const QString &packagePath) {
   const QString absolute = QFileInfo(packagePath).absoluteFilePath();
+  // The installer or a manual install may need the verified package after
+  // zledger quits. On macOS the user is asked to quit and reopen the app.
+  if (m_tmp)
+    m_tmp->setAutoRemove(false);
 #if defined(Q_OS_MACOS)
   if (!QDesktopServices::openUrl(QUrl::fromLocalFile(absolute))) {
     m_lastMessage = QStringLiteral("The update was verified, but the disk image couldn't be opened. Open %1 and drag "

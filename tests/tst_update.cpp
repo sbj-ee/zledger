@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -17,6 +18,8 @@
 #include <QtTest>
 
 #include <sodium.h>
+
+#include "version.hpp"
 
 using namespace zledger;
 
@@ -182,6 +185,124 @@ private slots:
     QCOMPARE(intel->name, packageAssetName(version, UpdatePlatform::MacOS, QStringLiteral("x86_64")));
     QVERIFY(linux->name != arm->name);
     QVERIFY(arm->name != intel->name);
+  }
+
+  void releaseWorkflowMatchesSelection() {
+    const QString version = QString::fromLatin1(kVersionString);
+    QFile workflow(QStringLiteral(ZLEDGER_SOURCE_DIR "/.github/workflows/release.yml"));
+    QVERIFY2(workflow.open(QIODevice::ReadOnly), qPrintable(workflow.errorString()));
+    const QString text = QString::fromUtf8(workflow.readAll());
+
+    QHash<QString, QString> jobs;
+    QString current;
+    bool inJobs = false;
+    const QRegularExpression jobStart(QStringLiteral(R"(^  ([A-Za-z0-9_-]+):\s*$)"));
+    for (const QString &line : text.split(QLatin1Char('\n'))) {
+      if (line == QLatin1String("jobs:")) {
+        inJobs = true;
+        continue;
+      }
+      if (!inJobs)
+        continue;
+      const auto m = jobStart.match(line);
+      if (m.hasMatch())
+        current = m.captured(1);
+      if (!current.isEmpty())
+        jobs[current] += line + QLatin1Char('\n');
+    }
+    for (const char *job : {"linux", "macos", "macos-intel", "asset-gate", "publish"})
+      QVERIFY2(jobs.contains(QString::fromLatin1(job)), job);
+
+    struct Target {
+      QString job;
+      QString runner;
+      UpdatePlatform platform;
+      QString arch;
+    };
+    const QList<Target> targets = {
+        {QStringLiteral("linux"), QStringLiteral("ubuntu-24.04"), UpdatePlatform::Linux, QStringLiteral("amd64")},
+        {QStringLiteral("macos"), QStringLiteral("macos-15"), UpdatePlatform::MacOS, QStringLiteral("arm64")},
+        {QStringLiteral("macos-intel"), QStringLiteral("macos-15-intel"), UpdatePlatform::MacOS,
+         QStringLiteral("x86_64")}};
+
+    // Build a mock release from the packages each build job uploads.
+    ReleaseInfo release;
+    release.tag = QStringLiteral("v") + version;
+    release.version = SemVer::parse(version);
+    QHash<QString, QString> uploaded;
+    for (const Target &t : targets) {
+      const QString job = jobs.value(t.job);
+      QVERIFY2(job.contains(QStringLiteral("    runs-on: ") + t.runner + QLatin1Char('\n')), qPrintable(t.job));
+      QVERIFY(job.contains(QStringLiteral("name: zledger-release-") + t.job + QLatin1Char('\n')));
+      const QRegularExpression packagePath(QStringLiteral(R"RX(^\s+build/(zledger\S+\.(?:deb|dmg))\s*$)RX"),
+                                           QRegularExpression::MultilineOption);
+      auto matches = packagePath.globalMatch(job);
+      QStringList names;
+      while (matches.hasNext()) {
+        QString name = matches.next().captured(1);
+        const qsizetype star = name.indexOf(QLatin1Char('*'));
+        QVERIFY2(star >= 0, qPrintable(name));
+        name.replace(star, 1, version);
+        names << name;
+      }
+      QCOMPARE(names.size(), 1);
+      uploaded.insert(t.job, names.first());
+      ReleaseAsset a;
+      a.name = names.first();
+      a.url = QStringLiteral("https://example.com/") + a.name;
+      release.assets << a;
+    }
+
+    const QString gate = jobs.value(QStringLiteral("asset-gate"));
+    QStringList gateFiles;
+    const QRegularExpression gateFile(QStringLiteral(R"RX("dist/zledger-release-([a-z0-9-]+)/([^"]+)")RX"));
+    auto gateMatches = gateFile.globalMatch(gate);
+    while (gateMatches.hasNext()) {
+      const auto m = gateMatches.next();
+      QString name = m.captured(2);
+      name.replace(QStringLiteral("${version}"), version);
+      QCOMPARE(name, uploaded.value(m.captured(1)));
+      gateFiles << name;
+    }
+
+    const QString publish = jobs.value(QStringLiteral("publish"));
+    const qsizetype publishStart = publish.indexOf(QStringLiteral("gh release create"));
+    QVERIFY(publishStart >= 0);
+    QStringList published;
+    const QRegularExpression outFile(QStringLiteral(R"RX(out/([^\s"\\]+))RX"));
+    auto publishMatches = outFile.globalMatch(publish.mid(publishStart));
+    while (publishMatches.hasNext()) {
+      QString name = publishMatches.next().captured(1);
+      name.replace(QStringLiteral("${version}"), version);
+      published << name;
+    }
+
+    QStringList selectedNames;
+    for (const Target &t : targets) {
+      const auto selected = selectPackageAsset(release, t.platform, t.arch);
+      QVERIFY2(selected.has_value(), qPrintable(t.job));
+      QCOMPARE(selected->name, uploaded.value(t.job));
+      selectedNames << selected->name;
+      const QString copied = QStringLiteral("dist/zledger-release-%1/%2").arg(t.job, selected->name);
+      QString expanded = publish;
+      expanded.replace(QStringLiteral("${version}"), version);
+      QVERIFY2(expanded.contains(copied), qPrintable(copied));
+    }
+    QCOMPARE(selectedNames, expectedReleasePackages(version));
+
+    QStringList expectedPublished = selectedNames;
+    expectedPublished << QStringLiteral("SHA256SUMS") << QStringLiteral("SHA256SUMS.minisig");
+    gateFiles.sort();
+    selectedNames.sort();
+    published.sort();
+    expectedPublished.sort();
+    QCOMPARE(gateFiles, selectedNames);
+    QCOMPARE(published, expectedPublished);
+
+    QVERIFY(gate.contains(QStringLiteral("needs: [linux, macos, macos-intel]")));
+    const QRegularExpression publishNeeds(QStringLiteral(R"(^    needs:.*\basset-gate\b.*$)"),
+                                          QRegularExpression::MultilineOption);
+    QVERIFY(publishNeeds.match(publish).hasMatch());
   }
 
   void missingAssetMessage() {

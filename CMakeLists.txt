@@ -40,10 +40,31 @@ include(cmake/CompilerWarnings.cmake)
 
 set(ZLEDGER_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
-# PLACEHOLDER: leave empty until a minisign public key exists. With no key,
-# the updater refuses to install a download and says so.
+# No minisign public key exists yet. Once one does, commit it as
+# packaging/minisign.pub so every build embeds the same key that verifies
+# published releases. With no key, the updater refuses to install a download.
 set(ZLEDGER_UPDATE_PUBLIC_KEY "" CACHE STRING
-    "PLACEHOLDER minisign public key used to verify update SHA256SUMS; empty refuses installs")
+    "Override for the minisign public key; empty uses packaging/minisign.pub when present")
+set(ZLEDGER_EMBEDDED_UPDATE_PUBLIC_KEY "${ZLEDGER_UPDATE_PUBLIC_KEY}")
+set(ZLEDGER_PUBLIC_KEY_FILE "${CMAKE_CURRENT_SOURCE_DIR}/packaging/minisign.pub")
+if(EXISTS "${ZLEDGER_PUBLIC_KEY_FILE}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ZLEDGER_PUBLIC_KEY_FILE}")
+  file(STRINGS "${ZLEDGER_PUBLIC_KEY_FILE}" ZLEDGER_PUBLIC_KEY_LINES)
+  set(ZLEDGER_REPO_UPDATE_PUBLIC_KEY "")
+  foreach(line IN LISTS ZLEDGER_PUBLIC_KEY_LINES)
+    string(STRIP "${line}" line)
+    if(NOT line STREQUAL "" AND NOT line MATCHES "^untrusted comment:")
+      set(ZLEDGER_REPO_UPDATE_PUBLIC_KEY "${line}")
+      break()
+    endif()
+  endforeach()
+  if(NOT ZLEDGER_REPO_UPDATE_PUBLIC_KEY MATCHES "^[A-Za-z0-9+/]+=*$")
+    message(FATAL_ERROR "packaging/minisign.pub does not contain a minisign public key")
+  endif()
+  if(ZLEDGER_EMBEDDED_UPDATE_PUBLIC_KEY STREQUAL "")
+    set(ZLEDGER_EMBEDDED_UPDATE_PUBLIC_KEY "${ZLEDGER_REPO_UPDATE_PUBLIC_KEY}")
+  endif()
+endif()
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/update_signing_key.hpp.in"
   "${ZLEDGER_GENERATED_DIR}/update_signing_key.hpp"

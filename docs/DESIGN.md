@@ -268,8 +268,8 @@ If the matching package is missing, the updater says
 The signed `SHA256SUMS`, `SHA256SUMS.minisig`, and the selected package are
 downloaded to a temporary directory. The minisign signature is checked with
 libsodium against the public key embedded at build time
-(`ZLEDGER_UPDATE_PUBLIC_KEY`). That option is an empty placeholder until a key
-exists. With no key configured, the updater refuses to install and says so.
+(from `packaging/minisign.pub`, or overridden by `ZLEDGER_UPDATE_PUBLIC_KEY`).
+No key exists yet, so neither is configured. With no key configured, the updater refuses to install and says so.
 The package hash must match the signed `SHA256SUMS`. A missing signature, a bad
 signature, or a hash mismatch stops the install.
 
@@ -296,5 +296,6 @@ The release workflow builds:
 An asset gate runs after those builds and before publishing. It fails if any
 of the three packages is missing. The publish job signs `SHA256SUMS` and fails
 before creating the release if any package, `SHA256SUMS`, or
-`SHA256SUMS.minisig` is missing. `scripts/check-release-assets.sh` runs in CI
-and checks that the workflow names match the selection function.
+`SHA256SUMS.minisig` is missing. `tst_update` runs in CI and checks that the workflow's uploaded, gated, and
+published files match `selectPackageAsset()`. `scripts/check-release-assets.sh`
+also runs in the release workflow.

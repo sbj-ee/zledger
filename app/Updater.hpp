@@ -2,8 +2,8 @@
 
 #include "Update.hpp"
 
-#include <QObject>
 #include <QNetworkReply>
+#include <QObject>
 #include <QPointer>
 #include <QTemporaryDir>
 #include <QUrl>

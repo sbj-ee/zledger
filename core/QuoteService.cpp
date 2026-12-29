@@ -1,4 +1,5 @@
 #include "QuoteService.hpp"
+#include "Valuation.hpp"
 
 #include <QSet>
 #include <QSqlQuery>
@@ -29,17 +30,17 @@ void QuoteService::setRefreshIntervalMinutes(int minutes) {
 }
 
 QStringList QuoteService::heldSymbols() {
-  QStringList out;
-  QSqlQuery q(m_db.db());
-  q.exec(QStringLiteral(
-      "SELECT symbol, SUM(CASE WHEN type IN ('sell', 'transfer_out') THEN -shares_e6 ELSE shares_e6 END) "
-      "FROM brokerage_entries WHERE symbol <> '' "
-      "AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = brokerage_entries.account_id "
-      "AND a.opening_date IS NOT NULL AND brokerage_entries.entry_date < a.opening_date) AND type IN ('buy', 'sell', 'reinvest', 'transfer_in', 'transfer_out') "
-      "GROUP BY symbol HAVING SUM(CASE WHEN type IN ('sell', 'transfer_out') THEN -shares_e6 ELSE shares_e6 END) <> 0 "
-      "ORDER BY symbol"));
-  while (q.next())
-    out << q.value(0).toString();
+  QSet<QString> symbols;
+  for (const Account &a : m_db.accounts()) {
+    if (a.type != AccountType::Brokerage)
+      continue;
+    for (const Position &p : positions(entriesFromOpening(a, m_db.brokerageEntries(a.id)))) {
+      if (!p.symbol.isEmpty())
+        symbols.insert(p.symbol);
+    }
+  }
+  QStringList out(symbols.begin(), symbols.end());
+  out.sort();
   return out;
 }
 

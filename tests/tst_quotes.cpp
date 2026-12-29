@@ -4,8 +4,14 @@
 #include "QuoteFreshness.hpp"
 #include "YahooChartProvider.hpp"
 
+#include <QElapsedTimer>
+#include <QHostAddress>
 #include <QSqlQuery>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QThread>
 #include <QTimeZone>
+#include <QTimer>
 #include <QtTest>
 
 using namespace zledger;
@@ -231,12 +237,120 @@ private slots:
     QVERIFY(!s.stale);
     QCOMPARE(s.text, QStringLiteral("No quotes yet"));
 
+    // Refresh failures are surfaced in the tooltip even before any quote exists.
+    fake.setOffline(true);
+    QCOMPARE(svc.refresh({QStringLiteral("ACME")}, now).quotesFailed, 1);
+    s = summaryQuoteStatus(valuator.summary(now), svc, now);
+    QVERIFY(s.visible);
+    QVERIFY(!s.stale);
+    QCOMPARE(s.text, QStringLiteral("No quotes yet"));
+    QVERIFY(s.toolTip.contains(QStringLiteral("The last refresh failed.")));
+    QVERIFY(s.toolTip.contains(QStringLiteral("ACME: offline")));
+    fake.setOffline(false);
+
     fake.setQuote(QStringLiteral("ACME"), 200000, now);
     QCOMPARE(svc.refresh({QStringLiteral("ACME")}, now).quotesUpdated, 1);
     s = summaryQuoteStatus(valuator.summary(now), svc, now);
     QVERIFY(s.visible);
     QVERIFY(!s.stale);
     QVERIFY(s.text.startsWith(QStringLiteral("Quotes as of ")));
+  }
+
+  void heldSymbolsHandlesSplitsAndMultipleAccounts() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    FakeQuoteProvider fake;
+    QuoteService svc(db, fake);
+    const auto acctA = db.addAccount({0, QStringLiteral("Account A"), AccountType::Brokerage, 0, 0, QDate(2026, 1, 1)});
+    const auto acctB = db.addAccount({0, QStringLiteral("Account B"), AccountType::Brokerage, 0, 1, QDate(2026, 1, 1)});
+    QVERIFY(acctA && acctB);
+
+    // Pre-opening buy is excluded.
+    BrokerageEntry pre;
+    pre.accountId = *acctA;
+    pre.date = QDate(2025, 12, 31);
+    pre.type = QStringLiteral("buy");
+    pre.symbol = QStringLiteral("OLDX");
+    pre.shares = 5 * kSharesScale;
+    pre.costBasis = 50000;
+    QVERIFY(db.addBrokerageEntry(pre));
+
+    // Buy 10, 2:1 split -> 20, sell 10 -> 10 still open.
+    BrokerageEntry buy;
+    buy.accountId = *acctA;
+    buy.date = QDate(2026, 2, 1);
+    buy.type = QStringLiteral("buy");
+    buy.symbol = QStringLiteral("SPLT");
+    buy.shares = 10 * kSharesScale;
+    buy.costBasis = 100000;
+    QVERIFY(db.addBrokerageEntry(buy));
+    BrokerageEntry split = buy;
+    split.date = QDate(2026, 3, 1);
+    split.type = QStringLiteral("split");
+    split.shares = 2 * kSharesScale;
+    split.costBasis = 0;
+    QVERIFY(db.addBrokerageEntry(split));
+    BrokerageEntry sell = buy;
+    sell.date = QDate(2026, 4, 1);
+    sell.type = QStringLiteral("sell");
+    QVERIFY(db.addBrokerageEntry(sell));
+
+    // Closed position (buy 5, sell 5) is excluded.
+    BrokerageEntry doneBuy = buy;
+    doneBuy.symbol = QStringLiteral("DONE");
+    doneBuy.shares = 5 * kSharesScale;
+    QVERIFY(db.addBrokerageEntry(doneBuy));
+    BrokerageEntry doneSell = doneBuy;
+    doneSell.date = QDate(2026, 4, 1);
+    doneSell.type = QStringLiteral("sell");
+    QVERIFY(db.addBrokerageEntry(doneSell));
+
+    // Open in A, stray sell clamped to 0 in B -> still held in A.
+    BrokerageEntry crossA = buy;
+    crossA.symbol = QStringLiteral("XACT");
+    QVERIFY(db.addBrokerageEntry(crossA));
+    BrokerageEntry crossB = crossA;
+    crossB.accountId = *acctB;
+    crossB.type = QStringLiteral("sell");
+    QVERIFY(db.addBrokerageEntry(crossB));
+
+    QCOMPARE(svc.heldSymbols(), QStringList({QStringLiteral("SPLT"), QStringLiteral("XACT")}));
+  }
+
+  void cancelInterruptsHungQuoteRequest() {
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    QList<QTcpSocket *> held;
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+      while (server.hasPendingConnections())
+        held.append(server.nextPendingConnection());
+    });
+
+    YahooChartProvider provider(10000);
+    provider.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
+
+    QString err;
+    std::optional<Quote> result;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QThread *worker = QThread::create([&] { result = provider.fetchQuote(QStringLiteral("HANG"), &err); });
+    worker->start();
+    QTimer::singleShot(100, this, [&] { provider.cancel(); });
+    QVERIFY(QTest::qWaitFor([&] { return worker->isFinished(); }, 3000));
+    worker->wait();
+    delete worker;
+
+    QVERIFY(!result.has_value());
+    QVERIFY2(err.contains(QStringLiteral("canceled")), qPrintable(err));
+    QVERIFY2(elapsed.elapsed() < 3000, "cancel did not interrupt the hung request promptly");
+
+    // Subsequent calls stay canceled until resetCancel() is called.
+    err.clear();
+    QVERIFY(!provider.fetchQuote(QStringLiteral("HANG"), &err).has_value());
+    QVERIFY(err.contains(QStringLiteral("canceled")));
+
+    provider.resetCancel();
+    qDeleteAll(held);
   }
 
   void invalidClosesAreNeverStored() {

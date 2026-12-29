@@ -17,7 +17,25 @@ target_link_libraries(zledger PRIVATE zledger_core Qt6::Widgets)
 zledger_set_warnings(zledger)
 
 if(APPLE)
-  set_target_properties(zledger PROPERTIES MACOSX_BUNDLE TRUE)
+  # The default CMake template has no LSMinimumSystemVersion. Fill in the
+  # minimum here; CMake fills the MACOSX_BUNDLE_* values from the target.
+  if(CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(ZLEDGER_PLIST_MIN_MACOS "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+  else()
+    set(ZLEDGER_PLIST_MIN_MACOS "${ZLEDGER_MACOS_MIN}")
+  endif()
+  configure_file("${CMAKE_SOURCE_DIR}/packaging/Info.plist.in"
+                 "${CMAKE_CURRENT_BINARY_DIR}/Info.plist.in" @ONLY)
+  set_target_properties(zledger PROPERTIES
+    MACOSX_BUNDLE TRUE
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/Info.plist.in"
+    MACOSX_BUNDLE_BUNDLE_NAME "zledger"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.sbj-ee.zledger"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_INFO_STRING "zledger ${PROJECT_VERSION}"
+    MACOSX_BUNDLE_LONG_VERSION_STRING "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_COPYRIGHT "Copyright (c) 2026 Stephen B. Johnson")
 endif()
 
 set(ZLEDGER_ICON_PNGS "")

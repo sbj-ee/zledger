@@ -37,6 +37,11 @@ public:
   // means the provider has no data in that range.
   virtual std::optional<QVector<DailyClose>> fetchHistory(const QString &symbol, QDate start,
                                                           QDate end, QString *error) = 0;
+
+  // Requests cancellation of an in-flight call from another thread. Call
+  // resetCancel() once the worker thread has stopped before reusing the provider.
+  virtual void cancel() {}
+  virtual void resetCancel() {}
 };
 
 } // namespace zledger

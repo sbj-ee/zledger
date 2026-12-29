@@ -105,6 +105,7 @@ protected:
 
 private:
   void scheduleSymbolFetch();
+  void updateFieldHints();
   void saveCurrent();
   void resetForNext();
   void showError(const QString &message);
@@ -125,6 +126,7 @@ private:
   QLineEdit *m_shares = nullptr;
   QLineEdit *m_price = nullptr;
   QLineEdit *m_cost = nullptr;
+  QLabel *m_costLabel = nullptr;
   QLineEdit *m_fees = nullptr;
   QLineEdit *m_cash = nullptr;
   QLineEdit *m_notes = nullptr;

@@ -2,6 +2,7 @@
 """Run the macOS bundle checker against saved otool output and a synthetic
 bundle. Runs on Linux and macOS; the synthetic bundle uses fake macOS tools."""
 import os
+import plistlib
 import subprocess
 import tempfile
 from pathlib import Path
@@ -53,10 +54,14 @@ with tempfile.TemporaryDirectory(prefix="zledger-bundle-test-") as t:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("MACHO")
         p.chmod(0o755)
-    for f in ["Resources/zledger.icns", "Resources/qt.conf", "Info.plist"]:
+    for f in ["Resources/zledger.icns", "Resources/qt.conf"]:
         p = app / "Contents" / f
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("data")
+    plist = app / "Contents/Info.plist"
+    valid_plist = (fx / "Info-valid.plist").read_bytes()
+    plist.write_bytes(valid_plist)
+    version = plistlib.loads(valid_plist)["CFBundleShortVersionString"]
     (app / "Contents/Frameworks/QtCore.framework/Versions/Current").symlink_to("A")
 
     tools = {
@@ -100,8 +105,69 @@ fi
 
     base = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"],
                 FAKE_BAD="", FAKE_NO_ARM="")
+    out = expect_ok(run(app, "arm64", version, env=base))
+    assert "Info.plist CFBundleIdentifier=io.github.sbj-ee.zledger" in out, out
+
+    # Exercise the same plutil invocation on Linux with a fake plutil.
+    plutil_dir = tmp / "plutil-bin"
+    plutil_dir.mkdir()
+    fake_plutil = plutil_dir / "plutil"
+    fake_plutil.write_text("""#!/usr/bin/env python3
+import plistlib, sys
+a = sys.argv[1:]
+if len(a) != 8 or a[0] != "-extract" or a[2:7] != ["raw", "-expect", "string", "-o", "-"]:
+    sys.exit("plutil: unexpected arguments")
+try:
+    with open(a[7], "rb") as f:
+        value = plistlib.load(f)[a[1]]
+except Exception:
+    sys.exit(1)
+if not isinstance(value, str):
+    sys.exit(1)
+print(value)
+""")
+    fake_plutil.chmod(0o755)
+    plutil_env = dict(base, PATH=str(plutil_dir) + os.pathsep + base["PATH"])
+
+    for env in [base, plutil_env]:
+        plist.write_bytes((fx / "Info-blank.plist").read_bytes())
+        result = run(app, "arm64", version, env=env)
+        for key in ["CFBundleName", "CFBundleIdentifier", "CFBundleExecutable",
+                    "CFBundleShortVersionString", "CFBundleVersion"]:
+            expect_problem(result, key + " is blank")
+        plist.write_bytes(valid_plist)
+        expect_ok(run(app, "arm64", version, env=env))
+        expect_problem(run(app, "arm64", "99.0.0", env=env),
+                       "CFBundleShortVersionString is " + version + ", expected 99.0.0")
+
+    for key in ["CFBundleName", "CFBundleIdentifier", "CFBundleExecutable",
+                "CFBundleShortVersionString", "CFBundleVersion"]:
+        data = plistlib.loads(valid_plist)
+        del data[key]
+        plist.write_bytes(plistlib.dumps(data))
+        expect_problem(run("--check-plist", app, version, env=base), key + " is missing")
+        data[key] = "   "
+        plist.write_bytes(plistlib.dumps(data))
+        expect_problem(run("--check-plist", app, version, env=base), key + " is blank")
+
+    plist.write_bytes(b"not a plist")
+    expect_problem(run(app, "arm64", version, env=base), "CFBundleName is missing")
+    plist.unlink()
+    expect_problem(run(app, "arm64", version, env=base), "missing Contents/Info.plist")
+    plist.write_bytes(valid_plist)
+
+    # The default expected version comes from the repository VERSION file.
+    data = plistlib.loads(valid_plist)
+    repo_version = (root / "VERSION").read_text().strip()
+    data["CFBundleShortVersionString"] = repo_version
+    plist.write_bytes(plistlib.dumps(data))
     expect_ok(run(app, "arm64", env=base))
-    expect_problem(run(app, "arm64", env=dict(base, FAKE_BAD="1")),
+    data["CFBundleShortVersionString"] = "99.0.0"
+    plist.write_bytes(plistlib.dumps(data))
+    expect_problem(run(app, "arm64", env=base), "expected " + repo_version)
+    plist.write_bytes(valid_plist)
+
+    expect_problem(run(app, "arm64", version, env=dict(base, FAKE_BAD="1")),
                    "links /opt/homebrew/lib/libbad.dylib")
     expect_problem(run(app, "arm64", env=dict(base, FAKE_NO_ARM="1")), "no arm64 slice")
 

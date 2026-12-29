@@ -1476,6 +1476,47 @@ private slots:
     }
   }
 
+  void setupDialogWarnsPasswordIsUnrecoverable() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    AuthManager auth(db);
+    SetupDialog setup(auth);
+    auto *intro = setup.findChild<QLabel *>(QStringLiteral("setupIntro"));
+    QVERIFY(intro);
+    QVERIFY(intro->text().contains(QStringLiteral("no way to recover"), Qt::CaseInsensitive));
+  }
+
+  void brokerageDialogClarifiesCostBasisAndFees() {
+    BrokerageEntryDialog dialog(1, true, [](BrokerageEntry &, QString *) { return true; });
+    auto *type = dialog.findChild<QComboBox *>(QStringLiteral("entryType"));
+    auto *costLabel = dialog.findChild<QLabel *>(QStringLiteral("entryCostLabel"));
+    auto *cost = dialog.findChild<QLineEdit *>(QStringLiteral("entryCost"));
+    auto *fees = dialog.findChild<QLineEdit *>(QStringLiteral("entryFees"));
+    auto *cash = dialog.findChild<QLineEdit *>(QStringLiteral("entryCash"));
+    QVERIFY(type && costLabel && cost && fees && cash);
+
+    type->setCurrentText(QStringLiteral("buy"));
+    QCOMPARE(costLabel->text(), QStringLiteral("Cost basis (pre-fee):"));
+    QVERIFY(cost->toolTip().contains(QStringLiteral("before fees")));
+
+    type->setCurrentText(QStringLiteral("sell"));
+    QCOMPARE(costLabel->text(), QStringLiteral("Proceeds (pre-fee):"));
+    QVERIFY(cost->toolTip().contains(QStringLiteral("deducted from cash")));
+
+    type->setCurrentText(QStringLiteral("div"));
+    QCOMPARE(costLabel->text(), QStringLiteral("Amount:"));
+
+    type->setCurrentText(QStringLiteral("reinvest"));
+    QCOMPARE(costLabel->text(), QStringLiteral("Cost basis (pre-fee):"));
+    QVERIFY(cost->toolTip().contains(QStringLiteral("No cash effect")));
+
+    type->setCurrentText(QStringLiteral("fee"));
+    QCOMPARE(costLabel->text(), QStringLiteral("Amount (pre-fee):"));
+
+    QVERIFY(!fees->toolTip().isEmpty());
+    QCOMPARE(cash->placeholderText(), QStringLiteral("Optional override"));
+  }
+
 };
 
 QTEST_MAIN(TstUi)

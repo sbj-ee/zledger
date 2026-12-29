@@ -153,6 +153,9 @@ private:
     }
     m_loading = false;
     theme::fitRegisterColumns(m_table, 3);
+    // fitRegisterColumns() installs a new header, which stays hidden when the
+    // table is not visible yet, as in this dialog built before it is shown.
+    m_table->horizontalHeader()->show();
     updateTotals();
   }
 

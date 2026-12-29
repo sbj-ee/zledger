@@ -9,6 +9,7 @@
 #include "BackupDialogs.hpp"
 #include "Auth.hpp"
 
+#include <QSqlQuery>
 #include <QComboBox>
 #include <QGroupBox>
 #include <QContextMenuEvent>
@@ -1684,6 +1685,361 @@ private slots:
     QCOMPARE(w.summaryTable()->item(0, 0)->text(), QStringLiteral("Sample Checking"));
     QCOMPARE(w.pages()->currentIndex(), 0);
     QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Total = $2,500.00"));
+  }
+  void reconcileMenuActionsFollowSelectedAccount() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto bank = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2026, 12, 31)});
+    const auto brok = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 50000, 1, QDate(2026, 12, 31)});
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *reconcile = w.findChild<QAction *>(QStringLiteral("reconcileAction"));
+    auto *history = w.findChild<QAction *>(QStringLiteral("reconcileHistoryAction"));
+    QVERIFY(reconcile && history);
+    QMenu *accountMenu = nullptr;
+    for (auto *menu : w.menuBar()->findChildren<QMenu *>())
+      if (menu->title().remove(QLatin1Char('&')) == QLatin1String("Account"))
+        accountMenu = menu;
+    QVERIFY(accountMenu);
+    QVERIFY(accountMenu->actions().contains(reconcile));
+    QVERIFY(accountMenu->actions().contains(history));
+    QCOMPARE(reconcile->text().remove(QLatin1Char('&')), QStringLiteral("Reconcile…"));
+
+    w.showSummary();
+    QVERIFY(!reconcile->isEnabled());
+    QVERIFY(!history->isEnabled());
+    w.showAccount(*bank);
+    QVERIFY(reconcile->isEnabled());
+    QVERIFY(history->isEnabled());
+    w.showAccount(*brok);
+    QVERIFY(!reconcile->isEnabled());
+    QVERIFY(!history->isEnabled());
+    w.showSummary();
+    w.summaryTable()->setCurrentCell(0, 0);
+    w.summaryTable()->selectRow(0);
+    QCoreApplication::processEvents();
+  }
+
+  void reconcileDialogGatesFinishAndKeepsTicks() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2026, 12, 31)});
+    auto add = [&](QDate d, const QString &desc, Cents amount) {
+      BankEntry e;
+      e.accountId = id;
+      e.date = d;
+      e.description = desc;
+      e.amount = amount;
+      return *db.addBankEntry(e);
+    };
+    add(QDate(2027, 1, 4), QStringLiteral("Example deposit"), 25000);
+    add(QDate(2027, 1, 6), QStringLiteral("Example rent"), -80000);
+    add(QDate(2027, 1, 20), QStringLiteral("Example pending payment"), -2500);
+    add(QDate(2027, 2, 3), QStringLiteral("Example February payment"), -1000);
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+
+    QString failure;
+    // First pass: tick two entries, leave a difference, and close.
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog || dialog->objectName() != QLatin1String("reconcileDialog")) {
+        failure = QStringLiteral("reconcile dialog did not open");
+        if (dialog)
+          dialog->reject();
+        return;
+      }
+      auto *date = dialog->findChild<QDateEdit *>(QStringLiteral("reconcileStatementDate"));
+      auto *ending = dialog->findChild<QLineEdit *>(QStringLiteral("reconcileStatementBalance"));
+      auto *table = dialog->findChild<QTableWidget *>(QStringLiteral("reconcileEntries"));
+      auto *finish = dialog->findChild<QPushButton *>(QStringLiteral("reconcileFinish"));
+      auto *difference = dialog->findChild<QLabel *>(QStringLiteral("reconcileDifference"));
+      date->setDate(QDate(2027, 1, 31));
+      QCOMPARE(table->rowCount(), 3); // February entry is after the statement date
+      QVERIFY(!finish->isEnabled());
+      ending->setText(QStringLiteral("450.00"));
+      QVERIFY(!finish->isEnabled()); // nothing ticked: difference is -$550.00
+      table->item(0, 0)->setCheckState(Qt::Checked);
+      table->item(1, 0)->setCheckState(Qt::Checked);
+      QVERIFY(difference->text().contains(QStringLiteral("0.00")));
+      QVERIFY(finish->isEnabled());
+      ending->setText(QStringLiteral("450.01"));
+      QVERIFY(!finish->isEnabled());
+      QVERIFY(difference->text().contains(QStringLiteral("0.01")));
+      dialog->findChild<QPushButton *>(QStringLiteral("reconcileClose"))->click();
+    });
+    w.reconcileAccount();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    auto rows = db.bankEntries(id);
+    QVERIFY(rows.at(0).cleared && !rows.at(0).reconciled);
+    QVERIFY(rows.at(1).cleared && !rows.at(1).reconciled);
+    QVERIFY(!rows.at(2).cleared);
+    QVERIFY(db.reconcileHistory(id).isEmpty());
+
+    // Second pass: ticks are kept, finish at $0.00.
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog || dialog->objectName() != QLatin1String("reconcileDialog")) {
+        failure = QStringLiteral("reconcile dialog did not reopen");
+        if (dialog)
+          dialog->reject();
+        return;
+      }
+      dialog->findChild<QDateEdit *>(QStringLiteral("reconcileStatementDate"))->setDate(QDate(2027, 1, 31));
+      auto *table = dialog->findChild<QTableWidget *>(QStringLiteral("reconcileEntries"));
+      QCOMPARE(table->item(0, 0)->checkState(), Qt::Checked);
+      QCOMPARE(table->item(1, 0)->checkState(), Qt::Checked);
+      QCOMPARE(table->item(2, 0)->checkState(), Qt::Unchecked);
+      auto *finish = dialog->findChild<QPushButton *>(QStringLiteral("reconcileFinish"));
+      QVERIFY(!finish->isEnabled());
+      dialog->findChild<QLineEdit *>(QStringLiteral("reconcileStatementBalance"))->setText(QStringLiteral("450.00"));
+      QCOMPARE(dialog->findChild<QLabel *>(QStringLiteral("reconcileStarting"))->text().contains(QStringLiteral("1,000.00")), true);
+      QVERIFY(dialog->findChild<QLabel *>(QStringLiteral("reconcileCleared"))->text().contains(QStringLiteral("450.00")));
+      QVERIFY(finish->isEnabled());
+      finish->click();
+    });
+    w.reconcileAccount();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    rows = db.bankEntries(id);
+    QVERIFY(rows.at(0).reconciled);
+    QVERIFY(rows.at(1).reconciled);
+    QVERIFY(!rows.at(2).reconciled);
+    QVERIFY(!rows.at(3).reconciled);
+    const auto history = db.reconcileHistory(id);
+    QCOMPARE(history.size(), 1);
+    QCOMPARE(history.first().statementDate, QDate(2027, 1, 31));
+    QCOMPARE(history.first().endingBalance, Cents(45000));
+
+    auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
+    QVERIFY(table);
+    QCOMPARE(table->item(1, 5)->text(), QStringLiteral("R"));
+    QCOMPARE(table->item(2, 5)->text(), QStringLiteral("R"));
+    QCOMPARE(table->item(3, 5)->text(), QString());
+
+    // History dialog lists the finished reconcile.
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog || dialog->objectName() != QLatin1String("reconcileHistoryDialog")) {
+        failure = QStringLiteral("history dialog did not open");
+        if (dialog)
+          dialog->reject();
+        return;
+      }
+      auto *list = dialog->findChild<QTableWidget *>(QStringLiteral("reconcileHistory"));
+      QCOMPARE(list->rowCount(), 1);
+      QCOMPARE(list->item(0, 0)->text(), QStringLiteral("2027-01-31"));
+      QCOMPARE(list->item(0, 1)->text(), QStringLiteral("$450.00"));
+      dialog->reject();
+    });
+    w.showReconcileHistory();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+  }
+
+  void reconciledEntriesNeedConfirmationToEditOrDelete_data() {
+    QTest::addColumn<bool>("edit");
+    QTest::addColumn<bool>("confirm");
+    QTest::newRow("edit cancelled") << true << false;
+    QTest::newRow("edit confirmed") << true << true;
+    QTest::newRow("delete cancelled") << false << false;
+    QTest::newRow("delete confirmed") << false << true;
+  }
+
+  void reconciledEntriesNeedConfirmationToEditOrDelete() {
+    QFETCH(bool, edit);
+    QFETCH(bool, confirm);
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2026, 12, 31)});
+    BankEntry e;
+    e.accountId = id;
+    e.date = QDate(2027, 1, 4);
+    e.description = QStringLiteral("Example reconciled deposit");
+    e.amount = 25000;
+    e.cleared = true;
+    e.reconciled = true;
+    QVERIFY(db.addBankEntry(e));
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+    auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
+    QVERIFY(table);
+    table->setCurrentCell(1, 0);
+
+    QString failure;
+    bool sawConfirmation = false;
+    bool sawEditor = false;
+    QTimer::singleShot(0, &w, [&] {
+      auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (!box || box->objectName() != QLatin1String("reconciledConfirmDialog")) {
+        failure = QStringLiteral("reconciled confirmation did not open");
+        if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+          modal->reject();
+        return;
+      }
+      sawConfirmation = true;
+      const QString text = box->text() + QLatin1Char(' ') + box->informativeText();
+      if (!text.contains(QStringLiteral("reconciled")) || !text.contains(QStringLiteral("statement")))
+        failure = QStringLiteral("confirmation does not name the risk: ") + text;
+      if (confirm) {
+        auto *yes = box->findChild<QPushButton *>(QStringLiteral("reconciledConfirmYes"));
+        yes->click();
+      } else {
+        box->button(QMessageBox::Cancel)->click();
+      }
+      if (edit && confirm) {
+        QTimer::singleShot(0, &w, [&] {
+          auto *editor = qobject_cast<BankEntryDialog *>(QApplication::activeModalWidget());
+          if (!editor) {
+            failure = QStringLiteral("editor did not open after confirmation");
+            if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+              modal->reject();
+            return;
+          }
+          sawEditor = true;
+          auto *reconciled = editor->findChild<QCheckBox *>(QStringLiteral("entryReconciled"));
+          if (reconciled->isEnabled())
+            failure = QStringLiteral("Reconciled checkbox is editable");
+          editor->findChild<QLineEdit *>(QStringLiteral("entryAmount"))->setText(QStringLiteral("260.00"));
+          QTest::keyClick(editor->findChild<QLineEdit *>(QStringLiteral("entryAmount")), Qt::Key_Return);
+        });
+      }
+    });
+    if (edit)
+      w.editEntry();
+    else
+      w.deleteEntry();
+    QTest::qWait(50);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QVERIFY(sawConfirmation);
+    const auto rows = db.bankEntries(id);
+    if (!confirm) {
+      QCOMPARE(rows.size(), 1);
+      QCOMPARE(rows.first().amount, Cents(25000));
+    } else if (edit) {
+      QVERIFY(sawEditor);
+      QCOMPARE(rows.size(), 1);
+      QCOMPARE(rows.first().amount, Cents(26000));
+      QVERIFY(rows.first().reconciled);
+    } else {
+      QCOMPARE(rows.size(), 0);
+    }
+  }
+  void reconcileScreenshots() {
+    const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
+    if (shots.isEmpty())
+      QSKIP("Set ZLEDGER_SCREENSHOT_DIR to save screenshots.");
+    QDir().mkpath(shots);
+    const auto original = theme::fontSize();
+    theme::setFontSize(theme::FontSize::Medium);
+
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 250000, 0, QDate(2026, 12, 31)});
+    struct Row { QDate date; const char *type; const char *number; const char *desc; Cents amount; };
+    const Row rows[] = {
+        {QDate(2027, 1, 4), "deposit", "", "Example payroll deposit", 185000},
+        {QDate(2027, 1, 5), "check", "1001", "Example landlord", -120000},
+        {QDate(2027, 1, 8), "debit", "", "Example grocery store", -8432},
+        {QDate(2027, 1, 12), "check", "1002", "Example electric utility", -14210},
+        {QDate(2027, 1, 15), "deposit", "", "Example refund", 4599},
+        {QDate(2027, 1, 22), "debit", "", "Example hardware store", -3675},
+        {QDate(2027, 2, 2), "debit", "", "Example February purchase", -2000},
+    };
+    for (const auto &r : rows) {
+      BankEntry e;
+      e.accountId = id;
+      e.date = r.date;
+      e.type = QLatin1String(r.type);
+      e.number = QLatin1String(r.number);
+      e.description = QLatin1String(r.desc);
+      e.amount = r.amount;
+      QVERIFY(db.addBankEntry(e));
+    }
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+
+    QString failure;
+    auto shoot = [&](const QString &ending, const QList<int> &ticks, const QString &file, bool finish) {
+      QTimer::singleShot(0, &w, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != QLatin1String("reconcileDialog")) {
+          failure = QStringLiteral("reconcile dialog did not open");
+          if (dialog)
+            dialog->reject();
+          return;
+        }
+        dialog->findChild<QDateEdit *>(QStringLiteral("reconcileStatementDate"))->setDate(QDate(2027, 1, 31));
+        auto *table = dialog->findChild<QTableWidget *>(QStringLiteral("reconcileEntries"));
+        for (int row : ticks)
+          table->item(row, 0)->setCheckState(Qt::Checked);
+        dialog->findChild<QLineEdit *>(QStringLiteral("reconcileStatementBalance"))->setText(ending);
+        dialog->findChild<QTableWidget *>(QStringLiteral("reconcileEntries"))->setFocus();
+        QTest::qWait(50);
+        if (!dialog->grab().save(shots + QLatin1Char('/') + file))
+          failure = QStringLiteral("could not save ") + file;
+        if (finish)
+          dialog->findChild<QPushButton *>(QStringLiteral("reconcileFinish"))->click();
+        else
+          dialog->reject();
+      });
+      w.reconcileAccount();
+    };
+    // Cleared: deposit, landlord, grocery. Cleared balance $3,065.68.
+    shoot(QStringLiteral("3100.00"), {0, 1, 2}, QStringLiteral("reconcile-difference-medium.png"), false);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    // Tick the utility bill too: cleared balance $2,923.58.
+    shoot(QStringLiteral("2923.58"), {3}, QStringLiteral("reconcile-balanced-medium.png"), true);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(db.reconcileHistory(id).size(), 1);
+    {
+      // Give the finished reconcile a fixed synthetic time for the screenshot.
+      QSqlQuery q(db.db());
+      q.prepare(QStringLiteral("UPDATE reconcile_history SET finished_at = ? WHERE account_id = ?"));
+      q.addBindValue(QDateTime(QDate(2027, 2, 1), QTime(9, 30)).toSecsSinceEpoch());
+      q.addBindValue(id);
+      QVERIFY(q.exec());
+    }
+
+    // A second statement, reconciled in February.
+    const auto entries = db.bankEntries(id);
+    QVERIFY(db.setBankEntryCleared(entries.at(4).id, true));
+    QVERIFY(db.setBankEntryCleared(entries.at(5).id, true));
+    QVERIFY(db.finishReconcile(id, QDate(2027, 2, 28), 293282, {entries.at(4).id, entries.at(5).id},
+                               QDateTime(QDate(2027, 3, 2), QTime(10, 15))));
+    w.refresh();
+    w.showAccount(id);
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog || dialog->objectName() != QLatin1String("reconcileHistoryDialog")) {
+        failure = QStringLiteral("history dialog did not open");
+        if (dialog)
+          dialog->reject();
+        return;
+      }
+      QTest::qWait(50);
+      if (!dialog->grab().save(shots + QStringLiteral("/reconcile-history-medium.png")))
+        failure = QStringLiteral("could not save history screenshot");
+      dialog->reject();
+    });
+    w.showReconcileHistory();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+
+    QVERIFY(w.grab().save(shots + QStringLiteral("/bank-register-markers-medium.png")));
+    theme::setFontSize(original);
   }
 };
 

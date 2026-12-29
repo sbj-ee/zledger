@@ -36,6 +36,8 @@ elseif(APPLE)
   set(CPACK_GENERATOR "DragNDrop")
   set(CPACK_PACKAGE_FILE_NAME "zledger-${PROJECT_VERSION}-Darwin")
   install(TARGETS zledger BUNDLE DESTINATION .)
+  # macdeployqt and the bundle fixes run on the staged zledger.app (zwriter approach).
+  install(SCRIPT "${CMAKE_BINARY_DIR}/MacDeploy.cmake")
 endif()
 
 include(CPack)

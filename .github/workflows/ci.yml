@@ -130,7 +130,9 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-      - name: Package .dmg
+      # cpack runs macdeployqt on the staged zledger.app (cmake/MacDeploy.cmake.in),
+      # fixes install names and rpaths, ad-hoc signs it, and checks the bundle.
+      - name: Package .dmg (bundled, self-contained)
         run: |
           set -euo pipefail
           version="$(cat VERSION)"
@@ -138,6 +140,9 @@ jobs:
           cpack -G DragNDrop
           test -f "zledger-${version}-Darwin.dmg"
           hdiutil verify "zledger-${version}-Darwin.dmg"
+
+      - name: Check the DMG (size, bundle links, signature, smoke launch)
+        run: scripts/check-macos-dmg.sh "build/zledger-$(cat VERSION)-Darwin.dmg"
 
   macos-intel:
     name: macOS (macos-15-intel, x86_64)
@@ -188,7 +193,9 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-      - name: Package .dmg
+      # cpack runs macdeployqt on the staged zledger.app (cmake/MacDeploy.cmake.in),
+      # which bundles the rebuilt SQLite driver from the Qt plugin directory.
+      - name: Package .dmg (bundled, self-contained)
         run: |
           set -euo pipefail
           version="$(cat VERSION)"
@@ -197,3 +204,9 @@ jobs:
           test -f "zledger-${version}-Darwin.dmg"
           mv "zledger-${version}-Darwin.dmg" "zledger-${version}-Darwin-x86_64.dmg"
           hdiutil verify "zledger-${version}-Darwin-x86_64.dmg"
+
+      - name: Check the DMG (size, bundle links, signature, smoke launch)
+        run: |
+          set -euo pipefail
+          scripts/check-macos-dmg.sh "build/zledger-$(cat VERSION)-Darwin-x86_64.dmg"
+          bash scripts/check-intel-qsqlite.sh "build/zledger-$(cat VERSION)-Darwin-x86_64.dmg"

@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.3.0** — updater, not released.
+**0.3.1** — self-contained macOS bundles, not released.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS (Apple
 Silicon and Intel), built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -144,7 +144,10 @@ regenerate the PNG and macOS ICNS files.
 
 Every pull request and every push to `main` runs the version checks, the Linux
 and Linux ASan + UBSan builds, and macOS builds on Apple Silicon (`macos-15`)
-and Intel (`macos-15-intel`). Both macOS jobs run the tests and build a DMG.
+and Intel (`macos-15-intel`). Both macOS jobs run the tests, build a DMG whose
+`zledger.app` bundles Qt and libsodium (as zwriter does), and check that the app
+inside the DMG links nothing from Homebrew or a Qt install, contains the cocoa
+and SQLite plugins, is ad-hoc signed, and launches with `--version`.
 CI can also be started manually from the **Actions** tab on GitHub by selecting
 **CI** and choosing **Run workflow**, or by running:
 

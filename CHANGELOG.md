@@ -4,6 +4,29 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] — 2026-12-28
+
+### Fixed
+
+- The macOS DMGs for Apple Silicon and Intel now contain a self-contained
+  `zledger.app`. `cpack -G DragNDrop` runs `macdeployqt` on the staged app, as
+  zwriter does, so the Qt frameworks, the platform and SQLite plugins, and
+  libsodium are bundled. Install names and rpaths are rewritten to
+  `executable_path/../Frameworks`, and the app is ad-hoc signed. The 0.3.0
+  DMGs held only the binary, `Info.plist`, and the icon, and linked Homebrew
+  Qt and libsodium, so they would not launch on a Mac without Homebrew.
+- The macOS Intel DMG bundles the rebuilt SQLite driver, and a check confirms
+  the bundled driver is that rebuilt one.
+
+### Changed
+
+- Both macOS CI jobs and both macOS release jobs mount the DMG and run
+  `scripts/check-macos-dmg.sh`: a minimum size of 10 MiB, the bundle check in
+  `scripts/check-macos-bundle.sh`, the signature, and a `--version` smoke
+  launch of the bundled binary.
+- The release workflow's "Check release assets" gate now runs on `macos-15`
+  and checks the contents of both DMGs the same way before publishing.
+
 ## [0.3.0] — 2026-12-28
 
 ### Added

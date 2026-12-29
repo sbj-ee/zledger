@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Check that zledger.app is self-contained, so it launches on a Mac without
+# Homebrew or a Qt install.
+#   usage: scripts/check-macos-bundle.sh path/to/zledger.app
+#
+# Every Mach-O file (main binary, frameworks, dylibs, plugins) is checked:
+#   - each linked library, its own install name, and each LC_RPATH must be
+#     @rpath/..., @executable_path/..., @loader_path/..., or under /System/ or
+#     /usr/lib/. Anything else (/opt/homebrew, /usr/local/opt,
+#     /usr/local/Cellar, a Qt install directory, ...) fails.
+#   - the main binary must search @executable_path/../Frameworks.
+# The cocoa platform plugin, the offscreen platform plugin, the qsqlite SQL
+# driver, qt.conf, and a bundled libsodium must exist, and the ad-hoc signature
+# must verify.
+set -euo pipefail
+app="${1:?usage: check-macos-bundle.sh path/to/zledger.app}"
+main="$app/Contents/MacOS/zledger"
+[[ -x "$main" ]] || { echo "check-macos-bundle: not an app bundle: $app" >&2; exit 2; }
+
+allowed='^(@rpath/|@executable_path/|@loader_path/|/System/|/usr/lib/)'
+n=0; hits=0
+problem() { echo "  PROBLEM: $*"; hits=$((hits + 1)); }
+
+check_ref() { # file kind reference
+  if ! [[ "$3" =~ $allowed ]]; then
+    problem "$1: $2 $3"
+  fi
+}
+
+while IFS= read -r -d '' f; do
+  [[ -L "$f" ]] && continue
+  file -b "$f" | grep -q 'Mach-O' || continue
+  n=$((n + 1))
+  rel="${f#"$app"/}"
+  # Linked libraries (the first line is the file name itself).
+  while IFS= read -r dep; do
+    check_ref "$rel" "links" "$dep"
+  done < <(otool -L "$f" | tail -n +2 | sed -E 's/^[[:space:]]*//; s/ \(compatibility.*$//')
+  # The library's own install name.
+  id=$(otool -D "$f" | tail -n +2 | head -n1 || true)
+  if [[ -n "$id" ]]; then
+    check_ref "$rel" "install name" "$id"
+  fi
+  # Run-path search entries.
+  while IFS= read -r rp; do
+    [[ -n "$rp" ]] || continue
+    check_ref "$rel" "rpath" "$rp"
+  done < <(otool -l "$f" | awk '/LC_RPATH/ { want = 1; next } want && $1 == "path" { print $2; want = 0 }')
+done < <(find "$app/Contents" -type f -print0)
+
+if ! otool -l "$main" | awk '/LC_RPATH/ { want = 1; next } want && $1 == "path" { print $2; want = 0 }' \
+     | grep -qx '@executable_path/../Frameworks'; then
+  problem "main binary has no rpath @executable_path/../Frameworks"
+fi
+
+for need in Contents/PlugIns/platforms/libqcocoa.dylib \
+            Contents/PlugIns/platforms/libqoffscreen.dylib \
+            Contents/PlugIns/sqldrivers/libqsqlite.dylib \
+            Contents/Resources/qt.conf \
+            Contents/Resources/zledger.icns; do
+  [[ -e "$app/$need" ]] || problem "missing $need"
+done
+if ! find "$app/Contents/Frameworks" -maxdepth 1 -name 'libsodium*.dylib' | grep -q .; then
+  problem "missing Contents/Frameworks/libsodium*.dylib"
+fi
+if ! codesign --verify --deep --strict "$app" 2>/dev/null; then
+  problem "ad-hoc signature does not verify"
+fi
+
+echo "check-macos-bundle: $n Mach-O files checked (main binary, frameworks, dylibs, plugins)"
+echo "check-macos-bundle: main binary links:"
+otool -L "$main" | tail -n +2 | sed 's/^/    /'
+echo "check-macos-bundle: main binary rpaths: $(otool -l "$main" | awk '/LC_RPATH/ { want = 1; next } want && $1 == "path" { printf "%s ", $2; want = 0 }')"
+echo "check-macos-bundle: plugins: $(find "$app/Contents/PlugIns" -name '*.dylib' | wc -l | tr -d ' ')," \
+     "frameworks: $(find "$app/Contents/Frameworks" -maxdepth 1 -name '*.framework' | wc -l | tr -d ' ')," \
+     "dylibs: $(find "$app/Contents/Frameworks" -maxdepth 1 -name '*.dylib' | wc -l | tr -d ' ')"
+echo "check-macos-bundle: plugin dirs: $(cd "$app/Contents/PlugIns" 2>/dev/null && ls | tr '\n' ' ')"
+if [[ -e "$app/Contents/PlugIns/sqldrivers/libqsqlite.dylib" ]]; then
+  echo "check-macos-bundle: qsqlite links:"
+  otool -L "$app/Contents/PlugIns/sqldrivers/libqsqlite.dylib" | tail -n +2 | sed 's/^/    /'
+fi
+if (( hits > 0 )); then
+  echo "check-macos-bundle: FAILED ($hits problem(s))" >&2
+  exit 1
+fi
+echo "check-macos-bundle: OK, every reference is @rpath/@executable_path/@loader_path, /System, or /usr/lib"

@@ -242,8 +242,22 @@ The whole app is gated from day one (Stephen's requirement).
   on sign-in if parameters change.
 - **Session.** Held in memory only; every launch starts locked. **Lock** on
   the toolbar locks explicitly. Idle-timeout auto-lock defaults to 15 minutes
-  (`idle_lock_minutes`; 0 disables it) and watches keyboard, mouse and wheel
-  activity.
+  and watches keyboard, mouse and wheel activity.
+- **Idle-lock setting.** **Account > Settings…** opens a Settings dialog with a
+  **Security** section. The action uses `QAction::PreferencesRole`, so macOS
+  places it in the application menu. **Lock after** offers 5, 15 (default), 30
+  or 60 minutes; auto-lock cannot be disabled. The choice is stored as
+  `idle_lock_minutes` in the encrypted database's `settings` table. A missing
+  or invalid stored value, including the previously accepted 0, means 15
+  minutes. Saving a change immediately updates the existing idle timer and
+  countdown, measured from the last user activity.
+- **Idle-lock countdown.** The same `AppController` timer that enforces the idle
+  lock runs every second and updates a permanent status bar label, such as
+  "Locks in 12 min". Under one minute it shows seconds. In the last 60 seconds,
+  a non-modal inline banner in the Ledger A style shows "Locking in 60 s",
+  counts down, and offers **Stay Unlocked**. That button, or any activity seen
+  by the existing activity filter, resets the idle timer and hides the banner.
+  At zero the app locks as before, destroying the main window and its countdown.
 - **Lockout.** After 4 failed attempts, the 5th locks sign-in for 30 s, and
   each further failure doubles the wait, capped at 1 hour. Because the encrypted ledger cannot be read before sign-in, the counter and
   deadline are stored in a small sidecar file (`zledger.sqlite.lockout`),

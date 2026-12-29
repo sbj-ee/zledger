@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.3.6** — updater cleanup keeps verified update packages and never follows symlinks.
+**0.3.6** — safer updater cleanup, an idle-lock countdown, and adjustable auto-lock time.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -93,9 +93,14 @@ with `sha256sum -c --ignore-missing SHA256SUMS`.
   there are no default credentials. Every later start asks for the password
   before any ledger data is shown. Passwords are hashed with argon2id
   (libsodium). Repeated failures lock sign-in with exponential backoff, and
-  the lockout survives restarts. **Lock** on the toolbar, or 15 minutes of
-  inactivity (configurable with the `idle_lock_minutes` setting), locks the
-  app again. Optional authenticator codes (TOTP) are supported and off by
+  the lockout survives restarts. **Lock** on the toolbar locks the app again, as does
+  inactivity. The idle timeout is 15 minutes by default and can be changed to
+  5, 15, 30 or 60 minutes under **Account > Settings… > Security** (on macOS,
+  Settings is in the zledger application menu). Auto-lock cannot be turned off.
+  The setting is saved in the encrypted ledger and takes effect immediately.
+  The status bar counts down to the lock. During the last 60 seconds, a
+  non-modal banner offers **Stay Unlocked**; keyboard or mouse activity also
+  resets the countdown. Optional authenticator codes (TOTP) are supported and off by
   default.
 - **Encrypted storage.** The ledger file is encrypted with libsodium
   (XChaCha20-Poly1305) using a key derived from your password with argon2id.

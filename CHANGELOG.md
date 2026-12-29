@@ -20,6 +20,11 @@ Based on the updater cleanup from [#11](https://github.com/sbj-ee/zledger/pull/1
 
 ### Added
 
+- The status bar shows a countdown to the idle lock. During the last 60
+  seconds, a non-modal banner offers **Stay Unlocked**.
+- **Account > Settings… > Security** sets the idle lock to 5, 15 (default), 30
+  or 60 minutes, saved in the encrypted ledger. Auto-lock can no longer be
+  disabled; a previously stored 0 now uses 15 minutes.
 - Stale unverified `zledger-update-*` temporary directories older than 24 hours
   are cleaned up at startup and before a download.
 

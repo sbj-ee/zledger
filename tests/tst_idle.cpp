@@ -15,7 +15,9 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMenuBar>
+#include <QPointer>
 #include <QPushButton>
 #include <QStatusBar>
 #include <QTemporaryDir>
@@ -259,6 +261,156 @@ private slots:
     QCOMPARE(f.loginCount, 3);
     QVERIFY(f.lockedWindowGone);
     QVERIFY(!f.countdownVisibleWhileLocked);
+  }
+
+  void idleChoicesPersistAcrossReopen_data() {
+    QTest::addColumn<int>("minutes");
+    QTest::newRow("5 minutes") << 5;
+    QTest::newRow("15 minutes") << 15;
+    QTest::newRow("30 minutes") << 30;
+    QTest::newRow("60 minutes") << 60;
+  }
+
+  void idleChoicesPersistAcrossReopen() {
+    QFETCH(int, minutes);
+    Fixture f;
+    // Start with a different stored value so that saving is observable.
+    QVERIFY(f.create(minutes == 30 ? QStringLiteral("60") : QStringLiteral("30")));
+    QVERIFY(f.controller->start());
+
+    auto *action = f.window()->findChild<QAction *>(QStringLiteral("settingsAction"));
+    QVERIFY(action);
+    QCOMPARE(action->menuRole(), QAction::PreferencesRole);
+    bool inAccountMenu = false;
+    for (QAction *top : f.window()->menuBar()->actions()) {
+      if (top->text() == QStringLiteral("&Account") && top->menu())
+        inAccountMenu = top->menu()->actions().contains(action);
+    }
+    QVERIFY(inAccountMenu);
+    action->trigger();
+
+    auto *dialog = f.window()->findChild<QDialog *>(QStringLiteral("settingsDialog"));
+    QVERIFY(dialog);
+    QVERIFY(dialog->isVisible());
+    auto *security = dialog->findChild<QGroupBox *>(QStringLiteral("securitySettings"));
+    QVERIFY(security);
+    QCOMPARE(security->title(), QStringLiteral("Security"));
+    auto *choices = security->findChild<QComboBox *>(QStringLiteral("idleLockMinutes"));
+    QVERIFY(choices);
+    QCOMPARE(choices->count(), 4);
+    const QList<int> expected = {5, 15, 30, 60};
+    for (int i = 0; i < choices->count(); ++i) {
+      QCOMPARE(choices->itemData(i).toInt(), expected.at(i));
+      QVERIFY(!choices->itemText(i).contains(QStringLiteral("never"), Qt::CaseInsensitive));
+    }
+    QVERIFY(!choices->isEditable());
+    QCOMPARE(choices->currentData().toInt(), minutes == 30 ? 60 : 30);
+
+    f.advance(90);
+    choices->setCurrentIndex(choices->findData(minutes));
+    if (minutes == 15)
+      screenshot(dialog, QStringLiteral("settings-security.png"));
+    auto *timer = f.controller->idleTimerForTests();
+    dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+
+    // Applies immediately, without another timer tick or a restart.
+    QCOMPARE(f.controller->session().idleTimeoutMinutes(), minutes);
+    QCOMPARE(f.controller->idleTimerForTests(), timer);
+    QCOMPARE(f.db->setting(QStringLiteral("idle_lock_minutes")), QString::number(minutes));
+    const QDateTime last = f.controller->session().lastActivity();
+    const qint64 remaining = qint64(minutes) * 60000 - last.msecsTo(f.clock);
+    QCOMPARE(f.countdown()->text(), QStringLiteral("Locks in %1 min").arg((remaining + 59999) / 60000));
+
+    f.reopen();
+    QVERIFY(f.controller->start());
+    QCOMPARE(f.controller->session().idleTimeoutMinutes(), minutes);
+    QCOMPARE(f.db->setting(QStringLiteral("idle_lock_minutes")), QString::number(minutes));
+    QCOMPARE(f.countdown()->text(), QStringLiteral("Locks in %1 min").arg(minutes));
+
+    f.advance(qint64(minutes) * 60 - 60);
+    QVERIFY(f.notice()->isVisible());
+    QCOMPARE(f.loginCount, 1);
+    f.advance(60);
+    QCOMPARE(f.loginCount, 2);
+    QVERIFY(f.lockedWindowGone);
+  }
+
+  void invalidOrMissingIdleSettingDefaultsTo15_data() {
+    QTest::addColumn<QString>("stored");
+    QTest::newRow("missing") << QString();
+    QTest::newRow("empty") << QStringLiteral("");
+    QTest::newRow("zero") << QStringLiteral("0");
+    QTest::newRow("negative") << QStringLiteral("-5");
+    QTest::newRow("never") << QStringLiteral("never");
+    QTest::newRow("unsupported") << QStringLiteral("10");
+    QTest::newRow("fractional") << QStringLiteral("30.5");
+    QTest::newRow("overflow") << QStringLiteral("999999999999");
+  }
+
+  void invalidOrMissingIdleSettingDefaultsTo15() {
+    QFETCH(QString, stored);
+    Fixture f;
+    QVERIFY(f.create(stored));
+    QVERIFY(f.controller->start());
+    QCOMPARE(f.controller->session().idleTimeoutMinutes(), 15);
+    QCOMPARE(f.countdown()->text(), QStringLiteral("Locks in 15 min"));
+    f.window()->showSettings();
+    auto *dialog = f.window()->findChild<QDialog *>(QStringLiteral("settingsDialog"));
+    QVERIFY(dialog);
+    auto *choices = dialog->findChild<QComboBox *>(QStringLiteral("idleLockMinutes"));
+    QVERIFY(choices);
+    QCOMPARE(choices->currentData().toInt(), 15);
+
+    // Cancel discards the selection.
+    const QString before = f.db->setting(QStringLiteral("idle_lock_minutes"), QStringLiteral("<missing>"));
+    choices->setCurrentIndex(choices->findData(60));
+    dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Cancel)->click();
+    QCOMPARE(f.controller->session().idleTimeoutMinutes(), 15);
+    QCOMPARE(f.db->setting(QStringLiteral("idle_lock_minutes"), QStringLiteral("<missing>")), before);
+
+    f.advance(15 * 60);
+    QCOMPARE(f.loginCount, 2);
+  }
+
+  void changingIdleSettingUpdatesVisibleNotice() {
+    Fixture f;
+    QVERIFY(f.create());
+    QVERIFY(f.controller->start());
+
+    auto saveSelection = [&](int minutes, qint64 secondsSinceActivity) {
+      f.window()->showSettings();
+      auto *dialog = f.window()->findChild<QDialog *>(QStringLiteral("settingsDialog"));
+      QVERIFY(dialog);
+      auto *choices = dialog->findChild<QComboBox *>(QStringLiteral("idleLockMinutes"));
+      choices->setCurrentIndex(choices->findData(minutes));
+      // Simulate the passage of time without delivering another timer tick.
+      f.clock = f.clock.addSecs(secondsSinceActivity);
+      dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+    };
+
+    saveSelection(5, 270);
+    QCOMPARE(f.countdown()->text(), QStringLiteral("Locks in 30 s"));
+    QVERIFY(f.notice()->isVisible());
+    QCOMPARE(f.noticeText(), QStringLiteral("Locking in 30 s"));
+
+    saveSelection(30, 0);
+    QCOMPARE(f.countdown()->text(), QStringLiteral("Locks in 26 min"));
+    QVERIFY(!f.notice()->isVisible());
+
+    // A shorter limit that has already elapsed locks immediately and removes
+    // the open Settings dialog with the main window.
+    QPointer<QDialog> staleDialog;
+    f.window()->showSettings();
+    staleDialog = f.window()->findChild<QDialog *>(QStringLiteral("settingsDialog"));
+    QVERIFY(staleDialog);
+    auto *choices = staleDialog->findChild<QComboBox *>(QStringLiteral("idleLockMinutes"));
+    choices->setCurrentIndex(choices->findData(5));
+    f.clock = f.clock.addSecs(31);
+    staleDialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+    QCOMPARE(f.loginCount, 2);
+    QVERIFY(f.lockedWindowGone);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(staleDialog.isNull());
   }
 
   void actualTimerUpdatesCountdown() {

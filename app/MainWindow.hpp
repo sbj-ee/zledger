@@ -44,6 +44,8 @@ public:
   QListWidget *sidebar() const { return m_sidebar; }
   QLabel *emptyHint() const { return m_emptyHint; }
 
+  void showSettings();
+
   void newAccount();
   void editAccount();
   void deleteAccount();
@@ -61,6 +63,7 @@ public:
 signals:
   void lockRequested();
   void stayUnlockedRequested();
+  void idleLockSettingChanged(int minutes);
   void quoteFetchFinished();
 
 private:

@@ -38,9 +38,7 @@ private:
 
 AppController::AppController(Database &db, QuoteProvider &provider, QObject *parent)
     : QObject(parent), m_db(db), m_provider(provider), m_auth(db) {
-  bool ok = false;
-  const int idle = m_db.setting(QStringLiteral("idle_lock_minutes"), QStringLiteral("15")).toInt(&ok);
-  m_session.setIdleTimeoutMinutes(ok && idle >= 0 ? idle : 15);
+  m_session.setIdleTimeoutMinutes(Session::loadIdleTimeout(m_db));
   // One timer both enforces the idle lock and updates its countdown.
   m_idleTimer = new QTimer(this);
   m_idleTimer->setObjectName(QStringLiteral("idleLockTimer"));
@@ -77,14 +75,8 @@ void AppController::updateIdle() {
     return;
   }
   if (m_window) {
-    const qint64 remaining =
-        m_session.idleTimeoutMinutes() > 0
-            ? qint64(m_session.idleTimeoutMinutes()) * 60 * 1000 - m_session.lastActivity().msecsTo(time)
-            : -1;
-    if (remaining >= 0)
-      m_window->setIdleCountdown(remaining);
-    else
-      m_window->clearIdleCountdown();
+    m_window->setIdleCountdown(qint64(m_session.idleTimeoutMinutes()) * 60 * 1000 -
+                               m_session.lastActivity().msecsTo(time));
   }
 }
 
@@ -115,14 +107,19 @@ bool AppController::promptSignIn() {
 
 void AppController::showMain() {
   m_session.unlock(now());
-  bool ok = false;
-  const int idle = m_db.setting(QStringLiteral("idle_lock_minutes"), QStringLiteral("15")).toInt(&ok);
-  m_session.setIdleTimeoutMinutes(ok && idle >= 0 ? idle : 15);
+  m_session.setIdleTimeoutMinutes(Session::loadIdleTimeout(m_db));
   if (!m_window) {
     auto *quotes = new QuoteService(m_db, m_provider);
     m_window = new MainWindow(m_db, *quotes);
     m_quotes = quotes;
     connect(m_window, &MainWindow::lockRequested, this, &AppController::lock, Qt::QueuedConnection);
+    connect(m_window, &MainWindow::idleLockSettingChanged, this, [this](int minutes) {
+      if (!m_session.isUnlocked())
+        return;
+      m_session.setIdleTimeoutMinutes(Session::isValidIdleTimeout(minutes) ? minutes
+                                                                         : Session::kDefaultIdleMinutes);
+      updateIdle();
+    });
     connect(m_window, &MainWindow::stayUnlockedRequested, this, [this] {
       if (!m_session.isUnlocked())
         return;

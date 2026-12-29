@@ -459,6 +459,19 @@ QWidget#accountHeaderBar[accountType="brokerage"] {
   background-color: @brokerage;
   border-left: 6px solid #5d7d50;
 }
+QGroupBox#securitySettings {
+  border: 1px solid @rule;
+  margin-top: @12px@;
+  padding: @12px@ @8px@ @8px@ @8px@;
+  font-weight: bold;
+}
+QGroupBox#securitySettings::title {
+  subcontrol-origin: margin;
+  left: @10px@;
+  padding: 0 @4px@;
+}
+QGroupBox#securitySettings QLabel, QGroupBox#securitySettings QComboBox { font-weight: normal; }
+QLabel#settingsError { color: @red; }
 QLabel#openingDateWarning { color: @red; }
 QFrame#idleLockNotice {
   background-color: @dark;

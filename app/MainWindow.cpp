@@ -1,5 +1,7 @@
 #include "MainWindow.hpp"
 
+#include "Auth.hpp"
+
 #include "Editors.hpp"
 #include "EntryRules.hpp"
 #include "QuoteFreshness.hpp"
@@ -9,7 +11,12 @@
 #include <QActionGroup>
 #include <QDateTime>
 #include <QHeaderView>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QFrame>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QKeySequence>
 #include <QLabel>
@@ -204,6 +211,11 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   m_deleteAccount = accountMenu->addAction(QStringLiteral("&Delete Account…"));
   m_deleteAccount->setObjectName(QStringLiteral("deleteAccountAction"));
   connect(m_deleteAccount, &QAction::triggered, this, &MainWindow::deleteAccount);
+  accountMenu->addSeparator();
+  auto *settingsAction = accountMenu->addAction(QStringLiteral("&Settings…"));
+  settingsAction->setObjectName(QStringLiteral("settingsAction"));
+  settingsAction->setMenuRole(QAction::PreferencesRole);
+  connect(settingsAction, &QAction::triggered, this, &MainWindow::showSettings);
 
   auto *entryMenu = menuBar()->addMenu(QStringLiteral("&Entry"));
   m_newEntry = entryMenu->addAction(QStringLiteral("&New Entry…"));
@@ -406,6 +418,84 @@ void MainWindow::clearIdleCountdown() {
   m_idleCountdown->hide();
   m_idleNoticeLabel->clear();
   m_idleNotice->hide();
+}
+
+void MainWindow::showSettings() {
+  if (!m_db.isOpen())
+    return;
+  for (auto *existing : findChildren<QDialog *>(QStringLiteral("settingsDialog"))) {
+    if (existing->isVisible() && !existing->property("settingsFinished").toBool()) {
+      existing->raise();
+      existing->activateWindow();
+      return;
+    }
+  }
+  // Owned by this window, so locking destroys the dialog along with the window.
+  auto *dialog = new QDialog(this);
+  dialog->setObjectName(QStringLiteral("settingsDialog"));
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  dialog->setWindowTitle(QStringLiteral("Settings"));
+  dialog->setWindowModality(Qt::WindowModal);
+  theme::apply(dialog);
+
+  auto *layout = new QVBoxLayout(dialog);
+  auto *security = new QGroupBox(QStringLiteral("Security"), dialog);
+  security->setObjectName(QStringLiteral("securitySettings"));
+  auto *form = new QFormLayout(security);
+  auto *choices = new QComboBox(security);
+  choices->setObjectName(QStringLiteral("idleLockMinutes"));
+  for (const int minutes : Session::idleTimeoutChoices()) {
+    const QString label = minutes == Session::kDefaultIdleMinutes
+                              ? QStringLiteral("%1 minutes (default)").arg(minutes)
+                              : QStringLiteral("%1 minutes").arg(minutes);
+    choices->addItem(label, minutes);
+  }
+  choices->setCurrentIndex(choices->findData(Session::loadIdleTimeout(m_db)));
+  auto *label = new QLabel(QStringLiteral("&Lock after:"), security);
+  label->setBuddy(choices);
+  form->addRow(label, choices);
+  auto *explanation = new QLabel(
+      QStringLiteral("zledger locks after this much time without keyboard or mouse activity. "
+                     "This setting is saved in your encrypted ledger."),
+      security);
+  explanation->setWordWrap(true);
+  form->addRow(explanation);
+  auto *error = new QLabel(security);
+  error->setObjectName(QStringLiteral("settingsError"));
+  error->setWordWrap(true);
+  error->hide();
+  form->addRow(error);
+  layout->addWidget(security);
+
+  auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+  layout->addWidget(buttons);
+  connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+  connect(dialog, &QDialog::finished, dialog, [dialog] {
+    dialog->setProperty("settingsFinished", true);
+    dialog->hide();
+    dialog->deleteLater();
+  });
+  connect(buttons, &QDialogButtonBox::accepted, dialog, [this, dialog, choices, error] {
+    const int minutes = choices->currentData().toInt();
+    if (!Session::isValidIdleTimeout(minutes))
+      return;
+    const QString previous = m_db.setting(QStringLiteral("idle_lock_minutes"));
+    if (!m_db.setSetting(QStringLiteral("idle_lock_minutes"), QString::number(minutes)) ||
+        (m_db.isEncrypted() && !m_db.save(false))) {
+      QString message = m_db.lastError();
+      m_db.setSetting(QStringLiteral("idle_lock_minutes"),
+                      previous.isEmpty() ? QString::number(Session::kDefaultIdleMinutes) : previous);
+      error->setText(QStringLiteral("Couldn't save the setting. %1").arg(message));
+      error->show();
+      return;
+    }
+    dialog->accept();
+    // May lock immediately if the new limit has already elapsed, destroying
+    // this window. Do not use any members after emitting.
+    emit idleLockSettingChanged(minutes);
+  });
+  dialog->setMinimumWidth(theme::scaled(440));
+  dialog->show();
 }
 
 MainWindow::~MainWindow() {

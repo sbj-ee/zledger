@@ -1600,7 +1600,7 @@ private slots:
 
   void restoreConfirmationShowsSummaryAndWarning() {
     Backup::Summary s;
-    s.header.createdUtc = QDateTime(QDate(2027, 1, 5), QTime(14, 30), QTimeZone::UTC);
+    s.header.createdUtc = QDateTime(QDate(2027, 1, 5), QTime(14, 30), QTimeZone::utc());
     s.header.appVersion = QStringLiteral("0.4.0");
     s.header.schemaVersion = Database::kSchemaVersion;
     s.accounts = 3;

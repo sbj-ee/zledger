@@ -129,7 +129,7 @@ QDateTime Backup::fileNameTime(const QString &name) {
   if (!d.isValid() || !t.isValid())
     return {};
   t = t.addMSecs(m.captured(3).toInt());
-  return QDateTime(d, t, QTimeZone::LocalTime);
+  return QDateTime(d, t, QTimeZone::systemTimeZone());
 }
 
 bool Backup::isBackupFileName(const QString &name) { return fileNameTime(name).isValid(); }
@@ -304,7 +304,7 @@ Backup::Opened Backup::openBackup(const QString &path, const QString &password) 
   o.header.formatVersion = static_cast<int>(qFromBigEndian<quint32>(data.constData() + 8));
   o.header.schemaVersion = static_cast<int>(qFromBigEndian<quint32>(data.constData() + 12));
   o.header.createdUtc =
-      QDateTime::fromSecsSinceEpoch(static_cast<qint64>(qFromBigEndian<quint64>(data.constData() + 16)), QTimeZone::UTC);
+      QDateTime::fromSecsSinceEpoch(static_cast<qint64>(qFromBigEndian<quint64>(data.constData() + 16)), QTimeZone::utc());
   const int appLen = qFromBigEndian<quint16>(data.constData() + 24);
   const qsizetype appStart = kFixedPrefix;
   const qsizetype cryptoStart = appStart + appLen;

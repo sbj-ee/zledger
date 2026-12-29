@@ -69,7 +69,7 @@ QString dump(Database &db) {
 }
 
 QDateTime local(int y, int m, int d, int hh = 12, int mm = 0, int ss = 0) {
-  return QDateTime(QDate(y, m, d), QTime(hh, mm, ss), QTimeZone::LocalTime);
+  return QDateTime(QDate(y, m, d), QTime(hh, mm, ss), QTimeZone::systemTimeZone());
 }
 
 void touch(const QString &path) {
@@ -367,7 +367,7 @@ private slots:
     QVERIFY(QDir().mkpath(folder));
     const QDateTime now = local(2027, 6, 15, 18, 0, 0);
     auto name = [](QDate d, QTime t, const QString &suffix = QString()) {
-      return Backup::fileName(QDateTime(d, t, QTimeZone::LocalTime)) .replace(QStringLiteral(".zledger-backup"), suffix + QStringLiteral(".zledger-backup"));
+      return Backup::fileName(QDateTime(d, t, QTimeZone::systemTimeZone())) .replace(QStringLiteral(".zledger-backup"), suffix + QStringLiteral(".zledger-backup"));
     };
     // Two backups on each day for 500 days back, plus a same-millisecond
     // collision copy (-2) of the 20:00 backup on three days.

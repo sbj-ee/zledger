@@ -2,7 +2,10 @@
 #include "Update.hpp"
 #include "Updater.hpp"
 
+#include <QApplication>
 #include <QCryptographicHash>
+#include <QDesktopServices>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QHash>
@@ -10,7 +13,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPushButton>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -18,6 +23,9 @@
 #include <QtTest>
 
 #include <sodium.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "version.hpp"
 #include "update_signing_key.hpp"
@@ -139,6 +147,132 @@ QByteArray releaseJson(const QString &version, const LocalServer &server, bool i
   root.insert(QStringLiteral("assets"), assets);
   return QJsonDocument(root).toJson();
 }
+
+
+void writeTestFile(const QString &path, const QByteArray &data = "synthetic") {
+  QFile f(path);
+  if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(data) != data.size())
+    qFatal("couldn't write test file");
+}
+
+QByteArray readTestFile(const QString &path) {
+  QFile f(path);
+  return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
+bool symlinkExists(const QString &path) {
+  struct stat st {};
+  return ::lstat(QFile::encodeName(path).constData(), &st) == 0 && S_ISLNK(st.st_mode);
+}
+
+void ageDirectory(const QString &path) {
+  const time_t old = static_cast<time_t>(QDateTime::currentSecsSinceEpoch() - 48 * 60 * 60);
+  struct timespec times[2] = {{old, 0}, {old, 0}};
+  if (::utimensat(AT_FDCWD, QFile::encodeName(path).constData(), times, AT_SYMLINK_NOFOLLOW) != 0)
+    qFatal("couldn't age test directory");
+}
+
+class FileUrlHandler : public QObject {
+  Q_OBJECT
+public:
+  QList<QUrl> opened;
+public slots:
+  void open(const QUrl &url) { opened.append(url); }
+};
+
+// Drives the real update dialogs and intercepts opening the downloaded package.
+class UpdateSession : public QObject {
+  Q_OBJECT
+public:
+  UpdateSession() {
+    if (!sandbox.isValid())
+      qFatal("couldn't create test sandbox");
+    root = sandbox.filePath(QStringLiteral("tmp"));
+    outside = sandbox.filePath(QStringLiteral("outside"));
+    const QString config = sandbox.filePath(QStringLiteral("config"));
+    QDir().mkpath(root);
+    QDir().mkpath(outside);
+    QDir().mkpath(config);
+    oldConfig = qgetenv("XDG_CONFIG_HOME");
+    hadConfig = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+    qputenv("XDG_CONFIG_HOME", QFile::encodeName(config));
+    QDesktopServices::setUrlHandler(QStringLiteral("file"), &handler, "open");
+    updater.setTempRootForTests(root);
+    signer = std::make_unique<TestSigner>();
+    setUpdateSigningPublicKeyForTests(signer->publicKeyBase64());
+    server.start();
+    updater.setApiUrl(QUrl(server.url(QStringLiteral("/release.json"))));
+    updater.setCurrentVersionForTests(QStringLiteral("0.0.1"));
+    updater.setTargetForTests(currentUpdateTarget().platform, currentUpdateTarget().arch);
+    timer.setInterval(5);
+    connect(&timer, &QTimer::timeout, this, [] {
+      QWidget *modal = QApplication::activeModalWidget();
+      auto *dialog = qobject_cast<QDialog *>(modal);
+      if (!dialog || !dialog->isVisible())
+        return;
+      if (auto *install = dialog->findChild<QPushButton *>(QStringLiteral("install")))
+        install->click();
+      else
+        dialog->accept();
+    });
+    timer.start();
+  }
+
+  ~UpdateSession() override {
+    timer.stop();
+    QDesktopServices::unsetUrlHandler(QStringLiteral("file"));
+    if (hadConfig)
+      qputenv("XDG_CONFIG_HOME", oldConfig);
+    else
+      qunsetenv("XDG_CONFIG_HOME");
+  }
+
+  // Starts a manual check and clicks Install. Returns the newly created,
+  // kept directory on success, or an empty string.
+  bool run(const QString &version, bool corrupt = false, QString *kept = nullptr) {
+    const UpdateTarget target = currentUpdateTarget();
+    const QString packageName = packageAssetName(version, target.platform, target.arch);
+    const QByteArray bytes = "synthetic package " + version.toUtf8();
+    QByteArray sums;
+    for (const QString &name : expectedReleasePackages(version))
+      sums += sha256Hex(name == packageName ? bytes : QByteArray("other")) + "  " + name.toUtf8() + "\n";
+    server.files.clear();
+    server.files.insert(QStringLiteral("/SHA256SUMS"), sums);
+    server.files.insert(QStringLiteral("/SHA256SUMS.minisig"), signer->sign(sums));
+    for (const QString &name : expectedReleasePackages(version))
+      server.files.insert(QStringLiteral("/") + name,
+                          name != packageName ? QByteArray("other") : corrupt ? QByteArray("corrupt package") : bytes);
+    server.files.insert(QStringLiteral("/release.json"), releaseJson(version, server));
+
+    const QStringList before = QDir(root).entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot);
+    QSignalSpy spy(&updater, &Updater::downloadFinished);
+    updater.checkNow();
+    if (spy.isEmpty() && !spy.wait(5000))
+      return false;
+    if (spy.isEmpty() || !spy.first().at(0).toBool())
+      return false;
+    if (kept) {
+      kept->clear();
+      const auto after = QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+      for (const QFileInfo &info : after) {
+        if (!before.contains(info.fileName()) && QFileInfo::exists(info.filePath() + "/.zledger-keep"))
+          *kept = info.filePath();
+      }
+    }
+    return true;
+  }
+
+  QTemporaryDir sandbox;
+  QString root;
+  QString outside;
+  QByteArray oldConfig;
+  bool hadConfig = false;
+  FileUrlHandler handler;
+  LocalServer server;
+  std::unique_ptr<TestSigner> signer;
+  Updater updater{nullptr};
+  QTimer timer;
+};
 
 } // namespace
 
@@ -434,6 +568,182 @@ private slots:
 
   void startupCheckDefaultMatchesZwriter() {
     QVERIFY(UpdatePolicy::kDefaultCheckAtStartup);
+  }
+
+  void setTargetForTestsOverridesEffectiveTarget() {
+    Updater updater(nullptr);
+    updater.setTargetForTests(UpdatePlatform::MacOS, QStringLiteral("x86_64"));
+    const UpdateTarget t = updater.effectiveTarget();
+    QCOMPARE(t.platform, UpdatePlatform::MacOS);
+    QCOMPARE(t.arch, QStringLiteral("x86_64"));
+  }
+
+
+  void cleanupAtStartupAndBeforeDownload_data() {
+    QTest::addColumn<QString>("trigger");
+    QTest::newRow("startup") << QStringLiteral("startup");
+    QTest::newRow("before download") << QStringLiteral("download");
+    QTest::newRow("direct") << QStringLiteral("direct");
+  }
+
+  void cleanupAtStartupAndBeforeDownload() {
+    QFETCH(QString, trigger);
+    UpdateSession s;
+    QString kept;
+    QVERIFY(s.run(QStringLiteral("1.0.0"), false, &kept));
+    QVERIFY(!kept.isEmpty());
+    const UpdateTarget target = currentUpdateTarget();
+    const QString packageName = packageAssetName(QStringLiteral("1.0.0"), target.platform, target.arch);
+    const QString package = QDir(kept).filePath(packageName);
+    QCOMPARE(s.handler.opened.size(), 1);
+    QCOMPARE(s.handler.opened.first().toLocalFile(), package);
+    const QJsonObject marker = QJsonDocument::fromJson(readTestFile(QDir(kept).filePath(".zledger-keep"))).object();
+    QCOMPARE(marker.value("version").toString(), QStringLiteral("1.0.0"));
+    QCOMPARE(marker.value("file").toString(), packageName);
+
+    const QString stale = QDir(s.root).filePath("zledger-update-stale");
+    const QString fresh = QDir(s.root).filePath("zledger-update-fresh");
+    const QString other = QDir(s.root).filePath("other-temp-dir");
+    const QString link = QDir(s.root).filePath("zledger-update-link");
+    const QString insideTarget = QDir(s.root).filePath("inside-target");
+    const QString insideLink = QDir(s.root).filePath("zledger-update-inside");
+    const QString brokenLink = QDir(s.root).filePath("zledger-update-broken");
+    for (const QString &dir : {stale, fresh, other, insideTarget})
+      QVERIFY(QDir().mkpath(dir));
+
+    writeTestFile(QDir(s.outside).filePath("precious.txt"), "keep outside");
+    writeTestFile(QDir(insideTarget).filePath("precious.txt"), "keep inside");
+    writeTestFile(QDir(stale).filePath("partial"), "partial");
+    QVERIFY(QFile::link(s.outside, link));
+    QVERIFY(QFile::link(insideTarget, insideLink));
+    QVERIFY(QFile::link(QDir(s.outside).filePath("missing"), brokenLink));
+    QVERIFY(QDir().mkpath(QDir(stale).filePath("nested")));
+    QVERIFY(QFile::link(s.outside, QDir(stale).filePath("nested/outside-link")));
+
+    for (const QString &dir : {kept, stale, other, link, insideLink, brokenLink, insideTarget})
+      ageDirectory(dir);
+    QVERIFY(QFileInfo(kept).lastModified().secsTo(QDateTime::currentDateTime()) >= 47 * 60 * 60);
+
+    if (trigger == "startup") {
+      // Cleanup runs even when automatic update checks are disabled.
+      Updater::setCheckAtStartupEnabled(false);
+      s.updater.scheduleStartupCheck(0);
+      QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(stale), 3000);
+    } else if (trigger == "download") {
+      // The next download fails verification, which must leave the earlier
+      // verified package untouched.
+      QVERIFY(!s.run(QStringLiteral("1.0.1"), true));
+    } else {
+      Updater::cleanupStaleTempDirs(QDateTime::currentDateTimeUtc(), s.root);
+    }
+
+    QVERIFY(QFileInfo(kept).isDir());
+    QCOMPARE(readTestFile(package), QByteArray("synthetic package 1.0.0"));
+    QVERIFY(QFileInfo::exists(QDir(kept).filePath(".zledger-keep")));
+    QVERIFY(!QFileInfo::exists(stale));
+    QVERIFY(QFileInfo(fresh).isDir());
+    QVERIFY(QFileInfo(other).isDir());
+    QVERIFY(symlinkExists(link));
+    QVERIFY(symlinkExists(insideLink));
+    QVERIFY(symlinkExists(brokenLink));
+    QCOMPARE(readTestFile(QDir(s.outside).filePath("precious.txt")), QByteArray("keep outside"));
+    QCOMPARE(readTestFile(QDir(insideTarget).filePath("precious.txt")), QByteArray("keep inside"));
+  }
+
+  void newerVerifiedPackageReplacesOlderKeptPackages() {
+    QString first;
+    QString second;
+    QString third;
+    UpdateSession s;
+    QVERIFY(s.run(QStringLiteral("1.1.0"), false, &first));
+    QVERIFY(!first.isEmpty());
+
+    // A symlink with a marker-like target must never be pruned as a package.
+    const QString link = QDir(s.root).filePath("zledger-update-link");
+    writeTestFile(QDir(s.outside).filePath(".zledger-keep"), readTestFile(QDir(first).filePath(".zledger-keep")));
+    writeTestFile(QDir(s.outside).filePath("precious.txt"), "keep outside");
+    QVERIFY(QFile::link(s.outside, link));
+
+    const QString fresh = QDir(s.root).filePath("zledger-update-fresh");
+    QVERIFY(QDir().mkpath(fresh));
+
+    // Failed verification does not replace the kept package.
+    QVERIFY(!s.run(QStringLiteral("1.2.0"), true));
+    QVERIFY(QFileInfo(first).isDir());
+
+    QVERIFY(s.run(QStringLiteral("1.2.0"), false, &second));
+    QVERIFY(!second.isEmpty());
+    QVERIFY(!QFileInfo::exists(first));
+    QVERIFY(QFileInfo(second).isDir());
+
+    // Re-downloading the same version keeps only the latest download.
+    QVERIFY(s.run(QStringLiteral("1.2.0"), false, &third));
+    QVERIFY(!third.isEmpty());
+    QVERIFY(!QFileInfo::exists(second));
+    QVERIFY(QFileInfo(third).isDir());
+
+    // Downloading an older version must not delete a newer verified package.
+    QString older;
+    QVERIFY(s.run(QStringLiteral("1.0.0"), false, &older));
+    QVERIFY(!older.isEmpty());
+    QVERIFY(QFileInfo(third).isDir());
+
+    QVERIFY(QFileInfo(fresh).isDir());
+    QVERIFY(symlinkExists(link));
+    QCOMPARE(readTestFile(QDir(s.outside).filePath("precious.txt")), QByteArray("keep outside"));
+    QCOMPARE(s.handler.opened.size(), 4);
+  }
+
+  void keptPackagesSurviveUpdaterDestruction() {
+    UpdateSession s;
+    QString kept;
+    QVERIFY(s.run(QStringLiteral("1.0.0"), false, &kept));
+    QVERIFY(!kept.isEmpty());
+    {
+      // A separate updater has no retained download of its own.
+      Updater next(nullptr);
+      next.setTempRootForTests(s.root);
+      ageDirectory(kept);
+      Updater::setCheckAtStartupEnabled(false);
+      next.scheduleStartupCheck(0);
+      const QString stale = QDir(s.root).filePath("zledger-update-stale");
+      QVERIFY(QDir().mkpath(stale));
+      ageDirectory(stale);
+      QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(stale), 3000);
+      QVERIFY(QFileInfo(kept).isDir());
+    }
+    QVERIFY(QFileInfo(kept).isDir());
+  }
+
+  void manualCheckOffersSkippedVersion() {
+    UpdateSession s;
+    UpdateState state = UpdateState::load();
+    state.skippedVersion = QStringLiteral("v1.0.0");
+    state.save();
+    QVERIFY(s.run(QStringLiteral("1.0.0")));
+  }
+
+  void cleanupStaleTempDirsRemovesOnlyOldUpdateDirs() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString oldDir = root.filePath(QStringLiteral("zledger-update-old"));
+    const QString activeDir = root.filePath(QStringLiteral("zledger-update-active"));
+    const QString otherDir = root.filePath(QStringLiteral("other-temp-dir"));
+    QVERIFY(QDir().mkpath(oldDir));
+    QVERIFY(QDir().mkpath(activeDir));
+    QVERIFY(QDir().mkpath(otherDir));
+
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    // Pretend "now" is 2 days later so oldDir/otherDir are stale, while activeDir is protected.
+    Updater::cleanupStaleTempDirs(now.addDays(2), root.path(), activeDir);
+    QVERIFY(!QDir(oldDir).exists());
+    QVERIFY(QDir(activeDir).exists());
+    QVERIFY(QDir(otherDir).exists());
+
+    // Without activeDir protection, a fresh dir is not removed at current time.
+    QVERIFY(QDir().mkpath(oldDir));
+    Updater::cleanupStaleTempDirs(now, root.path());
+    QVERIFY(QDir(oldDir).exists());
   }
 };
 

@@ -4,6 +4,7 @@
 
 #include <QByteArray>
 #include <QDateTime>
+#include <QList>
 #include <QString>
 
 namespace zledger {
@@ -95,6 +96,23 @@ public:
   // Locks if idle for at least the timeout. Returns true if the session is
   // unlocked afterwards.
   bool checkIdle(const QDateTime &now);
+
+  // The idle-lock choices offered by Settings. There is no way to disable it.
+  static constexpr int kDefaultIdleMinutes = 15;
+  static QList<int> idleTimeoutChoices() { return {5, 15, 30, 60}; }
+  static bool isValidIdleTimeout(int minutes) { return idleTimeoutChoices().contains(minutes); }
+  static int parseIdleTimeout(const QString &value) {
+    for (const int minutes : idleTimeoutChoices()) {
+      if (value == QString::number(minutes))
+        return minutes;
+    }
+    return kDefaultIdleMinutes;
+  }
+  static int loadIdleTimeout(Database &db) {
+    if (!db.isOpen())
+      return kDefaultIdleMinutes;
+    return parseIdleTimeout(db.setting(QStringLiteral("idle_lock_minutes"), QStringLiteral("15")));
+  }
 
   bool isUnlocked() const { return m_unlocked; }
   int idleTimeoutMinutes() const { return m_idleMinutes; }

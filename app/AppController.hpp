@@ -3,7 +3,10 @@
 #include "Auth.hpp"
 #include "Database.hpp"
 
+#include <QDateTime>
 #include <QObject>
+
+#include <functional>
 
 class QTimer;
 
@@ -31,9 +34,15 @@ public:
   Session &session() { return m_session; }
   AuthManager &auth() { return m_auth; }
 
+  void setClockForTests(std::function<QDateTime()> clock) { m_clock = std::move(clock); }
+  QTimer *idleTimerForTests() const { return m_idleTimer; }
+
 private:
   bool promptSignIn();
   void showMain();
+  QDateTime now() const;
+  void updateIdle();
+  void recordActivity();
 
   Database &m_db;
   QuoteProvider &m_provider;
@@ -43,6 +52,7 @@ private:
   QuoteService *m_quotes = nullptr;
   QTimer *m_idleTimer = nullptr;
   ActivityFilter *m_filter = nullptr;
+  std::function<QDateTime()> m_clock;
 };
 
 } // namespace zledger

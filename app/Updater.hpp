@@ -2,6 +2,7 @@
 
 #include "Update.hpp"
 
+#include <QDateTime>
 #include <QNetworkReply>
 #include <QObject>
 #include <QPointer>
@@ -74,7 +75,6 @@ private:
   int m_stage = 0;
   UpdatePlatform m_platform = UpdatePlatform::Other;
   QString m_arch;
-  bool m_targetSet = false;
 };
 
 class Updater : public QObject {
@@ -90,6 +90,13 @@ public:
   void setApiUrl(const QUrl &url);
   void setCurrentVersionForTests(const QString &version) { m_currentVersion = version; }
   void setTargetForTests(UpdatePlatform platform, const QString &arch);
+  UpdateTarget effectiveTarget() const;
+  // Tests use a private temp root; production always leaves this empty and
+  // uses QDir::tempPath().
+  void setTempRootForTests(const QString &root) { m_tempRootForTests = root; }
+  static void cleanupStaleTempDirs(const QDateTime &now = QDateTime::currentDateTimeUtc(),
+                                   const QString &tempRoot = QString(),
+                                   const QString &activeDir = QString());
   QString lastMessage() const { return m_lastMessage; }
 
 signals:
@@ -103,12 +110,15 @@ private:
   void startDownload();
   void onDownloadFinished(bool ok, const QString &packagePath, const QString &error);
   void installVerified(const QString &packagePath);
+  void keepVerifiedPackage(const QString &packagePath);
+  QString tempRoot() const;
   void showMessage(const QString &title, const QString &text);
 
   QWidget *m_window = nullptr;
   UpdateChecker *m_checker = nullptr;
   UpdateDownloader *m_downloader = nullptr;
   std::unique_ptr<QTemporaryDir> m_tmp;
+  QString m_tempRootForTests;
   ReleaseInfo m_release;
   QString m_currentVersion;
   QString m_lastMessage;

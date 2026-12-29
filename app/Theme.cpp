@@ -459,7 +459,26 @@ QWidget#accountHeaderBar[accountType="brokerage"] {
   background-color: @brokerage;
   border-left: 6px solid #5d7d50;
 }
+QGroupBox#securitySettings {
+  border: 1px solid @rule;
+  margin-top: @12px@;
+  padding: @12px@ @8px@ @8px@ @8px@;
+  font-weight: bold;
+}
+QGroupBox#securitySettings::title {
+  subcontrol-origin: margin;
+  left: @10px@;
+  padding: 0 @4px@;
+}
+QGroupBox#securitySettings QLabel, QGroupBox#securitySettings QComboBox { font-weight: normal; }
+QLabel#settingsError { color: @red; }
 QLabel#openingDateWarning { color: @red; }
+QFrame#idleLockNotice {
+  background-color: @dark;
+  border-bottom: 2px solid @margin;
+}
+QLabel#idleLockNoticeLabel { background: transparent; color: @red; font-weight: bold; }
+QLabel#idleLockCountdown { color: @ink; }
 QLabel#summaryHint, QLabel#quoteStatus, QLabel#accountNote { color: #665b48; font-style: italic; }
 QLabel#quoteStatus[stale="true"] { color: @red; font-weight: bold; }
 QLabel#summaryTotal {
@@ -520,6 +539,7 @@ QToolTip { background-color: #fbf6e8; color: @ink; border: 1px solid #a89570; }
   css.replace(QStringLiteral("@ink"), kBlack.name());
   css.replace(QStringLiteral("@red"), kRed.name());
   css.replace(QStringLiteral("@rule"), kRule.name());
+  css.replace(QStringLiteral("@margin"), kMargin.name());
   css.replace(QStringLiteral("@bank"), QLatin1String(kBankColor));
   css.replace(QStringLiteral("@brokerage"), QLatin1String(kBrokerageColor));
   css.replace(QStringLiteral("@font"), resolvedFamily());

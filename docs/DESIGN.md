@@ -29,7 +29,7 @@ Importing entries (CSV or OFX) is not on the roadmap; Stephen decided it is not
 needed.
 
 
-Version 0.3.5. Status of each item: **Spec** is from Stephen's
+Version 0.3.6. Status of each item: **Spec** is from Stephen's
 sketch, **Decided** is a later decision by Stephen, **Proposal** is a
 suggestion (from Chief of Staff or this design) that Stephen has not confirmed.
 
@@ -242,8 +242,22 @@ The whole app is gated from day one (Stephen's requirement).
   on sign-in if parameters change.
 - **Session.** Held in memory only; every launch starts locked. **Lock** on
   the toolbar locks explicitly. Idle-timeout auto-lock defaults to 15 minutes
-  (`idle_lock_minutes`; 0 disables it) and watches keyboard, mouse and wheel
-  activity.
+  and watches keyboard, mouse and wheel activity.
+- **Idle-lock setting.** **Account > Settings…** opens a Settings dialog with a
+  **Security** section. The action uses `QAction::PreferencesRole`, so macOS
+  places it in the application menu. **Lock after** offers 5, 15 (default), 30
+  or 60 minutes; auto-lock cannot be disabled. The choice is stored as
+  `idle_lock_minutes` in the encrypted database's `settings` table. A missing
+  or invalid stored value, including the previously accepted 0, means 15
+  minutes. Saving a change immediately updates the existing idle timer and
+  countdown, measured from the last user activity.
+- **Idle-lock countdown.** The same `AppController` timer that enforces the idle
+  lock runs every second and updates a permanent status bar label, such as
+  "Locks in 12 min". Under one minute it shows seconds. In the last 60 seconds,
+  a non-modal inline banner in the Ledger A style shows "Locking in 60 s",
+  counts down, and offers **Stay Unlocked**. That button, or any activity seen
+  by the existing activity filter, resets the idle timer and hides the banner.
+  At zero the app locks as before, destroying the main window and its countdown.
 - **Lockout.** After 4 failed attempts, the 5th locks sign-in for 30 s, and
   each further failure doubles the wait, capped at 1 hour. Because the encrypted ledger cannot be read before sign-in, the counter and
   deadline are stored in a small sidecar file (`zledger.sqlite.lockout`),
@@ -384,6 +398,27 @@ an unsigned release. The environment requires Stephen's approval and accepts onl
   sudo or pkexec itself.
 - macOS: open the verified DMG so zledger.app can be dragged to Applications,
   matching zwriter.
+
+### Temporary update files
+
+The updater cleans temporary files at startup (even if startup update checks are
+off) and before starting a download. It removes unverified
+`zledger-update-*` directories that are at least 24 hours old, and it never
+removes the active download.
+
+After a download passes verification, the updater keeps its directory for the
+user to install and writes a `.zledger-keep` marker containing the version, file
+name, and time. Startup and pre-download cleanup skip every directory with this
+marker, regardless of age. Only after a new verified package has been saved and
+marked does the updater remove earlier kept packages whose version is the same
+or older, leaving the newest verified package. A failed download or a failure to
+write the new marker deletes no kept packages. Downloading an older version does
+not delete a newer kept package.
+
+Cleanup lists directories with `QDir::NoSymLinks` and skips any symlink without
+following or removing it. Before deleting a directory, it confirms that the
+resolved canonical path is directly inside the canonical temporary directory.
+Nested symlinks are removed as links only; their targets are not touched.
 
 ### Release assets
 

@@ -52,9 +52,7 @@ std::optional<QJsonObject> chartResult(const QByteArray &json, QString *error) {
 } // namespace
 
 YahooChartProvider::YahooChartProvider(int timeoutMs)
-    : m_nam(new QNetworkAccessManager), m_timeoutMs(timeoutMs) {}
-
-YahooChartProvider::~YahooChartProvider() { delete m_nam; }
+    : m_timeoutMs(timeoutMs) {}
 
 void YahooChartProvider::cancel() {
   std::lock_guard<std::mutex> lock(m_cancelMutex);

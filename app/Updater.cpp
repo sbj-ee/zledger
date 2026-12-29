@@ -9,6 +9,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTimeZone>
 #include <QLabel>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
@@ -22,6 +25,9 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
+
+#include <cerrno>
+#include <sys/stat.h>
 
 #include "version.hpp"
 
@@ -127,6 +133,71 @@ private:
 };
 
 QString settingsPath() { return UpdateState::filePath(); }
+
+const QString &keepMarkerName() {
+  static const QString name = QStringLiteral(".zledger-keep");
+  return name;
+}
+
+QString markerPath(const QString &dir) { return QDir(dir).filePath(keepMarkerName()); }
+
+// True for anything at the marker path, including a dangling symlink. If the
+// entry cannot be inspected, treat it as present so cleanup preserves the dir.
+bool hasKeepMarker(const QString &dir) {
+  struct stat st {};
+  const QByteArray path = QFile::encodeName(markerPath(dir));
+  if (::lstat(path.constData(), &st) == 0)
+    return true;
+  return errno != ENOENT;
+}
+
+// Returns the canonical path only for a real directory directly inside the
+// canonical temp root. Never resolves an update directory through a symlink.
+QString safeUpdateDir(const QString &path, const QString &canonicalRoot) {
+  if (canonicalRoot.isEmpty())
+    return {};
+  QFileInfo info(path);
+  info.setCaching(false);
+  if (info.isSymLink() || info.isJunction() || !info.isDir() ||
+      !info.fileName().startsWith(QStringLiteral("zledger-update-")))
+    return {};
+  const QString canonical = info.canonicalFilePath();
+  if (canonical.isEmpty() || canonical == canonicalRoot)
+    return {};
+  if (QFileInfo(canonical).path() != canonicalRoot ||
+      canonical != QDir(canonicalRoot).filePath(info.fileName()))
+    return {};
+  return canonical;
+}
+
+QFileInfoList updateDirs(const QString &canonicalRoot) {
+  return QDir(canonicalRoot).entryInfoList({QStringLiteral("zledger-update-*")},
+                                           QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+}
+
+struct KeptPackage {
+  SemVer version;
+  QString file;
+};
+
+std::optional<KeptPackage> readKeptPackage(const QString &dir) {
+  QFileInfo info(markerPath(dir));
+  info.setCaching(false);
+  if (info.isSymLink() || !info.isFile() || info.size() > 16384)
+    return std::nullopt;
+  QFile f(info.filePath());
+  if (!f.open(QIODevice::ReadOnly))
+    return std::nullopt;
+  const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+  KeptPackage kept;
+  kept.version = SemVer::parse(o.value(QStringLiteral("version")).toString());
+  kept.file = o.value(QStringLiteral("file")).toString();
+  if (!kept.version.valid || kept.file.isEmpty() || kept.file == QStringLiteral(".") ||
+      kept.file == QStringLiteral("..") || kept.file.contains(QLatin1Char('/')) ||
+      kept.file.contains(QLatin1Char('\\')))
+    return std::nullopt;
+  return kept;
+}
 
 } // namespace
 
@@ -316,7 +387,110 @@ void Updater::setApiUrl(const QUrl &url) { m_checker->setApiUrl(url); }
 void Updater::setTargetForTests(UpdatePlatform platform, const QString &arch) {
   m_platform = platform;
   m_arch = arch;
+  m_targetSet = true;
   m_downloader->setTarget(platform, arch);
+}
+
+UpdateTarget Updater::effectiveTarget() const {
+  if (m_targetSet)
+    return UpdateTarget{m_platform, m_arch};
+  return currentUpdateTarget();
+}
+
+QString Updater::tempRoot() const {
+  return m_tempRootForTests.isEmpty() ? QDir::tempPath() : m_tempRootForTests;
+}
+
+// Runs at startup and before each download. Unverified leftovers are removed
+// once they are at least 24 hours old. Every directory with a .zledger-keep
+// marker is preserved here, regardless of age: the user still needs that
+// verified package to run apt or drag the DMG. Marked packages are replaced
+// only by installVerified(), after a new package has been verified and marked.
+// The active download is never removed, and symlinks are never followed.
+void Updater::cleanupStaleTempDirs(const QDateTime &now, const QString &tempRoot, const QString &activeDir) {
+  const QString root = tempRoot.isEmpty() ? QDir::tempPath() : tempRoot;
+  const QString canonicalRoot = QDir(root).canonicalPath();
+  if (canonicalRoot.isEmpty())
+    return;
+  const QString active = activeDir.isEmpty() ? QString() : QFileInfo(activeDir).canonicalFilePath();
+  constexpr qint64 kMaxAgeSeconds = 24 * 60 * 60;
+  const auto entries = updateDirs(canonicalRoot);
+  for (const QFileInfo &entry : entries) {
+    if (entry.isSymLink() || entry.isJunction())
+      continue;
+    const QFileInfo info(entry.absoluteFilePath());
+    const QString canonical = safeUpdateDir(entry.absoluteFilePath(), canonicalRoot);
+    if (canonical.isEmpty() || (!active.isEmpty() && canonical == active))
+      continue;
+    if (hasKeepMarker(canonical))
+      continue;
+    const QDateTime modified = info.lastModified().toUTC();
+    if (!modified.isValid() || modified.secsTo(now) < kMaxAgeSeconds)
+      continue;
+    // Recheck immediately before deleting, using the resolved path.
+    const QString checked = safeUpdateDir(entry.absoluteFilePath(), canonicalRoot);
+    if (checked.isEmpty() || checked != canonical || hasKeepMarker(checked))
+      continue;
+    // QDir::removeRecursively() removes nested symlinks themselves without
+    // following them to their targets.
+    QDir(checked).removeRecursively();
+  }
+}
+
+// Keep the verified package after zledger quits. Only after its marker has been
+// written successfully, remove earlier kept packages of the same or an older
+// version. A failed or canceled download never reaches this point, so the
+// previous verified package remains available.
+void Updater::keepVerifiedPackage(const QString &packagePath) {
+  if (!m_tmp)
+    return;
+  m_tmp->setAutoRemove(false);
+  const QString canonicalRoot = QDir(tempRoot()).canonicalPath();
+  const QString dir = safeUpdateDir(m_tmp->path(), canonicalRoot);
+  if (dir.isEmpty()) {
+    qWarning("zledger: could not mark the verified update package for retention");
+    return;
+  }
+  const QString fileName = QFileInfo(packagePath).fileName();
+  QJsonObject o;
+  o.insert(QStringLiteral("version"), m_release.versionString());
+  o.insert(QStringLiteral("file"), fileName);
+  o.insert(QStringLiteral("keptAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+  const QByteArray data = QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n';
+  QFile marker(markerPath(dir));
+  // NewOnly creates the marker exclusively and does not follow an existing link.
+  if (!marker.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+    qWarning("zledger: could not write the verified update retention marker");
+    return;
+  }
+  const bool written = marker.write(data) == data.size() && marker.flush();
+  marker.close();
+  if (!written) {
+    qWarning("zledger: could not write the verified update retention marker");
+    return;
+  }
+
+  const auto current = readKeptPackage(dir);
+  const QFileInfo package(QDir(dir).filePath(fileName));
+  if (!current || package.isSymLink() || !package.isFile())
+    return;
+
+  const auto entries = updateDirs(canonicalRoot);
+  for (const QFileInfo &entry : entries) {
+    if (entry.isSymLink() || entry.isJunction())
+      continue;
+    const QString old = safeUpdateDir(entry.absoluteFilePath(), canonicalRoot);
+    if (old.isEmpty() || old == dir)
+      continue;
+    // Leave unmarked directories, including other in-progress downloads, to
+    // the normal stale-directory cleanup. Preserve unreadable markers.
+    const auto previous = readKeptPackage(old);
+    if (!previous || SemVer::compare(previous->version, current->version) > 0)
+      continue;
+    const QString checked = safeUpdateDir(entry.absoluteFilePath(), canonicalRoot);
+    if (!checked.isEmpty() && checked == old)
+      QDir(checked).removeRecursively();
+  }
 }
 
 bool Updater::checkAtStartupEnabled() {
@@ -338,6 +512,7 @@ void Updater::scheduleStartupCheck(int delayMs) {
     return;
   m_startupScheduled = true;
   QTimer::singleShot(delayMs, this, [this] {
+    cleanupStaleTempDirs(QDateTime::currentDateTimeUtc(), tempRoot(), m_tmp ? m_tmp->path() : QString());
     if (!checkAtStartupEnabled())
       return;
     const UpdateState state = UpdateState::load();
@@ -376,12 +551,8 @@ void Updater::onCheckFinished(const UpdateChecker::Result &result) {
   m_release = result.release;
   if (!UpdatePolicy::shouldOffer(m_release, m_currentVersion, state, m_manual)) {
     if (m_manual) {
-      if (isNewerVersion(m_release.tag, m_currentVersion))
-        showMessage(QStringLiteral("Check for Updates"),
-                    QStringLiteral("zledger %1 is available, but this version was skipped.").arg(m_release.tag));
-      else
-        showMessage(QStringLiteral("Check for Updates"),
-                    QStringLiteral("zledger %1 is up to date.").arg(m_currentVersion));
+      showMessage(QStringLiteral("Check for Updates"),
+                  QStringLiteral("zledger %1 is up to date.").arg(m_currentVersion));
     }
     emit checkFinished(false);
     return;
@@ -391,11 +562,7 @@ void Updater::onCheckFinished(const UpdateChecker::Result &result) {
 }
 
 void Updater::offer() {
-  UpdateTarget target = currentUpdateTarget();
-  if (m_targetSet) {
-    target.platform = m_platform;
-    target.arch = m_arch;
-  }
+  const UpdateTarget target = effectiveTarget();
   UpdateDialog dialog(m_release, m_currentVersion, target.platform, target.arch, m_window);
   const int result = dialog.exec();
   if (dialog.choice() == UpdateDialog::Skip) {
@@ -409,7 +576,8 @@ void Updater::offer() {
 }
 
 void Updater::startDownload() {
-  m_tmp = std::make_unique<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/zledger-update-XXXXXX"));
+  cleanupStaleTempDirs(QDateTime::currentDateTimeUtc(), tempRoot(), m_tmp ? m_tmp->path() : QString());
+  m_tmp = std::make_unique<QTemporaryDir>(tempRoot() + QStringLiteral("/zledger-update-XXXXXX"));
   if (!m_tmp->isValid()) {
     showMessage(QStringLiteral("Update Not Installed"), QStringLiteral("Couldn't create a temporary folder."));
     emit downloadFinished(false, m_lastMessage);
@@ -434,8 +602,7 @@ void Updater::installVerified(const QString &packagePath) {
   const QString absolute = QFileInfo(packagePath).absoluteFilePath();
   // The installer or a manual install may need the verified package after
   // zledger quits. On macOS the user is asked to quit and reopen the app.
-  if (m_tmp)
-    m_tmp->setAutoRemove(false);
+  keepVerifiedPackage(packagePath);
 #if defined(Q_OS_MACOS)
   if (!QDesktopServices::openUrl(QUrl::fromLocalFile(absolute))) {
     m_lastMessage = QStringLiteral("The update was verified, but the disk image couldn't be opened. Open %1 and drag "

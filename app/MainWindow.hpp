@@ -32,6 +32,10 @@ public:
   void showSummary();
   void showAccount(qint64 accountId);
 
+  // Idle-lock countdown driven by AppController's activity filter and timer.
+  void setIdleCountdown(qint64 remainingMs);
+  void clearIdleCountdown();
+
   // Exposed for GUI tests.
   QStackedWidget *pages() const { return m_pages; }
   QTableWidget *summaryTable() const { return m_summaryTable; }
@@ -39,6 +43,8 @@ public:
   QLabel *summaryQuoteLine() const { return m_quoteStatus; }
   QListWidget *sidebar() const { return m_sidebar; }
   QLabel *emptyHint() const { return m_emptyHint; }
+
+  void showSettings();
 
   void newAccount();
   void editAccount();
@@ -56,6 +62,8 @@ public:
 
 signals:
   void lockRequested();
+  void stayUnlockedRequested();
+  void idleLockSettingChanged(int minutes);
   void quoteFetchFinished();
 
 private:
@@ -97,6 +105,9 @@ private:
   QStringList m_fetchQueue;
   QThread *m_fetchThread = nullptr;
   Updater *m_updater = nullptr;
+  QLabel *m_idleCountdown = nullptr;
+  QWidget *m_idleNotice = nullptr;
+  QLabel *m_idleNoticeLabel = nullptr;
 };
 
 } // namespace zledger

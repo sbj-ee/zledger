@@ -5,9 +5,11 @@ function(zledger_test name)
   target_link_libraries(${name} PRIVATE zledger_core Qt6::Test ${ARGN})
   zledger_set_warnings(${name})
   add_test(NAME ${name} COMMAND ${name})
-  # Isolated, headless: offscreen platform, scratch config/data dirs.
+  # Isolated, headless: offscreen platform, scratch config/data/temp dirs.
+  # Main windows run updater startup cleanup, so never use the system temp dir.
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
   set_tests_properties(${name} PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-config")
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-config;TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp")
 endfunction()
 
 zledger_test(tst_money)
@@ -44,3 +46,17 @@ target_compile_definitions(tst_update PRIVATE ZLEDGER_SOURCE_DIR="${CMAKE_SOURCE
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME macos_bundle_check
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test-macos-bundle.py")
+
+zledger_test(tst_idle Qt6::Widgets)
+target_include_directories(tst_idle PRIVATE ${CMAKE_SOURCE_DIR}/app)
+target_sources(tst_idle PRIVATE
+  ${CMAKE_SOURCE_DIR}/app/AppController.cpp ${CMAKE_SOURCE_DIR}/app/AppController.hpp
+  ${CMAKE_SOURCE_DIR}/app/AuthDialogs.cpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.hpp
+  ${CMAKE_SOURCE_DIR}/app/MainWindow.cpp ${CMAKE_SOURCE_DIR}/app/MainWindow.hpp
+  ${CMAKE_SOURCE_DIR}/app/Editors.cpp ${CMAKE_SOURCE_DIR}/app/Editors.hpp
+  ${CMAKE_SOURCE_DIR}/app/Updater.cpp ${CMAKE_SOURCE_DIR}/app/Updater.hpp
+  ${CMAKE_SOURCE_DIR}/app/Theme.cpp ${CMAKE_SOURCE_DIR}/app/Theme.hpp)
+qt_add_resources(tst_idle tst_idle_icons
+  BASE ${CMAKE_SOURCE_DIR}/assets
+  PREFIX /zledger
+  FILES ${ZLEDGER_TEST_ICONS})

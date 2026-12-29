@@ -57,6 +57,9 @@ signals:
 
 private:
   void moveSelected(int direction);
+  void editAccountById(qint64 id);
+  void deleteAccountById(qint64 id);
+  void showAccountContextMenu(qint64 id, const QPoint &globalPos);
   qint64 selectedAccount() const;
   void updateMoveActions();
   void updateEditActions();

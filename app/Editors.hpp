@@ -22,7 +22,7 @@ public:
   explicit AccountDialog(QWidget *parent = nullptr);
   void setAccount(const Account &account);
   // When the account has entries, the type cannot be changed.
-  void setTypeLocked(bool locked);
+  void setTypeLocked(int entries);
   Account account() const { return m_account; }
 
 private:
@@ -34,6 +34,7 @@ private:
   QComboBox *m_type = nullptr;
   QLineEdit *m_balance = nullptr;
   QLabel *m_error = nullptr;
+  QLabel *m_typeNote = nullptr;
 };
 
 // Bank entry editor. In add mode, Enter saves and starts the next entry.

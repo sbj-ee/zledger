@@ -11,6 +11,11 @@ All notable changes to zledger are documented here. The format follows
 - Add, edit, and delete accounts from the Account menu and the toolbar.
   New Account uses Ctrl+Shift+N. New accounts are placed at the end of the
   user-set order.
+- Edit Account is available from Account > Edit Account… (Ctrl+E), the
+  right-click menu in the sidebar and summary, a double-click on a summary
+  row, and the Edit Account… button on each account screen. The name and
+  starting balance can be changed at any time, and balances update
+  immediately. The type is locked while the account has entries.
 - Deleting an account asks for confirmation and is blocked while the account
   has entries.
 - Add, edit, and delete bank and brokerage entries, including the adopted

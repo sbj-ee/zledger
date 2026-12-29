@@ -6,6 +6,13 @@
 #include "Theme.hpp"
 #include "Editors.hpp"
 
+#include <QComboBox>
+#include <QContextMenuEvent>
+#include <QFile>
+#include <QMenu>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <functional>
 #include <QCheckBox>
 #include <QDateEdit>
 #include <QDialog>
@@ -467,6 +474,280 @@ private slots:
       }
     }
   }
+  void editAccountWithEntriesRecalculatesAndPersists() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("ledger.sqlite"));
+    const QString snapshot = dir.filePath(QStringLiteral("snapshot.sqlite"));
+    const QString password = QStringLiteral("synthetic test password");
+    Database db;
+    QVERIFY(db.createEncrypted(path, password));
+    db.finishCreation();
+    const auto bank = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0});
+    const auto brok = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 50000, 1});
+    QVERIFY(bank && brok);
+    for (const Cents amount : {Cents(20000), Cents(-5000)}) {
+      BankEntry e;
+      e.accountId = *bank;
+      e.date = QDate(2026, 3, 2);
+      e.amount = amount;
+      QVERIFY(db.addBankEntry(e));
+    }
+    BrokerageEntry b;
+    b.accountId = *brok;
+    b.date = QDate(2026, 3, 2);
+    b.type = QStringLiteral("buy");
+    b.symbol = QStringLiteral("ACME");
+    b.shares = kSharesScale;
+    b.costBasis = 10000;
+    b.pricePerShare = 1000000;
+    QVERIFY(db.addBrokerageEntry(b));
+
+    FakeQuoteProvider fake;
+    {
+      QuoteService quotes(db, fake);
+      quotes.storeQuote(Quote{QStringLiteral("ACME"), 1000000, QDateTime::currentDateTimeUtc()},
+                        QDateTime::currentDateTimeUtc());
+      MainWindow w(db, quotes);
+      w.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+      auto change = [&](qint64 id, const QString &name, const QString &balance, const QString &expectedNote) {
+        w.showAccount(id);
+        QString failure;
+        QTimer::singleShot(0, &w, [&] {
+          auto *dialog = qobject_cast<AccountDialog *>(QApplication::activeModalWidget());
+          if (!dialog) {
+            failure = QStringLiteral("Edit Account dialog did not open");
+            return;
+          }
+          auto *nameField = dialog->findChild<QLineEdit *>(QStringLiteral("accountName"));
+          auto *balanceField = dialog->findChild<QLineEdit *>(QStringLiteral("startingBalance"));
+          auto *type = dialog->findChild<QComboBox *>(QStringLiteral("accountType"));
+          auto *note = dialog->findChild<QLabel *>(QStringLiteral("accountTypeNote"));
+          if (!nameField->isEnabled() || nameField->isReadOnly() || !balanceField->isEnabled() ||
+              balanceField->isReadOnly())
+            failure = QStringLiteral("name or starting balance is not editable");
+          else if (type->isEnabled() || !note || !note->isVisible() || note->text() != expectedNote)
+            failure = QStringLiteral("type lock or explanation is missing");
+          nameField->setText(name);
+          balanceField->setText(balance);
+          QTest::mouseClick(dialog->findChild<QPushButton *>(QStringLiteral("saveButton")), Qt::LeftButton);
+          if (dialog->isVisible()) {
+            failure += QStringLiteral(" save failed");
+            dialog->reject();
+          }
+        });
+        w.findChild<QAction *>(QStringLiteral("editAccountAction"))->trigger();
+        return failure;
+      };
+
+      QString failure = change(*bank, QStringLiteral("Renamed Checking"), QStringLiteral("2000.00"),
+                               QStringLiteral("Type can't change while this account has 2 entries."));
+      QVERIFY2(failure.isEmpty(), qPrintable(failure));
+      auto *bankTable = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
+      QVERIFY(bankTable);
+      QCOMPARE(bankTable->item(0, 9)->text(), formatCents(220000));
+      QCOMPARE(bankTable->item(1, 9)->text(), formatCents(215000));
+      QCOMPARE(w.summaryTable()->item(0, 0)->text(), QStringLiteral("Renamed Checking"));
+      QCOMPARE(w.summaryTable()->item(0, 2)->text(), formatCents(215000));
+      QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Total = %1").arg(formatCents(265000)));
+
+      failure = change(*brok, QStringLiteral("Renamed Brokerage"), QStringLiteral("-50.00"),
+                       QStringLiteral("Type can't change while this account has 1 entry."));
+      QVERIFY2(failure.isEmpty(), qPrintable(failure));
+      auto *brokTable = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("brokerageEntries"));
+      QVERIFY(brokTable);
+      QCOMPARE(brokTable->item(0, 10)->text(), formatCents(-15000));
+      QCOMPARE(w.summaryTable()->item(1, 0)->text(), QStringLiteral("Renamed Brokerage"));
+      QCOMPARE(w.summaryTable()->item(1, 2)->text(), formatCents(-5000));
+      QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Total = %1").arg(formatCents(210000)));
+
+      // Copy the file before closing to verify that saving the dialog persisted the change.
+      QVERIFY(QFile::copy(path, snapshot));
+    }
+    db.close();
+
+    Database reopened;
+    QVERIFY(reopened.unlockEncrypted(snapshot, password));
+    QVERIFY(reopened.isEncrypted());
+    const auto savedBank = reopened.account(*bank);
+    const auto savedBrok = reopened.account(*brok);
+    QVERIFY(savedBank && savedBrok);
+    QCOMPARE(savedBank->name, QStringLiteral("Renamed Checking"));
+    QCOMPARE(savedBank->startingBalance, Cents(200000));
+    QCOMPARE(savedBank->type, AccountType::Bank);
+    QCOMPARE(savedBrok->name, QStringLiteral("Renamed Brokerage"));
+    QCOMPARE(savedBrok->startingBalance, Cents(-5000));
+    QFile file(snapshot);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QVERIFY(!file.readAll().contains("Renamed Checking"));
+  }
+
+  void emptyAccountTypeRemainsEditable() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = db.addAccount({0, QStringLiteral("Empty Account"), AccountType::Bank, 0, 0});
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(*id);
+    bool opened = false, enabled = false, noteHidden = false;
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<AccountDialog *>(QApplication::activeModalWidget());
+      if (!dialog)
+        return;
+      opened = true;
+      enabled = dialog->findChild<QComboBox *>(QStringLiteral("accountType"))->isEnabled();
+      noteHidden = !dialog->findChild<QLabel *>(QStringLiteral("accountTypeNote"))->isVisible();
+      dialog->reject();
+    });
+    w.editAccount();
+    QVERIFY(opened);
+    QVERIFY(enabled);
+    QVERIFY(noteHidden);
+  }
+
+  void editAccountEntryPoints_data() {
+    QTest::addColumn<QString>("method");
+    for (const char *method : {"menu", "shortcut", "sidebar context", "summary context", "double-click",
+                               "bank button", "brokerage button", "sidebar delete", "summary delete"})
+      QTest::newRow(method) << QString::fromLatin1(method);
+  }
+
+  void editAccountEntryPoints() {
+    QFETCH(QString, method);
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto bank = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0});
+    const auto brok = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 5000, 1});
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+
+    auto *editAction = w.findChild<QAction *>(QStringLiteral("editAccountAction"));
+    QVERIFY(editAction);
+    QCOMPARE(editAction->shortcut(), QKeySequence(QStringLiteral("Ctrl+E")));
+    bool inAccountMenu = false;
+    for (auto *menu : w.findChildren<QMenu *>()) {
+      if (menu->title() == QLatin1String("&Account"))
+        inAccountMenu = menu->actions().contains(editAction);
+    }
+    QVERIFY(inAccountMenu);
+    int shortcutUses = 0;
+    for (auto *action : w.findChildren<QAction *>()) {
+      if (action->shortcuts().contains(QKeySequence(QStringLiteral("Ctrl+E"))))
+        ++shortcutUses;
+    }
+    QCOMPARE(shortcutUses, 1);
+
+    const bool useBank = method == QLatin1String("bank button");
+    const qint64 target = useBank ? *bank : *brok;
+    const bool deleting = method.endsWith(QLatin1String("delete"));
+    bool opened = false;
+    QString openedName, failure, modalTitle;
+    QStringList contextItems;
+
+    auto inspectDialog = [&] {
+      QWidget *modal = QApplication::activeModalWidget();
+      if (!modal) {
+        failure = QStringLiteral("dialog did not open");
+        return;
+      }
+      opened = true;
+      modalTitle = modal->windowTitle();
+      if (auto *dialog = qobject_cast<AccountDialog *>(modal)) {
+        openedName = dialog->findChild<QLineEdit *>(QStringLiteral("accountName"))->text();
+        dialog->reject();
+      } else if (auto *other = qobject_cast<QDialog *>(modal)) {
+        other->reject();
+      }
+    };
+
+    const bool context = method.contains(QLatin1String("context")) || deleting;
+    if (context) {
+      w.showAccount(*bank); // The context target must not depend on the current page.
+      if (method.startsWith(QLatin1String("summary")))
+        w.showSummary();
+      QTimer::singleShot(0, &w, [&] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (!menu) {
+          failure = QStringLiteral("context menu did not open");
+          return;
+        }
+        for (auto *a : menu->actions())
+          contextItems << a->text();
+        auto *chosen = menu->findChild<QAction *>(deleting ? QStringLiteral("contextDeleteAccountAction")
+                                                           : QStringLiteral("contextEditAccountAction"));
+        if (!chosen) {
+          failure = QStringLiteral("context action missing");
+          menu->close();
+          return;
+        }
+        QTimer::singleShot(0, &w, inspectDialog);
+        QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(chosen).center());
+      });
+    } else {
+      QTimer::singleShot(0, &w, inspectDialog);
+    }
+
+    if (method == QLatin1String("menu")) {
+      w.showAccount(target);
+      editAction->trigger();
+    } else if (method == QLatin1String("shortcut")) {
+      // Setting up the selection happens synchronously; the queued check still runs afterward.
+      w.showAccount(target);
+      QTest::keyClick(&w, Qt::Key_E, Qt::ControlModifier);
+    } else if (method.startsWith(QLatin1String("sidebar"))) {
+      const QPoint pos = w.sidebar()->visualItemRect(w.sidebar()->item(2)).center();
+      QContextMenuEvent event(QContextMenuEvent::Mouse, pos, w.sidebar()->viewport()->mapToGlobal(pos));
+      QCoreApplication::sendEvent(w.sidebar()->viewport(), &event);
+    } else if (method.startsWith(QLatin1String("summary"))) {
+      const QPoint pos = w.summaryTable()->visualItemRect(w.summaryTable()->item(1, 0)).center();
+      QContextMenuEvent event(QContextMenuEvent::Mouse, pos, w.summaryTable()->viewport()->mapToGlobal(pos));
+      QCoreApplication::sendEvent(w.summaryTable()->viewport(), &event);
+    } else if (method == QLatin1String("double-click")) {
+      w.showSummary();
+      auto *table = w.summaryTable();
+      const QPoint pos = table->visualItemRect(table->item(1, 2)).center();
+      QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, pos);
+      QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, pos);
+    } else {
+      w.showAccount(target);
+      auto *button = w.pages()->currentWidget()->findChild<QPushButton *>(QStringLiteral("editAccountButton"));
+      QVERIFY(button);
+      QVERIFY(button->isVisible());
+      QCOMPARE(button->text(), QStringLiteral("Edit Account…"));
+      QTest::mouseClick(button, Qt::LeftButton);
+    }
+    QTest::qWait(50);
+
+    QVERIFY2(opened, qPrintable(failure));
+    if (context)
+      QCOMPARE(contextItems, (QStringList{QStringLiteral("Edit Account…"), QStringLiteral("Delete Account…")}));
+    if (deleting) {
+      QCOMPARE(modalTitle, QStringLiteral("Delete Account"));
+      QCOMPARE(db.accounts().size(), 2);
+    } else {
+      QCOMPARE(modalTitle, QStringLiteral("Edit Account"));
+      QCOMPARE(openedName, db.account(target)->name);
+    }
+    if (method == QLatin1String("double-click")) {
+      QCOMPARE(w.pages()->currentIndex(), 0);
+      QCOMPARE(w.summaryTable()->editTriggers(), QAbstractItemView::NoEditTriggers);
+      auto *hint = w.pages()->widget(0)->findChild<QLabel *>(QStringLiteral("summaryHint"));
+      QVERIFY(hint);
+      QCOMPARE(hint->text(),
+               QStringLiteral("Values are read-only. Double-click an account to edit its settings."));
+    }
+  }
+
 };
 
 QTEST_MAIN(TstUi)

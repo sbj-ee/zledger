@@ -236,14 +236,17 @@ QHeaderView::section {
 QTableCornerButton::section { background-color: @dark; border: none; }
 
 QLabel#accountHeader {
-  border-bottom: 1px solid #c4b695;
+  background: transparent;
   padding: 8px 12px;
 }
-QLabel#accountHeader[accountType="bank"] {
+QWidget#accountHeaderBar {
+  border-bottom: 1px solid #c4b695;
+}
+QWidget#accountHeaderBar[accountType="bank"] {
   background-color: @bank;
   border-left: 6px solid #52748c;
 }
-QLabel#accountHeader[accountType="brokerage"] {
+QWidget#accountHeaderBar[accountType="brokerage"] {
   background-color: @brokerage;
   border-left: 6px solid #5d7d50;
 }
@@ -277,6 +280,7 @@ QPushButton {
 QPushButton:hover { background-color: #e3d6b6; }
 QPushButton:pressed { background-color: #d8c9a5; }
 QPushButton:default { border-color: #6f6048; }
+QComboBox:disabled { color: #857b68; background-color: #ece2c8; }
 QPushButton:disabled { color: #857b68; background-color: @paper; border-color: #cfc2a4; }
 
 QScrollBar:vertical { background: @paper; width: 12px; margin: 0; }

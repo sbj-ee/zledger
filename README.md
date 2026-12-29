@@ -26,6 +26,11 @@ Rockefeller began in 1855 while working as a teenage clerk.
    Enter the name, choose Bank or Brokerage, and enter the starting balance.
    The new account is added at the end of the account order and appears in the
    sidebar and on the summary.
+   To change an existing account, choose **Account > Edit Account…** (Ctrl+E),
+   right-click the account in the sidebar or summary, double-click its row in
+   the summary, or use **Edit Account…** at the top of the account screen.
+   The name and starting balance can always be changed. The type can change
+   only while the account has no entries.
 3. **Add entries.** Open the account, then choose **Entry > New Entry…**, or
    press Ctrl+N or Insert. The date starts as today. Tab moves through the
    fields. Enter saves the entry and starts the next one. Esc closes the editor.

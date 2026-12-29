@@ -72,6 +72,12 @@ AccountDialog::AccountDialog(QWidget *parent) : QDialog(parent) {
   m_balance->setPlaceholderText(QStringLiteral("0.00"));
   form->addRow(QStringLiteral("Name:"), m_name);
   form->addRow(QStringLiteral("Type:"), m_type);
+  m_typeNote = new QLabel(this);
+  m_typeNote->setObjectName(QStringLiteral("accountTypeNote"));
+  m_typeNote->setWordWrap(true);
+  m_typeNote->setContentsMargins(0, 2, 0, 3);
+  m_typeNote->hide();
+  form->addRow(QString(), m_typeNote);
   form->addRow(QStringLiteral("Starting balance:"), m_balance);
   layout->addLayout(form);
   m_error = errorLabel(this);
@@ -87,15 +93,27 @@ AccountDialog::AccountDialog(QWidget *parent) : QDialog(parent) {
 void AccountDialog::setAccount(const Account &account) {
   m_account = account;
   setWindowTitle(QStringLiteral("Edit Account"));
+  setMinimumWidth(560);
   m_name->setText(account.name);
   m_type->setCurrentIndex(account.type == AccountType::Brokerage ? 1 : 0);
   m_balance->setText(centsText(account.startingBalance));
+  m_name->setEnabled(true);
+  m_name->setReadOnly(false);
+  m_balance->setEnabled(true);
+  m_balance->setReadOnly(false);
 }
 
-void AccountDialog::setTypeLocked(bool locked) {
+void AccountDialog::setTypeLocked(int entries) {
+  const bool locked = entries > 0;
   m_type->setEnabled(!locked);
-  if (locked)
-    m_type->setToolTip(QStringLiteral("The account type cannot change while the account has entries."));
+  QString note;
+  if (locked) {
+    note = entries == 1 ? QStringLiteral("Type can't change while this account has 1 entry.")
+                        : QStringLiteral("Type can't change while this account has %1 entries.").arg(entries);
+  }
+  m_type->setToolTip(note);
+  m_typeNote->setText(note);
+  m_typeNote->setVisible(locked);
 }
 
 void AccountDialog::showError(const QString &message) { setErrorText(m_error, message); }

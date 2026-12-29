@@ -25,8 +25,9 @@ Decided by Stephen on December 28, 2026:
 ## Screens
 
 - **Summary (main screen, Spec).** Read-only list of every account with its
-  current value, plus the grand total. Nothing on it can be edited: the table
-  has editing disabled and every cell is non-editable.
+  current value, plus the grand total. The table values are read-only: the table
+  has editing disabled and every cell is non-editable. Double-clicking an account
+  row opens the Edit Account dialog.
 - **Account order (Decided).** The summary and sidebar list accounts by
   `accounts.sort_order`; select an account and use **Move Up** or **Move Down**.
   These actions change only the display order.
@@ -206,7 +207,12 @@ Accounts can be added, edited, and deleted. A new account is appended to the
 user-set order. Deleting an account asks for confirmation and is blocked while
 the account has any entries; the message includes the entry count. The account
 type cannot be changed while the account has entries, because bank and
-brokerage entries are stored separately.
+brokerage entries are stored separately. The dialog disables the type selector
+and explains why. The name and starting balance remain editable.
+
+Edit Account is available from the Account menu (Ctrl+E), the context menus of
+the sidebar and summary table, double-clicking a summary row, and the button in
+each account screen header. Summary values themselves remain read-only.
 
 Entries can be added, edited, and deleted on both account types. The add editor
 starts with today's date. Tab moves between fields, Enter saves and starts the

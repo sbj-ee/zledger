@@ -6,6 +6,7 @@
 #include <QAction>
 #include <QDateTime>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
@@ -27,6 +28,7 @@ namespace zledger {
 namespace {
 
 constexpr int kEntryIdRole = Qt::UserRole + 10;
+constexpr int kAccountIdRole = Qt::UserRole + 11;
 constexpr int kClearedColumn = 5;
 constexpr int kReconciledColumn = 6;
 
@@ -112,6 +114,7 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   connect(newAccountAction, &QAction::triggered, this, &MainWindow::newAccount);
   m_editAccount = accountMenu->addAction(QStringLiteral("&Edit Account…"));
   m_editAccount->setObjectName(QStringLiteral("editAccountAction"));
+  m_editAccount->setShortcut(QKeySequence(QStringLiteral("Ctrl+E")));
   connect(m_editAccount, &QAction::triggered, this, &MainWindow::editAccount);
   m_deleteAccount = accountMenu->addAction(QStringLiteral("&Delete Account…"));
   m_deleteAccount->setObjectName(QStringLiteral("deleteAccountAction"));
@@ -169,6 +172,19 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   splitter->setSizes({180, 1000});
   setCentralWidget(splitter);
 
+  m_sidebar->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(m_sidebar, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+    QListWidgetItem *item = m_sidebar->itemAt(pos);
+    QPoint global = m_sidebar->viewport()->mapToGlobal(pos);
+    if (pos.x() < 0 || pos.y() < 0) {
+      item = m_sidebar->currentItem();
+      if (item)
+        global = m_sidebar->viewport()->mapToGlobal(m_sidebar->visualItemRect(item).center());
+    }
+    if (item)
+      showAccountContextMenu(item->data(Qt::UserRole).toLongLong(), global);
+  });
+
   connect(m_sidebar, &QListWidget::currentRowChanged, this, [this](int row) {
     if (row < 0)
       return;
@@ -197,7 +213,7 @@ QWidget *MainWindow::buildSummaryPage() {
   layout->setContentsMargins(18, 14, 18, 14);
   auto *title = new QLabel(QStringLiteral("<h2>Summary</h2>"), page);
   layout->addWidget(title);
-  auto *hint = new QLabel(QStringLiteral("Read-only. Nothing can be edited on this screen."), page);
+  auto *hint = new QLabel(QStringLiteral("Values are read-only. Double-click an account to edit its settings."), page);
   hint->setObjectName(QStringLiteral("summaryHint"));
   layout->addWidget(hint);
 
@@ -218,8 +234,25 @@ QWidget *MainWindow::buildSummaryPage() {
             }
           });
   connect(m_summaryTable, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
-    if (row >= 0 && m_sidebar->item(row + 1))
-      showAccount(m_sidebar->item(row + 1)->data(Qt::UserRole).toLongLong());
+    if (row >= 0 && m_summaryTable->item(row, 0))
+      editAccountById(m_summaryTable->item(row, 0)->data(kAccountIdRole).toLongLong());
+  });
+  m_summaryTable->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(m_summaryTable, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+    QTableWidgetItem *item = m_summaryTable->itemAt(pos);
+    QPoint global = m_summaryTable->viewport()->mapToGlobal(pos);
+    if (pos.x() < 0 || pos.y() < 0) {
+      item = m_summaryTable->currentItem();
+      if (item)
+        global = m_summaryTable->viewport()->mapToGlobal(m_summaryTable->visualItemRect(item).center());
+    }
+    if (!item)
+      return;
+    const int row = item->row();
+    const qint64 id = m_summaryTable->item(row, 0)->data(kAccountIdRole).toLongLong();
+    m_summaryTable->setCurrentCell(row, item->column());
+    m_summaryTable->selectRow(row);
+    showAccountContextMenu(id, global);
   });
   layout->addWidget(m_summaryTable);
 
@@ -252,7 +285,21 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
                             page);
   header->setObjectName(QStringLiteral("accountHeader"));
   header->setProperty("accountType", accountTypeName(a.type));
-  layout->addWidget(header);
+  header->setWordWrap(true);
+  auto *headerBar = new QWidget(page);
+  headerBar->setObjectName(QStringLiteral("accountHeaderBar"));
+  headerBar->setProperty("accountType", accountTypeName(a.type));
+  headerBar->setAttribute(Qt::WA_StyledBackground, true);
+  auto *headerLayout = new QHBoxLayout(headerBar);
+  headerLayout->setContentsMargins(0, 0, 12, 0);
+  headerLayout->addWidget(header, 1);
+  auto *editButton = new QPushButton(QStringLiteral("Edit Account…"), headerBar);
+  editButton->setObjectName(QStringLiteral("editAccountButton"));
+  editButton->setToolTip(QStringLiteral("Edit the account name and starting balance (Ctrl+E)"));
+  headerLayout->addWidget(editButton, 0, Qt::AlignVCenter);
+  const qint64 accountId = a.id;
+  connect(editButton, &QPushButton::clicked, this, [this, accountId] { editAccountById(accountId); });
+  layout->addWidget(headerBar);
 
   if (bank) {
     auto *t = readOnlyTable({QStringLiteral("Date"), QStringLiteral("Type"), QStringLiteral("Number"),
@@ -379,7 +426,9 @@ void MainWindow::refresh() {
   for (const AccountValue &v : s.accounts) {
     const bool bank = v.account.type == AccountType::Bank;
     m_summaryTable->insertRow(row);
-    m_summaryTable->setItem(row, 0, ro(v.account.name));
+    auto *accountItem = ro(v.account.name);
+    accountItem->setData(kAccountIdRole, v.account.id);
+    m_summaryTable->setItem(row, 0, accountItem);
     m_summaryTable->setItem(row, 1, ro(bank ? QStringLiteral("Bank") : QStringLiteral("Brokerage")));
     m_summaryTable->setItem(row, 2, money(v.value));
     QString status;
@@ -520,14 +569,31 @@ void MainWindow::newAccount() {
   showAccount(*id);
 }
 
-void MainWindow::editAccount() {
-  const qint64 id = selectedAccount();
+void MainWindow::showAccountContextMenu(qint64 id, const QPoint &globalPos) {
+  if (id == 0 || !m_db.account(id))
+    return;
+  QMenu menu(this);
+  menu.setObjectName(QStringLiteral("accountContextMenu"));
+  auto *edit = menu.addAction(QStringLiteral("Edit Account…"));
+  edit->setObjectName(QStringLiteral("contextEditAccountAction"));
+  auto *remove = menu.addAction(QStringLiteral("Delete Account…"));
+  remove->setObjectName(QStringLiteral("contextDeleteAccountAction"));
+  QAction *chosen = menu.exec(globalPos);
+  if (chosen == edit)
+    editAccountById(id);
+  else if (chosen == remove)
+    deleteAccountById(id);
+}
+
+void MainWindow::editAccount() { editAccountById(selectedAccount()); }
+
+void MainWindow::editAccountById(qint64 id) {
   const auto account = m_db.account(id);
   if (!account)
     return;
   AccountDialog dialog(this);
   dialog.setAccount(*account);
-  dialog.setTypeLocked(m_db.entryCount(id) > 0);
+  dialog.setTypeLocked(m_db.entryCount(id));
   if (dialog.exec() != QDialog::Accepted)
     return;
   Account updated = dialog.account();
@@ -536,12 +602,29 @@ void MainWindow::editAccount() {
     QMessageBox::warning(this, QStringLiteral("zledger"), m_db.lastError());
     return;
   }
+  const bool fromSummary = m_pages->currentIndex() == 0;
   refresh();
   showAccount(id);
+  if (fromSummary) {
+    m_sidebar->blockSignals(true);
+    m_sidebar->setCurrentRow(0);
+    m_sidebar->blockSignals(false);
+    showSummary();
+    for (int row = 0; row < m_summaryTable->rowCount(); ++row) {
+      if (m_summaryTable->item(row, 0)->data(kAccountIdRole).toLongLong() == id) {
+        m_summaryTable->setCurrentCell(row, 0);
+        m_summaryTable->selectRow(row);
+        break;
+      }
+    }
+    updateMoveActions();
+    updateEditActions();
+  }
 }
 
-void MainWindow::deleteAccount() {
-  const qint64 id = selectedAccount();
+void MainWindow::deleteAccount() { deleteAccountById(selectedAccount()); }
+
+void MainWindow::deleteAccountById(qint64 id) {
   const auto account = m_db.account(id);
   if (!account)
     return;

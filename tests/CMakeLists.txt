@@ -1,0 +1,20 @@
+find_package(Qt6 REQUIRED COMPONENTS Test)
+
+function(zledger_test name)
+  add_executable(${name} ${name}.cpp)
+  target_link_libraries(${name} PRIVATE zledger_core Qt6::Test ${ARGN})
+  zledger_set_warnings(${name})
+  add_test(NAME ${name} COMMAND ${name})
+  # Isolated, headless: offscreen platform, scratch config/data dirs.
+  set_tests_properties(${name} PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-config")
+endfunction()
+
+zledger_test(tst_money)
+zledger_test(tst_store)
+zledger_test(tst_quotes)
+zledger_test(tst_valuation)
+zledger_test(tst_auth)
+zledger_test(tst_ui Qt6::Widgets)
+target_include_directories(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app)
+target_sources(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app/MainWindow.cpp ${CMAKE_SOURCE_DIR}/app/MainWindow.hpp)

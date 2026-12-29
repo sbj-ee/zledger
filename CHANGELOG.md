@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to zledger are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [0.1.0] — Unreleased
+
+### Added
+
+- Initial scaffold: C++20 / Qt 6 Widgets desktop app with a sign-in gate.
+- First-run setup creates the single user (no default credentials); argon2id
+  password hashing via libsodium; failed sign-in lockout with exponential
+  backoff persisted in SQLite; explicit Lock and idle-timeout auto-lock
+  (default 15 minutes); optional TOTP (RFC 6238), off by default.
+- Read-only Summary screen listing each account's value and the grand total,
+  with one page per account; bank and brokerage pages use different colors.
+- SQLite storage (schema version 1) with integer cents, 1e-4 prices and 1e-6
+  share quantities.
+- QuoteProvider interface, a fake provider for tests, and a Yahoo Finance
+  chart provider (the keyless source EquityTracker uses through yfinance),
+  with an on-disk quote cache, daily price history, forward-fill of missing
+  quotes, mid-history gap backfill, and offline fallback marked "stale as of".
+- Design document: docs/DESIGN.md.
+- CI workflows (version checks, Linux amd64, ASan + UBSan, macOS arm64) and a
+  release workflow with minisign-signed checksums. Nothing is released yet.

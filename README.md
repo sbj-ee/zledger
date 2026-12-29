@@ -1,3 +1,73 @@
 # zledger
 
-A simple personal ledger. Private repository; design and scaffold in progress.
+**0.1.0** — scaffold, not released.
+
+zledger is a simple personal ledger for Linux (amd64) and macOS (Apple
+Silicon), built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
+bank and brokerage accounts in one local SQLite file and shows a read-only
+summary of every account's value and the grand total. Brokerage values use
+live quotes.
+
+## Status
+
+Early scaffold (0.1.0). The sign-in gate, storage schema, valuation, quote
+cache and the summary and account screens are in place; editing entries,
+account management and settings screens come next. See
+[docs/DESIGN.md](docs/DESIGN.md).
+
+## Features in the scaffold
+
+- **Sign-in gate.** On first run, a setup dialog creates the single user;
+  there are no default credentials. Every later start asks for the password
+  before any ledger data is shown. Passwords are hashed with argon2id
+  (libsodium). Repeated failures lock sign-in with exponential backoff, and
+  the lockout survives restarts. **Lock** on the toolbar, or 15 minutes of
+  inactivity (configurable with the `idle_lock_minutes` setting), locks the
+  app again. Optional authenticator codes (TOTP) are supported and off by
+  default.
+- **Summary screen.** Each account's current value and the grand total.
+  Nothing on this screen can be edited.
+- **Account screens.** One page per account, reached from the sidebar. Bank
+  pages are light blue and brokerage pages light green. Bank rows show date,
+  type, number, description, amount, cleared/reconciled, notes and a running
+  balance. Brokerage rows show date, type, description, symbol, shares, cost
+  basis and notes.
+- **Quotes.** Latest prices and daily closes come from the same keyless Yahoo
+  Finance chart endpoint that EquityTracker uses through yfinance. Prices are
+  cached in the database. When offline, the last known price is carried
+  forward and marked "stale as of". A missing quote never values a holding at
+  zero.
+
+## Building
+
+Requirements: CMake 3.21+, Ninja, a C++20 compiler, Qt 6.4+ (Core, Gui,
+Widgets, Network, Sql with the SQLite driver) and libsodium.
+
+```sh
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+./build/app/zledger            # or: --database path/to/ledger.sqlite
+```
+
+Sanitizer build:
+
+```sh
+cmake -B build-san -G Ninja -DCMAKE_BUILD_TYPE=Debug -DZLEDGER_SANITIZE=ON
+cmake --build build-san && ctest --test-dir build-san --output-on-failure
+```
+
+## Version bumps
+
+The version lives in `project(zledger VERSION ...)` in `CMakeLists.txt` and
+is mirrored in the `VERSION` file. Every pull request bumps it (patch for
+fixes and documentation, minor for features) and adds a CHANGELOG entry.
+`scripts/check-version.sh` checks that CMakeLists.txt, VERSION, the top
+CHANGELOG heading and the README agree; `scripts/check-version-increase.sh`
+checks that a pull request raises the version.
+
+## Data location
+
+The ledger is stored in `zledger.sqlite` under the platform's application
+data folder (for example `~/.local/share/zledger/` on Linux). Amounts are
+stored as integer cents, never floating point.

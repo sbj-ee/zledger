@@ -1,0 +1,41 @@
+#include "AppController.hpp"
+#include "Database.hpp"
+#include "YahooChartProvider.hpp"
+
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QMessageBox>
+
+#include "version.hpp"
+
+using namespace zledger;
+
+int main(int argc, char *argv[]) {
+  QApplication app(argc, argv);
+  QCoreApplication::setApplicationName(QStringLiteral("zledger"));
+  QCoreApplication::setApplicationVersion(QLatin1String(kVersionString));
+  QCoreApplication::setOrganizationDomain(QStringLiteral("example.com"));
+
+  QCommandLineParser parser;
+  parser.setApplicationDescription(QStringLiteral("zledger — a simple personal ledger"));
+  parser.addHelpOption();
+  parser.addVersionOption();
+  QCommandLineOption dbOption(QStringLiteral("database"), QStringLiteral("Ledger database file."),
+                              QStringLiteral("path"));
+  parser.addOption(dbOption);
+  parser.process(app);
+
+  Database db;
+  const QString path = parser.isSet(dbOption) ? parser.value(dbOption) : Database::defaultPath();
+  if (!db.open(path)) {
+    QMessageBox::critical(nullptr, QStringLiteral("zledger"),
+                          QStringLiteral("Cannot open the ledger database:\n%1").arg(db.lastError()));
+    return 1;
+  }
+
+  YahooChartProvider provider;
+  AppController controller(db, provider);
+  if (!controller.start())
+    return 0;
+  return app.exec();
+}

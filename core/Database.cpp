@@ -1,0 +1,386 @@
+#include "Database.hpp"
+
+#include <QDir>
+#include <QSqlError>
+#include <QMetaType>
+#include <QSqlQuery>
+#include <QStandardPaths>
+#include <QUuid>
+#include <QVariant>
+
+namespace zledger {
+namespace {
+
+Account readAccount(const QSqlQuery &q) {
+  Account a;
+  a.id = q.value(0).toLongLong();
+  a.name = q.value(1).toString();
+  a.type = q.value(2).toString() == QLatin1String("brokerage") ? AccountType::Brokerage
+                                                                : AccountType::Bank;
+  a.startingBalance = q.value(3).toLongLong();
+  a.sortOrder = q.value(4).toInt();
+  return a;
+}
+
+QDate readDate(const QVariant &v) { return QDate::fromString(v.toString(), Qt::ISODate); }
+
+// Schema version 1. Money columns are INTEGER cents, prices INTEGER 1e-4,
+// shares INTEGER 1e-6. Dates are ISO-8601 text (YYYY-MM-DD); timestamps are
+// Unix seconds UTC.
+const char *const kSchemaV1[] = {
+    "CREATE TABLE accounts ("
+    "  id INTEGER PRIMARY KEY,"
+    "  name TEXT NOT NULL,"
+    "  type TEXT NOT NULL CHECK (type IN ('bank', 'brokerage')),"
+    "  starting_balance_cents INTEGER NOT NULL DEFAULT 0,"
+    "  sort_order INTEGER NOT NULL DEFAULT 0,"
+    "  created_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+
+    "CREATE TABLE bank_entries ("
+    "  id INTEGER PRIMARY KEY,"
+    "  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,"
+    "  entry_date TEXT NOT NULL,"
+    "  type TEXT NOT NULL DEFAULT '',"
+    "  number TEXT NOT NULL DEFAULT '',"
+    "  description TEXT NOT NULL DEFAULT '',"
+    "  amount_cents INTEGER NOT NULL,"
+    "  cleared INTEGER NOT NULL DEFAULT 0 CHECK (cleared IN (0, 1)),"
+    "  reconciled INTEGER NOT NULL DEFAULT 0 CHECK (reconciled IN (0, 1)),"
+    "  notes TEXT NOT NULL DEFAULT '',"
+    // Proposals (Chief of Staff): category and linked transfers.
+    "  category TEXT NOT NULL DEFAULT '',"
+    "  transfer_id INTEGER REFERENCES transfers(id) ON DELETE SET NULL)",
+    "CREATE INDEX bank_entries_account_date ON bank_entries(account_id, entry_date, id)",
+
+    // Proposal: one row per linked transfer between two accounts.
+    "CREATE TABLE transfers ("
+    "  id INTEGER PRIMARY KEY,"
+    "  created_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+
+    "CREATE TABLE brokerage_entries ("
+    "  id INTEGER PRIMARY KEY,"
+    "  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,"
+    "  entry_date TEXT NOT NULL,"
+    "  type TEXT NOT NULL CHECK (type IN ('buy', 'sell', 'div',"
+    "    'interest', 'reinvest', 'split', 'transfer_in', 'transfer_out', 'fee')),"
+    "  description TEXT NOT NULL DEFAULT '',"
+    "  symbol TEXT NOT NULL DEFAULT '',"
+    "  shares_e6 INTEGER NOT NULL DEFAULT 0,"
+    "  cost_basis_cents INTEGER NOT NULL DEFAULT 0,"
+    "  notes TEXT NOT NULL DEFAULT '',"
+    // Proposals (Chief of Staff): price per share, fees, cash amount.
+    "  price_e4 INTEGER,"
+    "  fees_cents INTEGER NOT NULL DEFAULT 0,"
+    "  cash_amount_cents INTEGER)",
+    "CREATE INDEX brokerage_entries_account_date ON brokerage_entries(account_id, entry_date, id)",
+
+    // Last quote per symbol: the cache behind the summary and the offline
+    // fallback ("stale as of").
+    "CREATE TABLE quotes ("
+    "  symbol TEXT PRIMARY KEY,"
+    "  price_e4 INTEGER NOT NULL CHECK (price_e4 > 0),"
+    "  quote_time INTEGER NOT NULL,"   // provider's market timestamp
+    "  fetched_at INTEGER NOT NULL,"  // when zledger stored it
+    "  source TEXT NOT NULL)",
+
+    // Daily closes, like EquityTracker's price_history (unique symbol + date).
+    // Only valid closes (> 0) are ever stored.
+    "CREATE TABLE price_history ("
+    "  symbol TEXT NOT NULL,"
+    "  price_date TEXT NOT NULL,"
+    "  close_e4 INTEGER NOT NULL CHECK (close_e4 > 0),"
+    "  PRIMARY KEY (symbol, price_date)) WITHOUT ROWID",
+
+    // Gap windows the provider had no data for (market holidays, etc.), so
+    // backfill does not re-request them on every refresh.
+    "CREATE TABLE price_gap_checks ("
+    "  symbol TEXT NOT NULL,"
+    "  gap_start TEXT NOT NULL,"
+    "  gap_end TEXT NOT NULL,"
+    "  checked_at INTEGER NOT NULL,"
+    "  PRIMARY KEY (symbol, gap_start, gap_end)) WITHOUT ROWID",
+
+    "CREATE TABLE settings ("
+    "  key TEXT PRIMARY KEY,"
+    "  value TEXT NOT NULL) WITHOUT ROWID",
+
+    // Authentication (single user, decided by Stephen): exactly one row,
+    // enforced by CHECK (id = 1). No default credentials: the row is created
+    // only by the first-run setup wizard.
+    "CREATE TABLE auth_user ("
+    "  id INTEGER PRIMARY KEY CHECK (id = 1),"
+    "  password_hash TEXT NOT NULL,"  // libsodium argon2id string (crypto_pwhash_str)
+    "  totp_enabled INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1)),"
+    "  totp_secret BLOB,"            // raw secret; NULL when TOTP is off
+    "  totp_last_step INTEGER NOT NULL DEFAULT 0," // replay guard
+    "  created_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+
+    // Failed sign-in counter and lockout deadline, persisted across restarts.
+    "CREATE TABLE auth_lockout ("
+    "  id INTEGER PRIMARY KEY CHECK (id = 1),"
+    "  failed_attempts INTEGER NOT NULL DEFAULT 0,"
+    "  locked_until INTEGER NOT NULL DEFAULT 0,"
+    "  last_failure_at INTEGER NOT NULL DEFAULT 0)",
+    "INSERT INTO auth_lockout (id) VALUES (1)",
+};
+
+} // namespace
+
+Database::Database()
+    : m_connection(QStringLiteral("zledger-") + QUuid::createUuid().toString(QUuid::WithoutBraces)) {}
+
+Database::~Database() { close(); }
+
+bool Database::open(const QString &path) {
+  close();
+  m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connection);
+  m_db.setDatabaseName(path);
+  if (!m_db.open()) {
+    setError(m_db.lastError().text());
+    return false;
+  }
+  if (!exec(QStringLiteral("PRAGMA foreign_keys = ON")))
+    return false;
+  return migrate();
+}
+
+void Database::close() {
+  if (m_db.isValid()) {
+    m_db.close();
+    m_db = QSqlDatabase();
+    QSqlDatabase::removeDatabase(m_connection);
+  }
+}
+
+bool Database::isOpen() const { return m_db.isOpen(); }
+
+bool Database::exec(const QString &sql) {
+  QSqlQuery q(m_db);
+  if (!q.exec(sql)) {
+    setError(q.lastError().text());
+    return false;
+  }
+  return true;
+}
+
+int Database::schemaVersion() {
+  QSqlQuery q(m_db);
+  if (!q.exec(QStringLiteral("PRAGMA user_version")) || !q.next())
+    return -1;
+  return q.value(0).toInt();
+}
+
+bool Database::migrate() {
+  const int version = schemaVersion();
+  if (version < 0) {
+    setError(QStringLiteral("cannot read schema version"));
+    return false;
+  }
+  if (version > kSchemaVersion) {
+    setError(QStringLiteral("database schema version %1 is newer than this zledger supports (%2)")
+                 .arg(version)
+                 .arg(kSchemaVersion));
+    return false;
+  }
+  if (version == kSchemaVersion)
+    return true;
+
+  if (!m_db.transaction()) {
+    setError(m_db.lastError().text());
+    return false;
+  }
+  if (version < 1) {
+    for (const char *sql : kSchemaV1) {
+      if (!exec(QString::fromLatin1(sql))) {
+        m_db.rollback();
+        return false;
+      }
+    }
+  }
+  if (!exec(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion)) || !m_db.commit()) {
+    setError(m_db.lastError().text());
+    m_db.rollback();
+    return false;
+  }
+  return true;
+}
+
+QString Database::defaultPath() {
+  const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+  QDir().mkpath(dir);
+  return dir + QStringLiteral("/zledger.sqlite");
+}
+
+QVector<Account> Database::accounts() {
+  QVector<Account> out;
+  QSqlQuery q(m_db);
+  if (!q.exec(QStringLiteral("SELECT id, name, type, starting_balance_cents, sort_order "
+                             "FROM accounts ORDER BY sort_order, id"))) {
+    setError(q.lastError().text());
+    return out;
+  }
+  while (q.next())
+    out.append(readAccount(q));
+  return out;
+}
+
+std::optional<Account> Database::account(qint64 id) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("SELECT id, name, type, starting_balance_cents, sort_order "
+                           "FROM accounts WHERE id = ?"));
+  q.addBindValue(id);
+  if (!q.exec() || !q.next())
+    return std::nullopt;
+  return readAccount(q);
+}
+
+std::optional<qint64> Database::addAccount(const Account &a) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("INSERT INTO accounts (name, type, starting_balance_cents, sort_order) "
+                           "VALUES (?, ?, ?, ?)"));
+  q.addBindValue(QVariant(a.name.isNull() ? QStringLiteral("") : a.name));
+  q.addBindValue(accountTypeName(a.type));
+  q.addBindValue(a.startingBalance);
+  q.addBindValue(a.sortOrder);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return std::nullopt;
+  }
+  return q.lastInsertId().toLongLong();
+}
+
+QVector<BankEntry> Database::bankEntries(qint64 accountId) {
+  QVector<BankEntry> out;
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral(
+      "SELECT id, account_id, entry_date, type, number, description, amount_cents, cleared, "
+      "reconciled, notes, category, transfer_id FROM bank_entries "
+      "WHERE account_id = ? ORDER BY entry_date, id"));
+  q.addBindValue(accountId);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return out;
+  }
+  while (q.next()) {
+    BankEntry e;
+    e.id = q.value(0).toLongLong();
+    e.accountId = q.value(1).toLongLong();
+    e.date = readDate(q.value(2));
+    e.type = q.value(3).toString();
+    e.number = q.value(4).toString();
+    e.description = q.value(5).toString();
+    e.amount = q.value(6).toLongLong();
+    e.cleared = q.value(7).toInt() != 0;
+    e.reconciled = q.value(8).toInt() != 0;
+    e.notes = q.value(9).toString();
+    e.category = q.value(10).toString();
+    if (!q.value(11).isNull())
+      e.transferId = q.value(11).toLongLong();
+    out.append(e);
+  }
+  return out;
+}
+
+std::optional<qint64> Database::addBankEntry(const BankEntry &e) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral(
+      "INSERT INTO bank_entries (account_id, entry_date, type, number, description, amount_cents, "
+      "cleared, reconciled, notes, category, transfer_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+  q.addBindValue(e.accountId);
+  q.addBindValue(e.date.toString(Qt::ISODate));
+  q.addBindValue(QVariant(e.type.isNull() ? QStringLiteral("") : e.type));
+  q.addBindValue(QVariant(e.number.isNull() ? QStringLiteral("") : e.number));
+  q.addBindValue(QVariant(e.description.isNull() ? QStringLiteral("") : e.description));
+  q.addBindValue(e.amount);
+  q.addBindValue(e.cleared ? 1 : 0);
+  q.addBindValue(e.reconciled ? 1 : 0);
+  q.addBindValue(QVariant(e.notes.isNull() ? QStringLiteral("") : e.notes));
+  q.addBindValue(QVariant(e.category.isNull() ? QStringLiteral("") : e.category));
+  q.addBindValue(e.transferId ? QVariant(*e.transferId) : QVariant(QMetaType(QMetaType::LongLong)));
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return std::nullopt;
+  }
+  return q.lastInsertId().toLongLong();
+}
+
+QVector<BrokerageEntry> Database::brokerageEntries(qint64 accountId) {
+  QVector<BrokerageEntry> out;
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral(
+      "SELECT id, account_id, entry_date, type, description, symbol, shares_e6, cost_basis_cents, "
+      "notes, price_e4, fees_cents, cash_amount_cents FROM brokerage_entries "
+      "WHERE account_id = ? ORDER BY entry_date, id"));
+  q.addBindValue(accountId);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return out;
+  }
+  while (q.next()) {
+    BrokerageEntry e;
+    e.id = q.value(0).toLongLong();
+    e.accountId = q.value(1).toLongLong();
+    e.date = readDate(q.value(2));
+    e.type = q.value(3).toString();
+    e.description = q.value(4).toString();
+    e.symbol = q.value(5).toString();
+    e.shares = q.value(6).toLongLong();
+    e.costBasis = q.value(7).toLongLong();
+    e.notes = q.value(8).toString();
+    if (!q.value(9).isNull())
+      e.pricePerShare = q.value(9).toLongLong();
+    e.fees = q.value(10).toLongLong();
+    if (!q.value(11).isNull())
+      e.cashAmount = q.value(11).toLongLong();
+    out.append(e);
+  }
+  return out;
+}
+
+std::optional<qint64> Database::addBrokerageEntry(const BrokerageEntry &e) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral(
+      "INSERT INTO brokerage_entries (account_id, entry_date, type, description, symbol, shares_e6, "
+      "cost_basis_cents, notes, price_e4, fees_cents, cash_amount_cents) "
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+  q.addBindValue(e.accountId);
+  q.addBindValue(e.date.toString(Qt::ISODate));
+  q.addBindValue(QVariant(e.type.isNull() ? QStringLiteral("") : e.type));
+  q.addBindValue(QVariant(e.description.isNull() ? QStringLiteral("") : e.description));
+  q.addBindValue(QVariant(e.symbol.isNull() ? QStringLiteral("") : e.symbol));
+  q.addBindValue(e.shares);
+  q.addBindValue(e.costBasis);
+  q.addBindValue(QVariant(e.notes.isNull() ? QStringLiteral("") : e.notes));
+  q.addBindValue(e.pricePerShare ? QVariant(*e.pricePerShare) : QVariant(QMetaType(QMetaType::LongLong)));
+  q.addBindValue(e.fees);
+  q.addBindValue(e.cashAmount ? QVariant(*e.cashAmount) : QVariant(QMetaType(QMetaType::LongLong)));
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return std::nullopt;
+  }
+  return q.lastInsertId().toLongLong();
+}
+
+QString Database::setting(const QString &key, const QString &fallback) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("SELECT value FROM settings WHERE key = ?"));
+  q.addBindValue(key);
+  if (q.exec() && q.next())
+    return q.value(0).toString();
+  return fallback;
+}
+
+bool Database::setSetting(const QString &key, const QString &value) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral(
+      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"));
+  q.addBindValue(key);
+  q.addBindValue(value);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return false;
+  }
+  return true;
+}
+
+} // namespace zledger

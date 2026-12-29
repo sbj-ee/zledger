@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=zledger
+Comment=Simple personal ledger
+Exec=zledger
+Terminal=false
+Categories=Office;Finance;

@@ -1,0 +1,48 @@
+#pragma once
+
+#include "Auth.hpp"
+#include "Database.hpp"
+
+#include <QObject>
+
+class QTimer;
+
+namespace zledger {
+
+class MainWindow;
+class QuoteService;
+class QuoteProvider;
+class ActivityFilter;
+
+// Owns the sign-in gate: nothing from the ledger is shown until the single
+// user has signed in. Lock (explicit or idle timeout) hides the main window
+// and asks again.
+class AppController : public QObject {
+  Q_OBJECT
+public:
+  AppController(Database &db, QuoteProvider &provider, QObject *parent = nullptr);
+  ~AppController() override;
+
+  // First-run setup if needed, then sign-in. Returns false if the user quit.
+  bool start();
+  void lock();
+
+  MainWindow *mainWindow() const { return m_window; }
+  Session &session() { return m_session; }
+  AuthManager &auth() { return m_auth; }
+
+private:
+  bool promptSignIn();
+  void showMain();
+
+  Database &m_db;
+  QuoteProvider &m_provider;
+  AuthManager m_auth;
+  Session m_session;
+  MainWindow *m_window = nullptr;
+  QuoteService *m_quotes = nullptr;
+  QTimer *m_idleTimer = nullptr;
+  ActivityFilter *m_filter = nullptr;
+};
+
+} // namespace zledger

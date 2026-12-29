@@ -169,7 +169,7 @@ private slots:
     QVERIFY(db.reconcileHistory(id).isEmpty());
     QVERIFY(!db.lastReconcile(id).has_value());
 
-    const QDateTime finished(QDate(2027, 2, 1), QTime(9, 30), QTimeZone::UTC);
+    const QDateTime finished(QDate(2027, 2, 1), QTime(9, 30), QTimeZone::utc());
     QVERIFY2(db.finishReconcile(id, QDate(2027, 1, 31), 121000, {deposit, check}, finished), qPrintable(db.lastError()));
 
     const auto rows = db.bankEntries(id);

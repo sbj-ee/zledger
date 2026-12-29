@@ -784,7 +784,7 @@ ReconcileRecord readReconcile(const QSqlQuery &q) {
   r.accountId = q.value(1).toLongLong();
   r.statementDate = QDate::fromString(q.value(2).toString(), Qt::ISODate);
   r.endingBalance = q.value(3).toLongLong();
-  r.finishedAt = QDateTime::fromSecsSinceEpoch(q.value(4).toLongLong(), QTimeZone::UTC);
+  r.finishedAt = QDateTime::fromSecsSinceEpoch(q.value(4).toLongLong(), QTimeZone::utc());
   return r;
 }
 } // namespace

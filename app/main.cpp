@@ -53,6 +53,8 @@ int main(int argc, char *argv[]) {
   if (!controller.start())
     return 0;
   const int result = app.exec();
+  // Normal quit: back up before the final save and close.
+  controller.backupOnClose();
   if (db.isEncrypted() && !db.save(true)) {
     QMessageBox::critical(nullptr, QStringLiteral("zledger"),
                           QStringLiteral("Could not save the encrypted ledger:\n%1").arg(db.lastError()));

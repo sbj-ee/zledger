@@ -127,6 +127,20 @@ private:
 public:
   // First save of a newly created ledger happens once the user exists.
   bool finishCreation();
+
+  // Backup support (0.4.0). All plaintext stays in memory.
+  bool snapshotPlain(QByteArray &out);
+  bool currentKeyMaterial(QByteArray &key, QByteArray &salt) const;
+  // Loads a plaintext SQLite image into an open :memory: database.
+  bool adoptPlainImage(const QByteArray &plain);
+  // Migrates an older schema; rejects a newer one with a clear message.
+  bool migrateIfOlder();
+  QByteArray serializePlain();
+  static bool deriveKeyFor(const QString &password, const QByteArray &salt, QByteArray &key);
+  static QByteArray encryptLedgerImage(const QByteArray &plain, const QByteArray &key, const QByteArray &salt);
+  // Atomically replaces the live encrypted file, then reopens it with password
+  // without first saving the old in-memory ledger.
+  bool replaceLiveWith(const QByteArray &ledgerFile, const QString &password);
 };
 
 } // namespace zledger

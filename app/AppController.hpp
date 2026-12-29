@@ -10,6 +10,8 @@
 
 class QTimer;
 
+namespace zledger { class BackupScheduler; }
+
 namespace zledger {
 
 class MainWindow;
@@ -37,6 +39,10 @@ public:
   void setClockForTests(std::function<QDateTime()> clock) { m_clock = std::move(clock); }
   QTimer *idleTimerForTests() const { return m_idleTimer; }
 
+  BackupScheduler &backups();
+  // Backup on close, while the ledger is still open. Does nothing if locked.
+  void backupOnClose();
+
 private:
   bool promptSignIn();
   void showMain();
@@ -52,6 +58,7 @@ private:
   QuoteService *m_quotes = nullptr;
   QTimer *m_idleTimer = nullptr;
   ActivityFilter *m_filter = nullptr;
+  BackupScheduler *m_backups = nullptr;
   std::function<QDateTime()> m_clock;
 };
 

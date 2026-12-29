@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.3.6** — safer updater cleanup, an idle-lock countdown, and adjustable auto-lock time.
+**0.4.0** — encrypted backup and restore.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -47,6 +47,31 @@ Rockefeller began in 1855 while working as a teenage clerk.
 Version 0.3.0 adds an updater. The sign-in gate, encrypted storage,
 valuation, quote cache, summary, account screens, and account and entry
 editing are in place. See [docs/DESIGN.md](docs/DESIGN.md).
+
+## Backup and restore
+
+zledger keeps encrypted copies of the ledger. The default folder is
+`~/Box/zledger-backups` on Linux, where rclone bisync can copy it to Box. On
+macOS it is `~/Library/CloudStorage/Box-Box/zledger-backups` if Box Drive is
+present; otherwise zledger uses a local folder in the application data folder
+and says so in Settings. Change the folder in **Account > Settings… > Backup**.
+The live ledger always stays in local storage and never in a synced folder.
+
+**A backup can be opened only with the password the ledger had when the backup
+was made. If that password is lost, the backup cannot be opened or recovered,
+and nobody can reset it.**
+
+- Choose **Account > Back Up Now** to write an encrypted backup immediately.
+- zledger backs up automatically when it closes or locks, but only if the
+  ledger changed since the last successful backup.
+- After sign-in, and once an hour while running, zledger checks whether the
+  last backup is more than 24 hours old and, if so, writes a daily backup.
+- zledger keeps the newest backup for each of the 30 most recent days that
+  have backups and each of the 12 most recent months that have backups.
+- **Account > Restore from Backup…** asks for that backup's password, verifies
+  the file, and shows a summary. After you confirm, zledger saves an encrypted
+  safety copy of the current ledger next to it, then restores the backup. The
+  restored ledger opens with the backup's password.
 
 ## Updates
 

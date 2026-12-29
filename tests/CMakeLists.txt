@@ -9,7 +9,7 @@ function(zledger_test name)
   # Main windows run updater startup cleanup, so never use the system temp dir.
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
   set_tests_properties(${name} PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-config;TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp")
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-config;TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp;HOME=${CMAKE_CURRENT_BINARY_DIR}/home;CFFIXED_USER_HOME=${CMAKE_CURRENT_BINARY_DIR}/home;ZLEDGER_TEST_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data")
 endfunction()
 
 zledger_test(tst_money)
@@ -21,7 +21,7 @@ zledger_test(tst_encryption)
 zledger_test(tst_ui Qt6::Widgets)
 target_include_directories(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app)
 target_sources(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app/MainWindow.cpp ${CMAKE_SOURCE_DIR}/app/MainWindow.hpp ${CMAKE_SOURCE_DIR}/app/Editors.cpp ${CMAKE_SOURCE_DIR}/app/Editors.hpp ${CMAKE_SOURCE_DIR}/app/Updater.cpp ${CMAKE_SOURCE_DIR}/app/Updater.hpp)
-target_sources(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app/Theme.cpp ${CMAKE_SOURCE_DIR}/app/Theme.hpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.cpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.hpp)
+target_sources(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app/Theme.cpp ${CMAKE_SOURCE_DIR}/app/Theme.hpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.cpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.hpp ${CMAKE_SOURCE_DIR}/app/BackupDialogs.cpp ${CMAKE_SOURCE_DIR}/app/BackupDialogs.hpp)
 
 set(ZLEDGER_TEST_ICONS "")
 foreach(size 16 24 32 48 64 128 256 512)
@@ -51,7 +51,7 @@ zledger_test(tst_idle Qt6::Widgets)
 target_include_directories(tst_idle PRIVATE ${CMAKE_SOURCE_DIR}/app)
 target_sources(tst_idle PRIVATE
   ${CMAKE_SOURCE_DIR}/app/AppController.cpp ${CMAKE_SOURCE_DIR}/app/AppController.hpp
-  ${CMAKE_SOURCE_DIR}/app/AuthDialogs.cpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.hpp
+  ${CMAKE_SOURCE_DIR}/app/AuthDialogs.cpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.hpp ${CMAKE_SOURCE_DIR}/app/BackupDialogs.cpp ${CMAKE_SOURCE_DIR}/app/BackupDialogs.hpp
   ${CMAKE_SOURCE_DIR}/app/MainWindow.cpp ${CMAKE_SOURCE_DIR}/app/MainWindow.hpp
   ${CMAKE_SOURCE_DIR}/app/Editors.cpp ${CMAKE_SOURCE_DIR}/app/Editors.hpp
   ${CMAKE_SOURCE_DIR}/app/Updater.cpp ${CMAKE_SOURCE_DIR}/app/Updater.hpp
@@ -60,3 +60,4 @@ qt_add_resources(tst_idle tst_idle_icons
   BASE ${CMAKE_SOURCE_DIR}/assets
   PREFIX /zledger
   FILES ${ZLEDGER_TEST_ICONS})
+zledger_test(tst_backup)

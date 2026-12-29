@@ -6,6 +6,8 @@ add_library(zledger_core STATIC
   EntryRules.cpp
   EntryRules.hpp
   EncryptedDatabase.cpp
+  Backup.cpp
+  Backup.hpp
   Database.hpp
   Valuation.cpp
   Valuation.hpp

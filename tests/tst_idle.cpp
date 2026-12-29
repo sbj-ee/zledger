@@ -1,4 +1,5 @@
 #include "AppController.hpp"
+#include "Backup.hpp"
 #include "AuthDialogs.hpp"
 #include "Database.hpp"
 #include "FakeQuoteProvider.hpp"
@@ -75,6 +76,11 @@ public:
   std::unique_ptr<AppController> newController() {
     auto c = std::make_unique<AppController>(*db, provider);
     c->setClockForTests([this] { return clock; });
+    const QString home = dir.filePath(QStringLiteral("home"));
+#ifdef Q_OS_MACOS
+    QDir().mkpath(home + QStringLiteral("/Library/CloudStorage/Box-Box"));
+#endif
+    c->backups().setHomeForTests(home);
     return c;
   }
 

@@ -4,6 +4,25 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] — 2026-12-29
+
+### Added
+
+- Encrypted backup and restore. Backups are timestamped copies made from a
+  consistent in-memory snapshot and written atomically to a configurable
+  folder: `~/Box/zledger-backups` on Linux, the Box Drive folder on macOS if
+  present, or local application data otherwise.
+- **Account > Back Up Now** and **Account > Restore from Backup…**, and a
+  Backup section in **Account > Settings…**.
+- Automatic backups on close and on idle lock, only if the ledger changed since
+  the last successful backup, and a daily backup when the last one is more
+  than 24 hours old.
+- Retention keeps the newest backup for each of the 30 most recent days with
+  backups and each of the 12 most recent months with backups.
+- Restore verifies the backup in memory, shows a summary, asks for
+  confirmation, and saves an encrypted safety copy of the current ledger before
+  replacing it.
+
 ## [0.3.6] — 2026-12-29
 
 Based on the updater cleanup from [#11](https://github.com/sbj-ee/zledger/pull/11).

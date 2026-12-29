@@ -3,6 +3,8 @@ add_executable(zledger
   AppController.cpp
   AppController.hpp
   AuthDialogs.cpp
+  BackupDialogs.cpp
+  BackupDialogs.hpp
   AuthDialogs.hpp
   Theme.cpp
   Theme.hpp

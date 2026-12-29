@@ -85,6 +85,19 @@ prebuilt icon files are included in the repository; after changing the SVG
 artwork, run `python3 scripts/generate-icons.py` (requires `rsvg-convert`) to
 regenerate the PNG and macOS ICNS files.
 
+## Continuous integration
+
+The macOS arm64 CI job is manual-only for now; pull requests and pushes to
+`main` run only the Linux and version checks. To run CI including macOS, open
+the **Actions** tab on GitHub, select **CI**, and choose **Run workflow**, or run:
+
+```sh
+gh workflow run ci.yml -R sbj-ee/zledger --ref scaffold/0.1.0
+```
+
+GitHub makes manual runs available only after the workflow file is on the
+default branch.
+
 ## Version bumps
 
 The version lives in `project(zledger VERSION ...)` in `CMakeLists.txt` and

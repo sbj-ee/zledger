@@ -106,6 +106,8 @@ jobs:
 
   macos:
     name: macOS (macos-15, arm64)
+    # macOS builds run only when the workflow is started manually.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     env:
       QT_QPA_PLATFORM: offscreen

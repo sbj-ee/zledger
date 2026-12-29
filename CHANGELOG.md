@@ -4,6 +4,23 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.4] — 2026-12-29
+
+### Fixed
+
+- On Linux, the menu bar stays in the window instead of being exported to a
+  desktop global menu that some panels do not display. macOS keeps its native
+  menu bar.
+- The toolbar can no longer be hidden from a right-click menu. It is not
+  movable or floatable.
+
+### Changed
+
+- The Summary quotes line is hidden only when there are no brokerage accounts.
+  If there are brokerage accounts but no quoted holdings, it reads "No quotes
+  yet" in the muted style. Otherwise it reads "Quotes as of <time>" and turns
+  red when quotes are stale.
+
 ## [0.3.3] — 2026-12-29
 
 ### Added

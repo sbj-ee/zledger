@@ -18,7 +18,7 @@ bool quoteOlderThanOneSession(const ResolvedPrice &price, const QDateTime &now);
 QString priceTimeText(const ResolvedPrice &price);
 
 struct SummaryQuoteStatus {
-  bool visible = false; // only when some brokerage account has open holdings
+  bool visible = false; // only when the ledger has a brokerage account
   bool stale = false;
   QString text;
   QString toolTip;

@@ -29,7 +29,7 @@ Importing entries (CSV or OFX) is not on the roadmap; Stephen decided it is not
 needed.
 
 
-Version 0.3.3. Status of each item: **Spec** is from Stephen's
+Version 0.3.4. Status of each item: **Spec** is from Stephen's
 sketch, **Decided** is a later decision by Stephen, **Proposal** is a
 suggestion (from Chief of Staff or this design) that Stephen has not confirmed.
 
@@ -71,8 +71,10 @@ Decided by Stephen on December 28, 2026:
 - **Brokerage values on the summary use live quotes (Decided).** The Summary
   has three columns: Account, Type, and Value. Below the Total, one line reads
   "Quotes as of <local date/time>" for the newest market price among open
-  brokerage holdings. It is hidden when there are no open brokerage holdings.
-  See Live quotes for the staleness rule.
+  brokerage holdings. The line is hidden only when the ledger has no brokerage
+  accounts. If there are brokerage accounts but no holding has a market quote,
+  the line reads "No quotes yet" in the muted style. See Live quotes for the
+  staleness rule.
 - **Font size (Decided).** View > Font Size offers Small (9 pt), Medium
   (11 pt, default), and Large (14 pt). One scale factor in `app/Theme.cpp`
   sets the application font, theme padding, layout margins, table columns, and
@@ -204,8 +206,10 @@ v1.4.2 with forward-fill and backfill. zledger avoids it from the start:
    windows still empty are retried weekly.
 5. Missing, zero or negative closes are never stored.
 
-**Summary freshness.** The Summary line uses the newest market price among open
-holdings. It is shown in Ledger A red, followed by "stale", with a tooltip
+**Summary freshness.** The Summary line is hidden when there are no brokerage
+accounts. When brokerage accounts exist but no open holding has a market
+price, it reads "No quotes yet" and stays muted. Otherwise it uses the newest
+market price among open holdings. It is shown in Ledger A red, followed by "stale", with a tooltip
 giving the reason, when the last refresh of any open holding failed or when
 that newest price is older than one trading session. A recorded refresh
 failure remains until that symbol refreshes successfully.

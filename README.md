@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.3.2** — macOS bundle check fix, not released.
+**0.3.3** — opening balance dates, font sizes, and a simpler Summary.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -23,13 +23,18 @@ Rockefeller began in 1855 while working as a teenage clerk.
 1. **First run.** zledger asks you to choose a password. There is no default
    password. Later starts ask for that password before any ledger data is shown.
 2. **Add an account.** Choose **Account > New Account…** or press Ctrl+Shift+N.
-   Enter the name, choose Bank or Brokerage, and enter the starting balance.
-   The new account is added at the end of the account order and appears in the
-   sidebar and on the summary.
+   Enter the name, choose Bank or Brokerage, enter the starting balance, and
+   choose the **Opening balance date** (today by default). For example, use
+   December 31, 2026 for a year-end statement followed by entries starting
+   January 1, 2027. The new account is added at the end of the account order and
+   appears in the sidebar and on the summary.
+   The register starts with an **Opening balance** row. An entry dated before
+   the opening balance date is saved with a warning and shown above that row,
+   but it does not change the balance, holdings, or account value.
    To change an existing account, choose **Account > Edit Account…** (Ctrl+E),
    right-click the account in the sidebar or summary, double-click its row in
    the summary, or use **Edit Account…** at the top of the account screen.
-   The name and starting balance can always be changed. The type can change
+   The name, starting balance, and opening balance date can always be changed. The type can change
    only while the account has no entries.
 3. **Add entries.** Open the account, then choose **Entry > New Entry…**, or
    press Ctrl+N or Insert. The date starts as today. Tab moves through the
@@ -106,9 +111,15 @@ with `sha256sum -c --ignore-missing SHA256SUMS`.
   basis and notes.
 - **Quotes.** Latest prices and daily closes come from the same keyless Yahoo
   Finance chart endpoint that EquityTracker uses through yfinance. Prices are
-  cached in the database. When offline, the last known price is carried
-  forward and marked "stale as of". A missing quote never values a holding at
-  zero.
+  cached in the database. The Summary shows one line below the Total,
+  "Quotes as of <local date/time>", when there are brokerage holdings. Each
+  brokerage account shows every holding's price and quote time. When offline,
+  the last known price is carried forward and marked stale. A missing quote
+  never values a holding at zero.
+- **Font size.** Choose **View > Font Size > Small, Medium, or Large**.
+  Medium is the default. **Ctrl+=** (or **Ctrl++**) increases the size,
+  **Ctrl+-** decreases it, and **Ctrl+0** resets it to Medium; on macOS use
+  **Cmd** instead of **Ctrl**. zledger remembers the choice.
 
 ## Building
 
@@ -177,7 +188,11 @@ checks that a pull request raises the version.
 
 The encrypted ledger is stored in `zledger.sqlite` under the platform's
 application data folder (for example `/.local/share/zledger/` on Linux).
-Amounts are stored as integer cents, never floating point.
+Amounts are stored as integer cents, never floating point. Before upgrading an
+existing ledger to add opening balance dates, zledger keeps an encrypted copy
+of the previous file next to it, named `zledger.sqlite.pre-schema-1.bak`.
+The font size preference is stored in `zledger/settings.ini` in the user's
+configuration folder.
 
 ## License
 

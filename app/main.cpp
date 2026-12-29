@@ -40,6 +40,7 @@ int main(int argc, char *argv[]) {
                           QStringLiteral("Could not initialize libsodium. zledger cannot start."));
     return 1;
   }
+  theme::loadFontSize();
   theme::apply(app);
 
   Database db;

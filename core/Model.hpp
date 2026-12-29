@@ -20,7 +20,12 @@ struct Account {
   AccountType type = AccountType::Bank;
   Cents startingBalance = 0;
   int sortOrder = 0;
+  QDate openingDate; // statement balance date; entries on or after it count
 };
+
+inline bool beforeOpening(const Account &a, QDate date) {
+  return a.openingDate.isValid() && date.isValid() && date < a.openingDate;
+}
 
 // Bank register row (Stephen's sketch): date, type, number, description,
 // amount, cleared/reconciled, notes. category and transferId are proposals.

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QDate>
+
 #include "Database.hpp"
 #include "Model.hpp"
 
@@ -33,6 +35,7 @@ private:
   QLineEdit *m_name = nullptr;
   QComboBox *m_type = nullptr;
   QLineEdit *m_balance = nullptr;
+  QDateEdit *m_openingDate = nullptr;
   QLabel *m_error = nullptr;
   QLabel *m_typeNote = nullptr;
 };
@@ -44,6 +47,7 @@ public:
   using SaveFn = std::function<bool(BankEntry &entry, QString *error)>;
 
   BankEntryDialog(qint64 accountId, bool adding, SaveFn save, QWidget *parent = nullptr);
+  void setOpeningDate(QDate date) { m_openingDate = date; }
   void setEntry(const BankEntry &entry);
   BankEntry entry() const { return m_entry; }
   int savedCount() const { return m_savedCount; }
@@ -58,6 +62,7 @@ private:
   bool collect(BankEntry *entry, QString *error);
 
   qint64 m_accountId = 0;
+  QDate m_openingDate;
   bool m_adding = true;
   SaveFn m_save;
   BankEntry m_entry;
@@ -82,6 +87,7 @@ public:
   using SaveFn = std::function<bool(BrokerageEntry &entry, QString *error)>;
 
   BrokerageEntryDialog(qint64 accountId, bool adding, SaveFn save, QWidget *parent = nullptr);
+  void setOpeningDate(QDate date) { m_openingDate = date; }
   void setEntry(const BrokerageEntry &entry);
   BrokerageEntry entry() const { return m_entry; }
   int savedCount() const { return m_savedCount; }
@@ -105,6 +111,7 @@ private:
   bool collect(BrokerageEntry *entry, QString *error);
 
   qint64 m_accountId = 0;
+  QDate m_openingDate;
   bool m_adding = true;
   SaveFn m_save;
   BrokerageEntry m_entry;

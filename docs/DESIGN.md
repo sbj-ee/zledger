@@ -29,7 +29,7 @@ Importing entries (CSV or OFX) is not on the roadmap; Stephen decided it is not
 needed.
 
 
-Version 0.3.2. Status of each item: **Spec** is from Stephen's
+Version 0.3.3. Status of each item: **Spec** is from Stephen's
 sketch, **Decided** is a later decision by Stephen, **Proposal** is a
 suggestion (from Chief of Staff or this design) that Stephen has not confirmed.
 
@@ -68,7 +68,17 @@ Decided by Stephen on December 28, 2026:
   number, description, amount, cleared/reconciled, notes.
 - **Brokerage account (Spec).** Name and starting balance. Entries: date,
   type (buy/sell/div), description, symbol, shares, cost basis, notes.
-- **Brokerage values on the summary use live quotes (Decided).**
+- **Brokerage values on the summary use live quotes (Decided).** The Summary
+  has three columns: Account, Type, and Value. Below the Total, one line reads
+  "Quotes as of <local date/time>" for the newest market price among open
+  brokerage holdings. It is hidden when there are no open brokerage holdings.
+  See Live quotes for the staleness rule.
+- **Font size (Decided).** View > Font Size offers Small (9 pt), Medium
+  (11 pt, default), and Large (14 pt). One scale factor in `app/Theme.cpp`
+  sets the application font, theme padding, layout margins, table columns, and
+  row height. Table rows and the ruled ledger lines use the same row height.
+  The preference is stored with QSettings and loaded before the first window
+  opens.
 
 ## Visual theme
 
@@ -123,6 +133,35 @@ Amounts in bank entries are signed (deposits positive, payments negative).
   Cash = starting balance plus the cash effect of each entry.
 - Positions use average cost.
 
+### Opening balance date (Decided)
+
+Every account has an opening balance date: the date of the statement balance
+entered as its starting balance. For a brokerage account, the starting balance
+is opening cash. New accounts default to today, and the date can always be
+edited.
+
+The register has a fixed "Opening balance, <date>" row. Running balances start
+from it. Only entries dated on or after the opening balance date count toward
+running balances, bank value, brokerage cash, holdings, cost basis, and the
+Summary. Entries dated before it are saved with a non-blocking warning and
+remain visible above the opening row, marked with a warning icon and "Not in
+balance". The tooltip and warning explain that the entry is before the opening
+date and not in the balance. They are not added to any balance because the
+opening balance already includes them.
+
+Register columns fit their headers and contents at every font size. Date,
+numeric, and other fixed columns keep that width; Description and Notes take
+the remaining space or shrink first when the window is narrow.
+
+### Migration to schema 2
+
+Schema 2 adds `accounts.opening_date` in one transaction. Each existing account
+gets the earlier of its local creation date and the date of its earliest entry,
+so existing entries continue to count. Before the migrated ledger is written,
+zledger copies the original encrypted file to `<db>.pre-schema-1.bak`. An
+existing different backup is never overwritten; another numbered name is used.
+Reopening a migrated ledger does nothing.
+
 ## Live quotes
 
 **Source (Decided).** EquityTracker gets quotes for free through **yfinance 1.9.0**,
@@ -165,7 +204,22 @@ v1.4.2 with forward-fill and backfill. zledger avoids it from the start:
    windows still empty are retried weekly.
 5. Missing, zero or negative closes are never stored.
 
-A carried-forward or old price is shown with "stale as of <time>". Unit tests
+**Summary freshness.** The Summary line uses the newest market price among open
+holdings. It is shown in Ledger A red, followed by "stale", with a tooltip
+giving the reason, when the last refresh of any open holding failed or when
+that newest price is older than one trading session. A recorded refresh
+failure remains until that symbol refreshes successfully.
+
+A trading session is Monday through Friday, excluding regular US stock market
+holidays, and closes at 16:00 America/New_York. Early closing days and
+unscheduled closures are not modeled. A price becomes stale at the close of the
+first trading session after the price's own New York date: a Friday price
+remains fresh until Monday at 16:00 New York time. See
+`core/QuoteFreshness.cpp`.
+
+Each brokerage account lists every holding with its price, local price time,
+and whether that holding is fresh or stale by the same rule. Carrying forward
+prices is unchanged: a missing quote never values a holding at zero. Unit tests
 cover carry-forward, the cost-basis fallback and gap backfill.
 
 ## Authentication

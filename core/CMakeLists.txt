@@ -15,6 +15,8 @@ add_library(zledger_core STATIC
   YahooChartProvider.cpp
   YahooChartProvider.hpp
   QuoteService.cpp
+  QuoteFreshness.cpp
+  QuoteFreshness.hpp
   QuoteService.hpp
   Auth.cpp
   Auth.hpp

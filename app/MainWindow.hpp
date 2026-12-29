@@ -36,6 +36,7 @@ public:
   QStackedWidget *pages() const { return m_pages; }
   QTableWidget *summaryTable() const { return m_summaryTable; }
   QLabel *summaryTotal() const { return m_total; }
+  QLabel *summaryQuoteLine() const { return m_quoteStatus; }
   QListWidget *sidebar() const { return m_sidebar; }
   QLabel *emptyHint() const { return m_emptyHint; }
 
@@ -71,6 +72,9 @@ private:
   qint64 selectedEntryId() const;
   void toggleBankFlag(QTableWidget *table, int row, int column);
   void startNextFetch();
+  void warnIfBeforeOpening(qint64 accountId, QDate date);
+  void changeFontSize(int size);
+  void updateQuoteStatus();
 
   Database &m_db;
   QuoteService &m_quotes;
@@ -87,6 +91,7 @@ private:
   QAction *m_newEntry = nullptr;
   QAction *m_editEntry = nullptr;
   QAction *m_deleteEntry = nullptr;
+  Summary m_summarySnapshot;
   bool m_loading = false;
   bool m_fetchRunning = false;
   QStringList m_fetchQueue;

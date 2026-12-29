@@ -73,7 +73,7 @@ public:
     notes->setObjectName(QStringLiteral("releaseNotes"));
     notes->setOpenLinks(false);
     notes->setMarkdown(release.notes.trimmed().isEmpty() ? QStringLiteral("*No release notes.*") : release.notes);
-    notes->setMinimumSize(520, 220);
+    notes->setMinimumSize(theme::scaled(520), theme::scaled(220));
     layout->addWidget(notes, 1);
 
     const auto pkg = selectPackageAsset(release, platform, arch);
@@ -117,7 +117,7 @@ public:
       m_choice = Skip;
       done(Skip);
     });
-    resize(600, 420);
+    resize(theme::scaled(600), theme::scaled(420));
   }
 
   Choice choice() const { return m_choice; }

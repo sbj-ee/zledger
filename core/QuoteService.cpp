@@ -12,6 +12,8 @@ namespace {
 
 QDate isoDate(const QVariant &v) { return QDate::fromString(v.toString(), Qt::ISODate); }
 
+QString failureKey(const QString &symbol) { return QStringLiteral("quote_refresh_failure:") + symbol; }
+
 } // namespace
 
 QuoteService::QuoteService(Database &db, QuoteProvider &provider) : m_db(db), m_provider(provider) {}
@@ -31,7 +33,9 @@ QStringList QuoteService::heldSymbols() {
   QSqlQuery q(m_db.db());
   q.exec(QStringLiteral(
       "SELECT symbol, SUM(CASE WHEN type IN ('sell', 'transfer_out') THEN -shares_e6 ELSE shares_e6 END) "
-      "FROM brokerage_entries WHERE symbol <> '' AND type IN ('buy', 'sell', 'reinvest', 'transfer_in', 'transfer_out') "
+      "FROM brokerage_entries WHERE symbol <> '' "
+      "AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = brokerage_entries.account_id "
+      "AND a.opening_date IS NOT NULL AND brokerage_entries.entry_date < a.opening_date) AND type IN ('buy', 'sell', 'reinvest', 'transfer_in', 'transfer_out') "
       "GROUP BY symbol HAVING SUM(CASE WHEN type IN ('sell', 'transfer_out') THEN -shares_e6 ELSE shares_e6 END) <> 0 "
       "ORDER BY symbol"));
   while (q.next())
@@ -52,7 +56,27 @@ bool QuoteService::storeQuote(const Quote &q, const QDateTime &fetchedAt) {
   s.addBindValue(q.time.toSecsSinceEpoch());
   s.addBindValue(fetchedAt.toSecsSinceEpoch());
   s.addBindValue(m_provider.name());
-  return s.exec();
+  if (!s.exec())
+    return false;
+  const QString key = failureKey(q.symbol);
+  if (!m_db.setting(key).isEmpty()) {
+    QSqlQuery clear(m_db.db());
+    clear.prepare(QStringLiteral("DELETE FROM settings WHERE key = ?"));
+    clear.addBindValue(key);
+    clear.exec();
+  }
+  return true;
+}
+
+void QuoteService::recordRefreshFailure(const QString &symbol, const QString &error) {
+  const QString reason = error.trimmed().isEmpty() ? QStringLiteral("no quote received") : error.trimmed();
+  const QString key = failureKey(symbol);
+  if (m_db.setting(key) != reason)
+    m_db.setSetting(key, reason);
+}
+
+QString QuoteService::refreshFailure(const QString &symbol) {
+  return m_db.setting(failureKey(symbol));
 }
 
 bool QuoteService::storeCloses(const QString &symbol, const QVector<DailyClose> &rows) {
@@ -139,9 +163,13 @@ RefreshReport QuoteService::refresh(const QStringList &symbols, const QDateTime 
   for (const QString &symbol : symbols) {
     QString error;
     if (const auto q = m_provider.fetchQuote(symbol, &error)) {
-      if (storeQuote(*q, now))
+      if (storeQuote(*q, now)) {
         ++report.quotesUpdated;
+      } else {
+        recordRefreshFailure(symbol, QStringLiteral("the quote could not be stored"));
+      }
     } else {
+      recordRefreshFailure(symbol, error);
       ++report.quotesFailed;
       report.errors << QStringLiteral("%1: %2").arg(symbol, error);
     }

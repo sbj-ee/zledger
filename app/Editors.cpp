@@ -38,6 +38,21 @@ QString centsText(Cents cents) {
   return s;
 }
 
+QString openingWarningText(QDate date, QDate opening) {
+  return QStringLiteral("Warning: saved an entry dated %1, before the opening balance date (%2). "
+                        "It is shown in the register but is not added to the balance.")
+      .arg(date.toString(Qt::ISODate), opening.toString(Qt::ISODate));
+}
+
+void updateOpeningWarning(QDialog *dialog, QDate date, QDate opening) {
+  auto *warning = dialog->findChild<QLabel *>(QStringLiteral("openingDateWarning"));
+  if (!warning)
+    return;
+  const bool before = opening.isValid() && date.isValid() && date < opening;
+  warning->setText(before ? openingWarningText(date, opening) : QString());
+  warning->setVisible(before);
+}
+
 QDialogButtonBox *buttons(QDialog *dialog, const QString &saveText, bool enterActivatesSave) {
   auto *box = new QDialogButtonBox(dialog);
   auto *save = box->addButton(saveText, QDialogButtonBox::AcceptRole);
@@ -75,10 +90,16 @@ AccountDialog::AccountDialog(QWidget *parent) : QDialog(parent) {
   m_typeNote = new QLabel(this);
   m_typeNote->setObjectName(QStringLiteral("accountTypeNote"));
   m_typeNote->setWordWrap(true);
-  m_typeNote->setContentsMargins(0, 2, 0, 3);
+  m_typeNote->setContentsMargins(0, theme::scaled(2), 0, theme::scaled(3));
   m_typeNote->hide();
   form->addRow(QString(), m_typeNote);
   form->addRow(QStringLiteral("Starting balance:"), m_balance);
+  m_openingDate = new QDateEdit(QDate::currentDate(), this);
+  m_openingDate->setObjectName(QStringLiteral("openingDate"));
+  m_openingDate->setCalendarPopup(true);
+  m_openingDate->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+  m_openingDate->setToolTip(QStringLiteral("Date of the starting balance. Earlier entries are shown but not added to the balance."));
+  form->addRow(QStringLiteral("Opening balance date:"), m_openingDate);
   layout->addLayout(form);
   m_error = errorLabel(this);
   layout->addWidget(m_error);
@@ -97,6 +118,9 @@ void AccountDialog::setAccount(const Account &account) {
   m_name->setText(account.name);
   m_type->setCurrentIndex(account.type == AccountType::Brokerage ? 1 : 0);
   m_balance->setText(centsText(account.startingBalance));
+  m_openingDate->setDate(account.openingDate.isValid() ? account.openingDate : QDate::currentDate());
+  m_openingDate->setEnabled(true);
+  m_openingDate->setReadOnly(false);
   m_name->setEnabled(true);
   m_name->setReadOnly(false);
   m_balance->setEnabled(true);
@@ -128,6 +152,7 @@ void AccountDialog::tryAccept() {
   m_account.name = m_name->text().trimmed();
   m_account.type = m_type->currentIndex() == 1 ? AccountType::Brokerage : AccountType::Bank;
   m_account.startingBalance = balance;
+  m_account.openingDate = m_openingDate->date();
   accept();
 }
 
@@ -182,6 +207,11 @@ BankEntryDialog::BankEntryDialog(qint64 accountId, bool adding, SaveFn save, QWi
     hint->setObjectName(QStringLiteral("entryHint"));
     layout->addWidget(hint);
   }
+  auto *openingWarning = new QLabel(this);
+  openingWarning->setObjectName(QStringLiteral("openingDateWarning"));
+  openingWarning->setWordWrap(true);
+  openingWarning->hide();
+  layout->addWidget(openingWarning);
   m_error = errorLabel(this);
   layout->addWidget(m_error);
   auto *box = buttons(this, QStringLiteral("Save"), false);
@@ -251,6 +281,7 @@ void BankEntryDialog::saveCurrent() {
   }
   m_entry = entry;
   ++m_savedCount;
+  updateOpeningWarning(this, entry.date, m_openingDate);
   showError({});
   if (m_adding)
     resetForNext();
@@ -347,6 +378,11 @@ BrokerageEntryDialog::BrokerageEntryDialog(qint64 accountId, bool adding, SaveFn
     hint->setObjectName(QStringLiteral("entryHint"));
     layout->addWidget(hint);
   }
+  auto *openingWarning = new QLabel(this);
+  openingWarning->setObjectName(QStringLiteral("openingDateWarning"));
+  openingWarning->setWordWrap(true);
+  openingWarning->hide();
+  layout->addWidget(openingWarning);
   m_error = errorLabel(this);
   layout->addWidget(m_error);
   auto *box = buttons(this, QStringLiteral("Save"), false);
@@ -463,6 +499,7 @@ void BrokerageEntryDialog::saveCurrent() {
   m_symbolTimer->stop();
   m_entry = entry;
   ++m_savedCount;
+  updateOpeningWarning(this, entry.date, m_openingDate);
   if (!entry.symbol.isEmpty() && !m_savedSymbols.contains(entry.symbol))
     m_savedSymbols << entry.symbol;
   showError({});

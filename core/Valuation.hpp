@@ -40,6 +40,16 @@ Cents bankBalance(const Account &a, const QVector<BankEntry> &entries);
 // Proposal: computed running balance after each entry, in entry order.
 QVector<Cents> runningBalances(const Account &a, const QVector<BankEntry> &entries);
 
+template <typename Entry>
+QVector<Entry> entriesFromOpening(const Account &a, const QVector<Entry> &entries) {
+  QVector<Entry> out;
+  out.reserve(entries.size());
+  for (const auto &e : entries)
+    if (!beforeOpening(a, e.date))
+      out.append(e);
+  return out;
+}
+
 // Open positions from brokerage entries (average-cost basis).
 QVector<Position> positions(const QVector<BrokerageEntry> &entries);
 // Brokerage cash = starting balance + cash effect of each entry.

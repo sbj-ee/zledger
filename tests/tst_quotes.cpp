@@ -1,9 +1,11 @@
 #include "Database.hpp"
 #include "FakeQuoteProvider.hpp"
 #include "QuoteService.hpp"
+#include "QuoteFreshness.hpp"
 #include "YahooChartProvider.hpp"
 
 #include <QSqlQuery>
+#include <QTimeZone>
 #include <QtTest>
 
 using namespace zledger;
@@ -85,6 +87,110 @@ private slots:
     // Before any stored close: no price (caller may use cost basis), not zero.
     p = svc.priceOn(QStringLiteral("ACME"), QDate(2026, 3, 1));
     QVERIFY(!p.hasPrice());
+  }
+
+  void tradingSessionFreshness() {
+    const QTimeZone ny(QByteArrayLiteral("America/New_York"));
+    auto at = [&ny](int month, int day, int hour, int minute = 0) {
+      return QDateTime(QDate(2026, month, day), QTime(hour, minute), ny);
+    };
+    ResolvedPrice p;
+    p.source = ResolvedPrice::Source::CachedQuote;
+    p.price = 100000;
+    p.asOf = at(12, 21, 15, 30).toUTC(); // Monday
+    QVERIFY(!quoteOlderThanOneSession(p, at(12, 21, 16)));
+    QVERIFY(!quoteOlderThanOneSession(p, at(12, 22, 15, 59)));
+    QVERIFY(quoteOlderThanOneSession(p, at(12, 22, 16)));
+
+    p.asOf = at(12, 18, 16).toUTC(); // Friday
+    QVERIFY(!quoteOlderThanOneSession(p, at(12, 19, 12)));
+    QVERIFY(!quoteOlderThanOneSession(p, at(12, 20, 12)));
+    QVERIFY(!quoteOlderThanOneSession(p, at(12, 21, 15, 59)));
+    QVERIFY(quoteOlderThanOneSession(p, at(12, 21, 16)));
+
+    p.asOf = at(12, 24, 13).toUTC(); // Thursday before Christmas Day
+    QVERIFY(!isTradingDay(QDate(2026, 12, 25)));
+    QVERIFY(!isTradingDay(QDate(2026, 4, 3))); // Good Friday
+    QVERIFY(!isTradingDay(QDate(2026, 7, 3))); // Independence Day observed
+    QVERIFY(isTradingDay(QDate(2026, 12, 31)));
+    QVERIFY(!quoteOlderThanOneSession(p, at(12, 28, 15, 59)));
+    QVERIFY(quoteOlderThanOneSession(p, at(12, 28, 16)));
+
+    p.source = ResolvedPrice::Source::HistoryClose;
+    p.asOf = QDate(2026, 12, 18).startOfDay(QTimeZone::utc());
+    QVERIFY(!quoteOlderThanOneSession(p, at(12, 21, 15, 59)));
+    QVERIFY(quoteOlderThanOneSession(p, at(12, 21, 16)));
+    QCOMPARE(priceTimeText(p), QStringLiteral("2026-12-18 (daily close)"));
+
+    QVERIFY(quoteOlderThanOneSession(ResolvedPrice{}, at(12, 21, 10)));
+  }
+
+  void summaryUsesNewestQuoteAndReportsFailures() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    FakeQuoteProvider fake;
+    QuoteService svc(db, fake);
+    const QTimeZone ny(QByteArrayLiteral("America/New_York"));
+    const QDateTime now(QDate(2026, 12, 22), QTime(12, 0), ny);
+    db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0, QDate(2000, 1, 1)});
+    const auto broker = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 100000, 1, QDate(2000, 1, 1)});
+    Valuator valuator(db, svc);
+    QVERIFY(!summaryQuoteStatus(valuator.summary(now), svc, now).visible);
+
+    for (const QString &symbol : {QStringLiteral("ACME"), QStringLiteral("BETA")}) {
+      BrokerageEntry e;
+      e.accountId = *broker;
+      e.date = QDate(2026, 12, 1);
+      e.type = QStringLiteral("buy");
+      e.symbol = symbol;
+      e.shares = kSharesScale;
+      e.costBasis = 1000;
+      QVERIFY(db.addBrokerageEntry(e));
+    }
+
+    // Fallbacks value the holdings, while the summary says no market quote exists.
+    auto s = summaryQuoteStatus(valuator.summary(now), svc, now);
+    QVERIFY(s.visible);
+    QVERIFY(s.stale);
+    QCOMPARE(s.text, QStringLiteral("No quotes available — stale"));
+
+    const QDateTime older = now.addDays(-10);
+    const QDateTime newer = now.addSecs(-3600);
+    fake.setQuote(QStringLiteral("ACME"), 200000, older);
+    fake.setQuote(QStringLiteral("BETA"), 300000, newer);
+    QCOMPARE(svc.refresh({QStringLiteral("ACME"), QStringLiteral("BETA")}, now).quotesUpdated, 2);
+    s = summaryQuoteStatus(valuator.summary(now), svc, now);
+    QVERIFY(s.visible);
+    QVERIFY(!s.stale);
+    QCOMPARE(s.text, QStringLiteral("Quotes as of %1").arg(newer.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"))));
+    QVERIFY(s.toolTip.contains(QStringLiteral("Older prices for ACME")));
+
+    const Cents before = valuator.summary(now).total;
+    QCOMPARE(before, Cents(10000 + 100000 - 2000 + 2000 + 3000));
+
+    fake.setOffline(true);
+    QCOMPARE(svc.refresh({QStringLiteral("BETA")}, now).quotesFailed, 1);
+    {
+      // The failure is stored in the ledger, so reopening the service keeps it.
+      QuoteService reopened(db, fake);
+      Valuator v2(db, reopened);
+      s = summaryQuoteStatus(v2.summary(now), reopened, now);
+      QVERIFY(s.stale);
+      QVERIFY(s.text.contains(QStringLiteral("stale")));
+      QVERIFY(s.toolTip.contains(QStringLiteral("BETA: offline")));
+      QCOMPARE(v2.summary(now).total, before);
+    }
+
+    fake.setOffline(false);
+    QCOMPARE(svc.refresh({QStringLiteral("BETA")}, now).quotesUpdated, 1);
+    s = summaryQuoteStatus(valuator.summary(now), svc, now);
+    QVERIFY(!s.stale);
+
+    const QDateTime later = now.addDays(14);
+    s = summaryQuoteStatus(valuator.summary(later), svc, later);
+    QVERIFY(s.stale);
+    QVERIFY(s.toolTip.contains(QStringLiteral("more than one trading session old")));
+    QCOMPARE(valuator.summary(later).total, before);
   }
 
   void invalidClosesAreNeverStored() {

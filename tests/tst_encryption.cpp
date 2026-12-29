@@ -1,6 +1,7 @@
 #include "Auth.hpp"
 #include "Database.hpp"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QSqlQuery>
@@ -60,7 +61,7 @@ private slots:
       create(db, path);
       QVERIFY(db.isEncrypted());
       QCOMPARE(db.db().databaseName(), QStringLiteral(":memory:"));
-      const auto id = db.addAccount({0, QString::fromLatin1(kMarker), AccountType::Bank, 12345, 0});
+      const auto id = db.addAccount({0, QString::fromLatin1(kMarker), AccountType::Bank, 12345, 0, QDate(2000, 1, 1)});
       QVERIFY(id);
       BankEntry e;
       e.accountId = *id;
@@ -150,7 +151,7 @@ private slots:
     const QString path = dir.filePath("ledger.sqlite");
     Database db;
     create(db, path);
-    QVERIFY(db.addAccount({0, QString::fromLatin1(kMarker), AccountType::Bank, 500, 0}));
+    QVERIFY(db.addAccount({0, QString::fromLatin1(kMarker), AccountType::Bank, 500, 0, QDate(2000, 1, 1)}));
     BankEntry e;
     e.accountId = db.accounts().first().id;
     e.date = QDate(2026, 3, 2);
@@ -174,7 +175,7 @@ private slots:
     const QString path = dir.filePath("ledger.sqlite");
     Database db;
     create(db, path);
-    QVERIFY(db.addAccount({0, QString::fromLatin1(kMarker), AccountType::Bank, 500, 0}));
+    QVERIFY(db.addAccount({0, QString::fromLatin1(kMarker), AccountType::Bank, 500, 0, QDate(2000, 1, 1)}));
     const QByteArray before = readAll(path);
     AuthManager auth(db);
     QVERIFY(!auth.changePassword(QStringLiteral("incorrect password"), kNewPassword, 1001));
@@ -229,7 +230,7 @@ private slots:
     {
       Database db;
       create(db, path);
-      const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 1000, 0});
+      const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 1000, 0, QDate(2000, 1, 1)});
       QVERIFY(id);
       accountId = *id;
       BankEntry e;
@@ -259,6 +260,117 @@ private slots:
     QVERIFY(rows.first().cleared);
     QVERIFY(rows.first().reconciled);
   }
+  void openingDateMigrationKeepsEncryptedBackup() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("ledger.sqlite");
+    qint64 bank = 0, broker = 0, empty = 0, later = 0;
+    const QDate created(2026, 6, 15);
+    {
+      Database db;
+      create(db, path);
+      bank = *db.addAccount({0, QString::fromLatin1(kMarker), AccountType::Bank, 10000, 0, QDate()});
+      broker = *db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 20000, 1, QDate()});
+      empty = *db.addAccount({0, QStringLiteral("Empty Account"), AccountType::Bank, 30000, 2, QDate()});
+      later = *db.addAccount({0, QStringLiteral("Later Entries"), AccountType::Brokerage, 40000, 3, QDate()});
+      auto addBank = [&](qint64 id, QDate date, Cents amount) {
+        BankEntry e;
+        e.accountId = id;
+        e.date = date;
+        e.amount = amount;
+        return db.addBankEntry(e).has_value();
+      };
+      QVERIFY(addBank(bank, QDate(2026, 7, 1), 100));
+      QVERIFY(addBank(bank, QDate(2026, 2, 3), 200));
+      auto addBroker = [&](qint64 id, QDate date) {
+        BrokerageEntry e;
+        e.accountId = id;
+        e.date = date;
+        e.type = QStringLiteral("buy");
+        e.symbol = QStringLiteral("ACME");
+        e.shares = kSharesScale;
+        e.costBasis = 1000;
+        return db.addBrokerageEntry(e).has_value();
+      };
+      QVERIFY(addBroker(broker, QDate(2026, 4, 5)));
+      QVERIFY(addBroker(later, QDate(2026, 9, 1)));
+
+      QSqlQuery q(db.db());
+      q.prepare(QStringLiteral("UPDATE accounts SET created_at = ?"));
+      q.addBindValue(QDateTime(created, QTime(12, 0)).toSecsSinceEpoch());
+      QVERIFY(q.exec());
+      QVERIFY(q.exec(QStringLiteral("ALTER TABLE accounts DROP COLUMN opening_date")));
+      QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 1")));
+      q.finish();
+      QVERIFY(db.save(true));
+      db.close();
+    }
+    const QByteArray original = readAll(path);
+    const QString backup = path + QStringLiteral(".pre-schema-1.bak");
+    QVERIFY(!QFile::exists(backup));
+
+    {
+      Database db;
+      QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
+      QCOMPARE(db.schemaVersion(), 2);
+      QCOMPARE(readAll(backup), original);
+      QCOMPARE(db.account(bank)->openingDate, QDate(2026, 2, 3));
+      QCOMPARE(db.account(broker)->openingDate, QDate(2026, 4, 5));
+      QCOMPARE(db.account(empty)->openingDate, created);
+      QCOMPARE(db.account(later)->openingDate, created);
+
+      // The user can change the migrated date; reopening must not reset it.
+      Account a = *db.account(empty);
+      a.openingDate = QDate(2026, 1, 10);
+      QVERIFY(db.updateAccount(a));
+      db.close();
+    }
+    checkNoPlaintext(dir.path());
+    {
+      Database db;
+      QVERIFY(db.unlockEncrypted(path, kPassword));
+      QCOMPARE(db.schemaVersion(), 2);
+      QCOMPARE(db.account(bank)->openingDate, QDate(2026, 2, 3));
+      QCOMPARE(db.account(empty)->openingDate, QDate(2026, 1, 10));
+      QCOMPARE(readAll(backup), original);
+      QCOMPARE(QDir(dir.path()).entryList({QStringLiteral("*.bak")}, QDir::Files).size(), 1);
+
+      // Reapplying the migration to a database that already has the column
+      // keeps every assigned date.
+      QSqlQuery q(db.db());
+      QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 1")));
+      q.finish();
+      QVERIFY(db.save(true));
+      db.close();
+    }
+    {
+      Database db;
+      QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
+      QCOMPARE(db.schemaVersion(), 2);
+      QCOMPARE(db.account(bank)->openingDate, QDate(2026, 2, 3));
+      QCOMPARE(db.account(empty)->openingDate, QDate(2026, 1, 10));
+      QCOMPARE(db.bankEntries(bank).size(), 2);
+      QCOMPARE(readAll(backup), original); // earlier backup is never overwritten
+
+      QSqlQuery q(db.db());
+      QVERIFY(q.exec(QStringLiteral("ALTER TABLE accounts DROP COLUMN opening_date")));
+      QVERIFY(q.exec(QStringLiteral(
+          "CREATE TRIGGER fail_opening BEFORE UPDATE ON accounts "
+          "BEGIN SELECT RAISE(ABORT, 'synthetic migration failure'); END")));
+      QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 1")));
+      q.finish();
+      QVERIFY(db.save(true));
+      db.close();
+    }
+    const QByteArray beforeFailure = readAll(path);
+    {
+      Database db;
+      QVERIFY(!db.unlockEncrypted(path, kPassword));
+      QVERIFY(db.lastError().contains(QStringLiteral("synthetic migration failure")));
+      QCOMPARE(readAll(path), beforeFailure);
+    }
+    checkNoPlaintext(dir.path());
+  }
+
 };
 
 QTEST_GUILESS_MAIN(TstEncryption)

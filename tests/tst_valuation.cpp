@@ -11,7 +11,7 @@ class TstValuation : public QObject {
   Q_OBJECT
 private slots:
   void bankBalanceAndRunning() {
-    Account a{1, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0};
+    Account a{1, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2000, 1, 1)};
     BankEntry d;
     d.amount = 25050;
     BankEntry w;
@@ -31,14 +31,14 @@ private slots:
     QuoteService svc(db, fake);
     Valuator val(db, svc);
 
-    const auto bankId = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0});
+    const auto bankId = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2000, 1, 1)});
     BankEntry e;
     e.accountId = *bankId;
     e.date = QDate(2026, 3, 2);
     e.amount = -20000;
     db.addBankEntry(e);
 
-    const auto brokId = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 50000, 1});
+    const auto brokId = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 50000, 1, QDate(2000, 1, 1)});
     BrokerageEntry buy;
     buy.accountId = *brokId;
     buy.date = QDate(2026, 3, 2);

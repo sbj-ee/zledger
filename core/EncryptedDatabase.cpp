@@ -303,11 +303,40 @@ bool Database::unlockEncrypted(const QString &path, const QString &password) {
   if (d != 0)
     return fail(kDecryptError);
   if (!exec(QStringLiteral("PRAGMA foreign_keys = ON")) ||
-      !exec(QStringLiteral("PRAGMA temp_store = MEMORY")) || !migrate())
+      !exec(QStringLiteral("PRAGMA temp_store = MEMORY")))
+    { m_unlockRejected = false; return fail(m_error); }
+
+  const int oldVersion = schemaVersion();
+  const bool upgrading = oldVersion >= 0 && oldVersion < kSchemaVersion;
+  if (upgrading) {
+    // Copy the original ciphertext; never write a plaintext ledger to disk.
+    const QString base = path + QStringLiteral(".pre-schema-%1").arg(oldVersion);
+    QString backup = base + QStringLiteral(".bak");
+    bool alreadySaved = false;
+    for (int n = 2; QFileInfo::exists(backup) || QFileInfo(backup).isSymLink(); ++n) {
+      QFile existing(backup);
+      if (!QFileInfo(backup).isSymLink() && existing.open(QIODevice::ReadOnly) && existing.readAll() == data) {
+        alreadySaved = true;
+        break;
+      }
+      backup = base + QStringLiteral("-%1.bak").arg(n);
+    }
+    QString error;
+    if (!alreadySaved && !atomicWrite(backup, data, &error)) {
+      m_unlockRejected = false;
+      return fail(QStringLiteral("Cannot back up the ledger before upgrading it: %1").arg(error));
+    }
+  }
+
+  if (!migrate())
     { m_unlockRejected = false; return fail(m_error); }
   m_encrypted = true;
   m_deferCreate = false;
   m_savedChanges = changeCount();
+  if (upgrading && !save(true)) {
+    m_unlockRejected = false;
+    return fail(m_error);
+  }
   startAutosave();
   return true;
 }

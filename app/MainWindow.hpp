@@ -57,6 +57,8 @@ public:
   void newEntry();
   void editEntry();
   void deleteEntry();
+  void reconcileAccount();
+  void showReconcileHistory();
 
   // Fetches quotes for symbols on a worker thread. Results are stored on the
   // UI thread through the quote cache. Failures keep the cached price.
@@ -84,7 +86,6 @@ private:
   QWidget *buildAccountPage(const Account &a);
   QTableWidget *currentEntryTable() const;
   qint64 selectedEntryId() const;
-  void toggleBankFlag(QTableWidget *table, int row, int column);
   void startNextFetch();
   void warnIfBeforeOpening(qint64 accountId, QDate date);
   void changeFontSize(int size);
@@ -105,6 +106,8 @@ private:
   QAction *m_newEntry = nullptr;
   QAction *m_editEntry = nullptr;
   QAction *m_deleteEntry = nullptr;
+  QAction *m_reconcile = nullptr;
+  QAction *m_reconcileHistory = nullptr;
   Summary m_summarySnapshot;
   bool m_loading = false;
   bool m_fetchRunning = false;

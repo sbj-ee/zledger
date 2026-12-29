@@ -3,6 +3,7 @@
 #include "Money.hpp"
 
 #include <QDate>
+#include <QDateTime>
 #include <QString>
 #include <optional>
 
@@ -60,6 +61,15 @@ struct BrokerageEntry {
   std::optional<PriceE4> pricePerShare; // proposal
   Cents fees = 0;                       // proposal
   std::optional<Cents> cashAmount;      // proposal
+};
+
+// One finished bank reconcile (schema 3).
+struct ReconcileRecord {
+  qint64 id = 0;
+  qint64 accountId = 0;
+  QDate statementDate;
+  Cents endingBalance = 0;
+  QDateTime finishedAt; // UTC
 };
 
 } // namespace zledger

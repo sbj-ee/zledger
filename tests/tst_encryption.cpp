@@ -311,7 +311,7 @@ private slots:
     {
       Database db;
       QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
-      QCOMPARE(db.schemaVersion(), 2);
+      QCOMPARE(db.schemaVersion(), 3);
       QCOMPARE(readAll(backup), original);
       QCOMPARE(db.account(bank)->openingDate, QDate(2026, 2, 3));
       QCOMPARE(db.account(broker)->openingDate, QDate(2026, 4, 5));
@@ -328,7 +328,7 @@ private slots:
     {
       Database db;
       QVERIFY(db.unlockEncrypted(path, kPassword));
-      QCOMPARE(db.schemaVersion(), 2);
+      QCOMPARE(db.schemaVersion(), 3);
       QCOMPARE(db.account(bank)->openingDate, QDate(2026, 2, 3));
       QCOMPARE(db.account(empty)->openingDate, QDate(2026, 1, 10));
       QCOMPARE(readAll(backup), original);
@@ -345,7 +345,7 @@ private slots:
     {
       Database db;
       QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
-      QCOMPARE(db.schemaVersion(), 2);
+      QCOMPARE(db.schemaVersion(), 3);
       QCOMPARE(db.account(bank)->openingDate, QDate(2026, 2, 3));
       QCOMPARE(db.account(empty)->openingDate, QDate(2026, 1, 10));
       QCOMPARE(db.bankEntries(bank).size(), 2);

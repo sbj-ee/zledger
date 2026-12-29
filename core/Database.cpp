@@ -9,6 +9,7 @@
 #include <QUuid>
 #include <QVariant>
 #include <QDateTime>
+#include <QTimeZone>
 
 namespace zledger {
 namespace {
@@ -285,6 +286,26 @@ bool Database::migrate() {
         const QString error = u.lastError().text();
         u.finish();
         return rollback(error);
+      }
+    }
+  }
+  if (version < 3) {
+    // Schema 3: cleared and reconciled already exist as separate flags.
+    // Add the per-account reconcile history.
+    const char *const kSchemaV3[] = {
+        "CREATE TABLE IF NOT EXISTS reconcile_history ("
+        "  id INTEGER PRIMARY KEY,"
+        "  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,"
+        "  statement_date TEXT NOT NULL,"
+        "  ending_balance_cents INTEGER NOT NULL,"
+        "  finished_at INTEGER NOT NULL DEFAULT (unixepoch()))",
+        "CREATE INDEX IF NOT EXISTS reconcile_history_account"
+        "  ON reconcile_history(account_id, statement_date, id)",
+    };
+    for (const char *sql : kSchemaV3) {
+      if (!exec(QString::fromLatin1(sql))) {
+        m_db.rollback();
+        return false;
       }
     }
   }
@@ -732,6 +753,112 @@ bool Database::setSetting(const QString &key, const QString &value) {
   q.addBindValue(value);
   if (!q.exec()) {
     setError(q.lastError().text());
+    return false;
+  }
+  persistChange();
+  return true;
+}
+
+bool Database::setBankEntryCleared(qint64 id, bool cleared) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("UPDATE bank_entries SET cleared = ? WHERE id = ?"));
+  q.addBindValue(cleared ? 1 : 0);
+  q.addBindValue(id);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return false;
+  }
+  if (q.numRowsAffected() == 0) {
+    setError(QStringLiteral("The entry no longer exists."));
+    return false;
+  }
+  q.finish();
+  persistChange();
+  return true;
+}
+
+namespace {
+ReconcileRecord readReconcile(const QSqlQuery &q) {
+  ReconcileRecord r;
+  r.id = q.value(0).toLongLong();
+  r.accountId = q.value(1).toLongLong();
+  r.statementDate = QDate::fromString(q.value(2).toString(), Qt::ISODate);
+  r.endingBalance = q.value(3).toLongLong();
+  r.finishedAt = QDateTime::fromSecsSinceEpoch(q.value(4).toLongLong(), QTimeZone::UTC);
+  return r;
+}
+} // namespace
+
+QVector<ReconcileRecord> Database::reconcileHistory(qint64 accountId) {
+  QVector<ReconcileRecord> out;
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("SELECT id, account_id, statement_date, ending_balance_cents, finished_at "
+                           "FROM reconcile_history WHERE account_id = ? ORDER BY statement_date, id"));
+  q.addBindValue(accountId);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return out;
+  }
+  while (q.next())
+    out.append(readReconcile(q));
+  return out;
+}
+
+std::optional<ReconcileRecord> Database::lastReconcile(qint64 accountId) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("SELECT id, account_id, statement_date, ending_balance_cents, finished_at "
+                           "FROM reconcile_history WHERE account_id = ? "
+                           "ORDER BY statement_date DESC, id DESC LIMIT 1"));
+  q.addBindValue(accountId);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return std::nullopt;
+  }
+  if (!q.next())
+    return std::nullopt;
+  return readReconcile(q);
+}
+
+bool Database::finishReconcile(qint64 accountId, QDate statementDate, Cents endingBalance,
+                               const QVector<qint64> &entryIds, QDateTime finishedAt) {
+  if (!finishedAt.isValid())
+    finishedAt = QDateTime::currentDateTimeUtc();
+  if (!m_db.transaction()) {
+    setError(m_db.lastError().text());
+    return false;
+  }
+  for (const qint64 id : entryIds) {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE bank_entries SET reconciled = 1, cleared = 1 "
+                             "WHERE id = ? AND account_id = ? AND reconciled = 0"));
+    q.addBindValue(id);
+    q.addBindValue(accountId);
+    if (!q.exec() || q.numRowsAffected() != 1) {
+      const QString error = q.lastError().text();
+      q.finish();
+      m_db.rollback();
+      setError(error.isEmpty() ? QStringLiteral("An entry to reconcile is missing or already reconciled.") : error);
+      return false;
+    }
+  }
+  QSqlQuery h(m_db);
+  h.prepare(QStringLiteral("INSERT INTO reconcile_history (account_id, statement_date, ending_balance_cents, finished_at) "
+                           "VALUES (?, ?, ?, ?)"));
+  h.addBindValue(accountId);
+  h.addBindValue(statementDate.toString(Qt::ISODate));
+  h.addBindValue(endingBalance);
+  h.addBindValue(finishedAt.toUTC().toSecsSinceEpoch());
+  if (!h.exec()) {
+    const QString error = h.lastError().text();
+    h.finish();
+    m_db.rollback();
+    setError(error);
+    return false;
+  }
+  h.finish();
+  if (!m_db.commit()) {
+    setError(m_db.lastError().text());
+    m_db.rollback();
     return false;
   }
   persistChange();

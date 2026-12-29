@@ -3,6 +3,7 @@
 #include "Auth.hpp"
 #include "Backup.hpp"
 #include "BackupDialogs.hpp"
+#include "ReconcileDialogs.hpp"
 
 #include "Editors.hpp"
 #include "EntryRules.hpp"
@@ -78,8 +79,9 @@ protected:
 
 constexpr int kEntryIdRole = Qt::UserRole + 10;
 constexpr int kAccountIdRole = Qt::UserRole + 11;
-constexpr int kClearedColumn = 5;
-constexpr int kReconciledColumn = 6;
+// Bank register marker column: blank = not cleared, "c" = cleared,
+// "R" = reconciled. Cleared ticks are made in the reconcile dialog.
+constexpr int kMarkerColumn = 5;
 
 QTableWidgetItem *ro(const QString &text, Qt::Alignment align = Qt::AlignLeft | Qt::AlignVCenter) {
   auto *item = new QTableWidgetItem(text);
@@ -95,11 +97,12 @@ QTableWidgetItem *money(Cents amount) {
   return item;
 }
 
-QTableWidgetItem *checkItem(bool checked) {
-  auto *item = new QTableWidgetItem;
-  item->setFlags((item->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsEditable);
-  item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
-  item->setTextAlignment(Qt::AlignCenter);
+QTableWidgetItem *markerItem(const BankEntry &e) {
+  auto *item = ro(e.reconciled ? QStringLiteral("R") : e.cleared ? QStringLiteral("c") : QString(),
+                  Qt::AlignCenter);
+  item->setToolTip(e.reconciled ? QStringLiteral("R: reconciled")
+                               : e.cleared ? QStringLiteral("c: cleared, not yet reconciled")
+                                           : QStringLiteral("Not cleared"));
   return item;
 }
 
@@ -127,8 +130,8 @@ void addOpeningRow(QTableWidget *t, const Account &a, const QVector<QDate> &date
       auto *description = t->item(i, descriptionColumn);
       // Keep the original description; the delegate draws a short marker before it.
       description->setData(theme::kPreOpeningMarkerRole, true);
-      delete t->takeItem(i, bank ? 9 : 10);
-      t->setItem(i, bank ? 9 : 10, ro(QStringLiteral("—"), Qt::AlignRight | Qt::AlignVCenter));
+      delete t->takeItem(i, bank ? 8 : 10);
+      t->setItem(i, bank ? 8 : 10, ro(QStringLiteral("—"), Qt::AlignRight | Qt::AlignVCenter));
       const QString tip = QStringLiteral("Dated before the opening balance on %1: %2. "
                                          "The opening balance already includes this entry.")
                               .arg(a.openingDate.toString(Qt::ISODate), before);
@@ -165,7 +168,7 @@ void addOpeningRow(QTableWidget *t, const Account &a, const QVector<QDate> &date
   const int amountColumn = bank ? 4 : 8;
   delete t->takeItem(openingRow, amountColumn);
   t->setItem(openingRow, amountColumn, money(a.startingBalance));
-  const int balanceColumn = bank ? 9 : 10;
+  const int balanceColumn = bank ? 8 : 10;
   delete t->takeItem(openingRow, balanceColumn);
   t->setItem(openingRow, balanceColumn, money(a.startingBalance));
   for (int c = 0; c < t->columnCount(); ++c) {
@@ -259,6 +262,13 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   auto *restoreAction = accountMenu->addAction(QStringLiteral("&Restore from Backup…"));
   restoreAction->setObjectName(QStringLiteral("restoreBackupAction"));
   connect(restoreAction, &QAction::triggered, this, &MainWindow::restoreFromBackup);
+  accountMenu->addSeparator();
+  m_reconcile = accountMenu->addAction(QStringLiteral("&Reconcile…"));
+  m_reconcile->setObjectName(QStringLiteral("reconcileAction"));
+  connect(m_reconcile, &QAction::triggered, this, &MainWindow::reconcileAccount);
+  m_reconcileHistory = accountMenu->addAction(QStringLiteral("Reconcile &History…"));
+  m_reconcileHistory->setObjectName(QStringLiteral("reconcileHistoryAction"));
+  connect(m_reconcileHistory, &QAction::triggered, this, &MainWindow::showReconcileHistory);
 
   auto *entryMenu = menuBar()->addMenu(QStringLiteral("&Entry"));
   m_newEntry = entryMenu->addAction(QStringLiteral("&New Entry…"));
@@ -778,8 +788,8 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
 
   if (bank) {
     auto *t = readOnlyTable({QStringLiteral("Date"), QStringLiteral("Type"), QStringLiteral("Number"),
-                             QStringLiteral("Description"), QStringLiteral("Amount"), QStringLiteral("Cleared"),
-                             QStringLiteral("Reconciled"), QStringLiteral("Category"), QStringLiteral("Notes"),
+                             QStringLiteral("Description"), QStringLiteral("Amount"), QStringLiteral("C"),
+                             QStringLiteral("Category"), QStringLiteral("Notes"),
                              QStringLiteral("Balance")},
                             page);
     t->setObjectName(QStringLiteral("bankEntries"));
@@ -793,18 +803,13 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
       t->setItem(i, 2, ro(e.number));
       t->setItem(i, 3, ro(e.description));
       t->setItem(i, 4, money(e.amount));
-      auto *cleared = checkItem(e.cleared);
-      auto *reconciled = checkItem(e.reconciled);
-      cleared->setData(kEntryIdRole, e.id);
-      reconciled->setData(kEntryIdRole, e.id);
-      t->setItem(i, kClearedColumn, cleared);
-      t->setItem(i, kReconciledColumn, reconciled);
-      t->setItem(i, 7, ro(e.category));
+      t->setItem(i, kMarkerColumn, markerItem(e));
+      t->setItem(i, 6, ro(e.category));
       QString notes = e.notes;
       if (e.transferId)
         notes += (notes.isEmpty() ? QString() : QStringLiteral(" ")) + QStringLiteral("[transfer %1]").arg(*e.transferId);
-      t->setItem(i, 8, ro(notes));
-      t->setItem(i, 9, money(running.at(i)));
+      t->setItem(i, 7, ro(notes));
+      t->setItem(i, 8, money(running.at(i)));
       t->item(i, 0)->setData(kEntryIdRole, e.id);
     }
     {
@@ -813,16 +818,9 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
         dates << e.date;
       addOpeningRow(t, a, dates);
     }
-    connect(t, &QTableWidget::itemChanged, this, [this, t](QTableWidgetItem *item) {
-      if (m_loading || !item)
-        return;
-      if (item->column() == kClearedColumn || item->column() == kReconciledColumn)
-        toggleBankFlag(t, item->row(), item->column());
-    });
-    connect(t, &QTableWidget::cellDoubleClicked, this, [this](int, int column) {
-      if (column != kClearedColumn && column != kReconciledColumn)
-        editEntry();
-    });
+    t->horizontalHeaderItem(kMarkerColumn)->setToolTip(
+        QStringLiteral("Blank: not cleared. c: cleared, not yet reconciled. R: reconciled."));
+    connect(t, &QTableWidget::cellDoubleClicked, this, [this](int, int) { editEntry(); });
     layout->addWidget(t);
   } else {
     auto *t = readOnlyTable({QStringLiteral("Date"), QStringLiteral("Type"), QStringLiteral("Description"),
@@ -907,6 +905,9 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
   }
   auto *note = new QLabel(QStringLiteral("Ctrl+N or Insert adds an entry. Double-click an entry to edit it."), page);
   note->setObjectName(QStringLiteral("accountNote"));
+  if (bank)
+    note->setText(QStringLiteral("Ctrl+N or Insert adds an entry. Double-click an entry to edit it. "
+                                 "C: blank = not cleared, c = cleared, R = reconciled."));
   layout->addWidget(note);
   return page;
 }
@@ -1259,12 +1260,46 @@ void MainWindow::newEntry() {
   showAccount(id);
 }
 
+std::optional<BankEntry> findBankEntry(Database &db, qint64 accountId, qint64 entryId) {
+  for (const auto &e : db.bankEntries(accountId))
+    if (e.id == entryId)
+      return e;
+  return std::nullopt;
+}
+
+// Reconciled entries are protected: changing one needs a confirmation that
+// names the risk.
+bool confirmReconciledChange(QWidget *parent, const QString &action) {
+  QMessageBox box(parent);
+  box.setObjectName(QStringLiteral("reconciledConfirmDialog"));
+  box.setIcon(QMessageBox::Warning);
+  box.setWindowTitle(QStringLiteral("Reconciled Entry"));
+  box.setText(QStringLiteral("This entry is reconciled."));
+  box.setInformativeText(
+      QStringLiteral("%1 a reconciled entry can make the account stop matching the statement it was "
+                     "reconciled against, and a later reconcile may not balance.\n\n%1 it anyway?")
+          .arg(action));
+  auto *yes = box.addButton(QStringLiteral("%1 Anyway").arg(action), QMessageBox::AcceptRole);
+  yes->setObjectName(QStringLiteral("reconciledConfirmYes"));
+  auto *no = box.addButton(QMessageBox::Cancel);
+  box.setDefaultButton(no);
+  box.setEscapeButton(no);
+  theme::apply(&box);
+  box.exec();
+  return box.clickedButton() == yes;
+}
+
 void MainWindow::editEntry() {
   const qint64 accountId = selectedAccount();
   const auto account = m_db.account(accountId);
   const qint64 entryId = selectedEntryId();
   if (!account || entryId == 0)
     return;
+  if (account->type == AccountType::Bank) {
+    const auto found = findBankEntry(m_db, accountId, entryId);
+    if (found && found->reconciled && !confirmReconciledChange(this, QStringLiteral("Edit")))
+      return;
+  }
   if (account->type == AccountType::Bank) {
     BankEntry found;
     bool ok = false;
@@ -1329,11 +1364,25 @@ void MainWindow::deleteEntry() {
   const qint64 entryId = selectedEntryId();
   if (!account || entryId == 0)
     return;
-  const auto choice = QMessageBox::question(this, QStringLiteral("Delete Entry"),
-                                            QStringLiteral("Delete the selected entry?"),
-                                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-  if (choice != QMessageBox::Yes)
-    return;
+  if (account->type == AccountType::Bank) {
+    const auto found = findBankEntry(m_db, accountId, entryId);
+    if (found && found->reconciled) {
+      if (!confirmReconciledChange(this, QStringLiteral("Delete")))
+        return;
+    } else {
+      const auto choice = QMessageBox::question(this, QStringLiteral("Delete Entry"),
+                                                QStringLiteral("Delete the selected entry?"),
+                                                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+      if (choice != QMessageBox::Yes)
+        return;
+    }
+  } else {
+    const auto choice = QMessageBox::question(this, QStringLiteral("Delete Entry"),
+                                              QStringLiteral("Delete the selected entry?"),
+                                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (choice != QMessageBox::Yes)
+      return;
+  }
   const bool ok = account->type == AccountType::Bank ? m_db.deleteBankEntry(entryId)
                                                      : m_db.deleteBrokerageEntry(entryId);
   if (!ok)
@@ -1342,15 +1391,45 @@ void MainWindow::deleteEntry() {
   showAccount(accountId);
 }
 
-void MainWindow::toggleBankFlag(QTableWidget *table, int row, int column) {
-  if (!table->item(row, 0) || table->item(row, 0)->data(kEntryIdRole).toLongLong() == 0)
+void MainWindow::reconcileAccount() {
+  const qint64 id = selectedAccount();
+  const auto account = m_db.account(id);
+  if (!account) {
+    QMessageBox::information(this, QStringLiteral("Reconcile"),
+                             QStringLiteral("Select a bank account to reconcile."));
     return;
-  const qint64 id = table->item(row, 0)->data(kEntryIdRole).toLongLong();
-  const bool cleared = table->item(row, kClearedColumn)->checkState() == Qt::Checked;
-  const bool reconciled = table->item(row, kReconciledColumn)->checkState() == Qt::Checked;
-  if (!m_db.setBankEntryFlags(id, cleared, reconciled))
-    QMessageBox::warning(this, QStringLiteral("zledger"), m_db.lastError());
-  Q_UNUSED(column);
+  }
+  if (account->type != AccountType::Bank) {
+    QMessageBox::information(this, QStringLiteral("Reconcile"),
+                             QStringLiteral("Reconcile is available for bank accounts only."));
+    return;
+  }
+  const bool finished = runReconcileDialog(this, m_db, id);
+  refresh();
+  showAccount(id);
+  if (finished) {
+    const auto last = m_db.lastReconcile(id);
+    if (last)
+      statusBar()->showMessage(QStringLiteral("Reconciled %1 through %2.")
+                                   .arg(account->name, last->statementDate.toString(Qt::ISODate)),
+                               15000);
+  }
+}
+
+void MainWindow::showReconcileHistory() {
+  const qint64 id = selectedAccount();
+  const auto account = m_db.account(id);
+  if (!account) {
+    QMessageBox::information(this, QStringLiteral("Reconcile History"),
+                             QStringLiteral("Select a bank account to see its reconcile history."));
+    return;
+  }
+  if (account->type != AccountType::Bank) {
+    QMessageBox::information(this, QStringLiteral("Reconcile History"),
+                             QStringLiteral("Reconcile history is available for bank accounts only."));
+    return;
+  }
+  zledger::showReconcileHistory(this, m_db, id);
 }
 
 void MainWindow::fetchSymbolsAsync(const QStringList &symbols) {

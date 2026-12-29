@@ -169,7 +169,7 @@ private slots:
     auto *table = w.pages()->widget(1)->findChild<QTableWidget *>();
     QVERIFY(table);
     QCOMPARE(table->item(1, 4)->foreground().color(), expected);
-    QCOMPARE(table->item(1, 9)->foreground().color(), expected); // running balance
+    QCOMPARE(table->item(1, 8)->foreground().color(), expected); // running balance
     QCOMPARE(w.summaryTotal()->property("negative").toBool(), amount < 0);
 
     // The delegate itself draws the amount in the expected ink, even selected.
@@ -312,18 +312,22 @@ private slots:
     auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
     QVERIFY(table);
     QCOMPARE(table->rowCount(), 3);
-    QCOMPARE(table->item(2, 9)->text(), formatCents(12100));
+    QCOMPARE(table->item(2, 8)->text(), formatCents(12100));
   }
 
-  void inlineTogglePersists() {
+  void registerShowsClearedReconciledMarker() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
     const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 0, 0, QDate(2000, 1, 1)});
-    BankEntry e;
-    e.accountId = *id;
-    e.date = QDate(2026, 4, 6);
-    e.amount = 100;
-    QVERIFY(db.addBankEntry(e));
+    for (int i = 0; i < 3; ++i) {
+      BankEntry e;
+      e.accountId = *id;
+      e.date = QDate(2026, 4, 6 + i);
+      e.amount = 100;
+      e.cleared = i >= 1;
+      e.reconciled = i == 2;
+      QVERIFY(db.addBankEntry(e));
+    }
     FakeQuoteProvider fake;
     QuoteService quotes(db, fake);
     MainWindow w(db, quotes);
@@ -332,11 +336,13 @@ private slots:
     w.showAccount(*id);
     auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
     QVERIFY(table);
-    table->item(1, 5)->setCheckState(Qt::Checked);
-    QVERIFY(db.bankEntries(*id).first().cleared);
-    QVERIFY(!db.bankEntries(*id).first().reconciled);
-    table->item(1, 6)->setCheckState(Qt::Checked);
-    QVERIFY(db.bankEntries(*id).first().reconciled);
+    QCOMPARE(table->columnCount(), 9);
+    QCOMPARE(table->horizontalHeaderItem(5)->text(), QStringLiteral("C"));
+    QCOMPARE(table->item(1, 5)->text(), QString());
+    QCOMPARE(table->item(2, 5)->text(), QStringLiteral("c"));
+    QCOMPARE(table->item(3, 5)->text(), QStringLiteral("R"));
+    for (int r = 1; r < 4; ++r)
+      QVERIFY(!(table->item(r, 5)->flags() & Qt::ItemIsUserCheckable));
   }
 
   void symbolSaveFetchesQuoteAndUpdatesSummary() {
@@ -569,8 +575,8 @@ private slots:
       QVERIFY2(failure.isEmpty(), qPrintable(failure));
       auto *bankTable = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
       QVERIFY(bankTable);
-      QCOMPARE(bankTable->item(1, 9)->text(), formatCents(220000));
-      QCOMPARE(bankTable->item(2, 9)->text(), formatCents(215000));
+      QCOMPARE(bankTable->item(1, 8)->text(), formatCents(220000));
+      QCOMPARE(bankTable->item(2, 8)->text(), formatCents(215000));
       QCOMPARE(w.summaryTable()->item(0, 0)->text(), QStringLiteral("Renamed Checking"));
       QCOMPARE(w.summaryTable()->item(0, 2)->text(), formatCents(215000));
       QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Total = %1").arg(formatCents(265000)));
@@ -1274,9 +1280,9 @@ private slots:
     QCOMPARE(t->property("openingRow").toInt(), 0);
     QCOMPARE(t->item(0, 1)->text(), QStringLiteral("Opening balance, 2026-12-31"));
     QCOMPARE(t->item(0, 4)->text(), formatCents(100000));
-    QCOMPARE(t->item(0, 9)->text(), formatCents(100000));
-    QCOMPARE(t->item(1, 9)->text(), formatCents(105000));
-    QCOMPARE(t->item(2, 9)->text(), formatCents(102500));
+    QCOMPARE(t->item(0, 8)->text(), formatCents(100000));
+    QCOMPARE(t->item(1, 8)->text(), formatCents(105000));
+    QCOMPARE(t->item(2, 8)->text(), formatCents(102500));
 
     // Saving through the dialog before the opening date warns but saves.
     QString failure;
@@ -1314,11 +1320,11 @@ private slots:
     QCOMPARE(t->item(0, 3)->text(), QStringLiteral("Earlier purchase"));
     QVERIFY(t->item(0, 3)->data(theme::kPreOpeningMarkerRole).toBool());
     QVERIFY(t->item(0, 3)->toolTip().contains(QStringLiteral("before opening date, not in balance")));
-    QCOMPARE(t->item(0, 9)->text(), QStringLiteral("—"));
+    QCOMPARE(t->item(0, 8)->text(), QStringLiteral("—"));
     QVERIFY(t->item(0, 0)->toolTip().contains(QStringLiteral("before opening date, not in balance")));
-    QCOMPARE(t->item(1, 9)->text(), formatCents(100000));
-    QCOMPARE(t->item(2, 9)->text(), formatCents(100100));
-    QCOMPARE(t->item(4, 9)->text(), formatCents(102600));
+    QCOMPARE(t->item(1, 8)->text(), formatCents(100000));
+    QCOMPARE(t->item(2, 8)->text(), formatCents(100100));
+    QCOMPARE(t->item(4, 8)->text(), formatCents(102600));
 
     // The opening row is fixed and cannot be edited as an entry.
     t->setCurrentCell(1, 0);

@@ -18,8 +18,10 @@ SetupDialog::SetupDialog(AuthManager &auth, QWidget *parent) : QDialog(parent), 
   setModal(true);
   auto *layout = new QVBoxLayout(this);
   auto *intro = new QLabel(QStringLiteral("Welcome to zledger. Choose a password to protect your ledger.\n"
-                                          "You will need it every time zledger starts."),
+                                          "You will need it every time zledger starts. "
+                                          "There is no way to recover the ledger if you forget the password."),
                            this);
+  intro->setObjectName(QStringLiteral("setupIntro"));
   intro->setWordWrap(true);
   layout->addWidget(intro);
 

@@ -150,9 +150,13 @@ SummaryQuoteStatus summaryQuoteStatus(const Summary &summary, QuoteService &quot
     out.text = QStringLiteral("No quotes yet");
     reasons << QStringLiteral("No market price is stored for any holding yet.");
   }
-  if (!failures.isEmpty() && newest) {
-    out.stale = true;
-    reasons << QStringLiteral("The last refresh failed. The last known prices are carried forward.");
+  if (!failures.isEmpty()) {
+    if (newest) {
+      out.stale = true;
+      reasons << QStringLiteral("The last refresh failed. The last known prices are carried forward.");
+    } else {
+      reasons << QStringLiteral("The last refresh failed.");
+    }
     reasons += failures;
   }
   if (!older.isEmpty() && newest && !quoteOlderThanOneSession(*newest, now))

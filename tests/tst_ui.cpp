@@ -1476,6 +1476,16 @@ private slots:
     }
   }
 
+  void setupDialogWarnsPasswordIsUnrecoverable() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    AuthManager auth(db);
+    SetupDialog setup(auth);
+    auto *intro = setup.findChild<QLabel *>(QStringLiteral("setupIntro"));
+    QVERIFY(intro);
+    QVERIFY(intro->text().contains(QStringLiteral("no way to recover"), Qt::CaseInsensitive));
+  }
+
   void brokerageDialogClarifiesCostBasisAndFees() {
     BrokerageEntryDialog dialog(1, true, [](BrokerageEntry &, QString *) { return true; });
     auto *type = dialog.findChild<QComboBox *>(QStringLiteral("entryType"));

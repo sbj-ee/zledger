@@ -4,21 +4,6 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.3.7] — 2026-12-29
-
-### Changed
-
-- Brokerage entry editor clarifies `Cost basis`, `Fees`, and `Cash amount`
-  with dynamic labels and tooltips matching valuation math (for example,
-  `Cost basis (pre-fee)` on buys and `Proceeds (pre-fee)` on sells).
-
-## [0.3.6] — 2026-12-29
-
-### Fixed
-
-- Locking or closing the main window now cancels an in-flight quote request
-  instead of blocking up to the 15-second network timeout.
-
 ## [0.3.5] — 2026-12-29
 
 ### Fixed
@@ -26,6 +11,21 @@ All notable changes to zledger are documented here. The format follows
 - `QuoteService::heldSymbols()` now computes open holdings per account using
   `positions()` and `entriesFromOpening()`, so stock splits and cross-account
   activity no longer drop open symbols from quote refreshes.
+- Locking or closing the main window now cancels an in-flight quote request
+  instead of blocking up to the 15-second network timeout.
+- The Summary `"No quotes yet"` tooltip now includes refresh failure details
+  when holdings have never received a market quote.
+
+### Changed
+
+- Brokerage entry editor clarifies `Cost basis`, `Fees`, and `Cash amount`
+  with dynamic labels and tooltips matching valuation math (for example,
+  `Cost basis (pre-fee)` on buys and `Proceeds (pre-fee)` on sells).
+
+### Added
+
+- First-run setup warns that there is no way to recover the ledger if the
+  password is forgotten.
 
 ## [0.3.4] — 2026-12-29
 

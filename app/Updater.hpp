@@ -74,7 +74,6 @@ private:
   int m_stage = 0;
   UpdatePlatform m_platform = UpdatePlatform::Other;
   QString m_arch;
-  bool m_targetSet = false;
 };
 
 class Updater : public QObject {
@@ -90,6 +89,10 @@ public:
   void setApiUrl(const QUrl &url);
   void setCurrentVersionForTests(const QString &version) { m_currentVersion = version; }
   void setTargetForTests(UpdatePlatform platform, const QString &arch);
+  UpdateTarget effectiveTarget() const;
+  static void cleanupStaleTempDirs(const QDateTime &now = QDateTime::currentDateTimeUtc(),
+                                   const QString &tempRoot = QString(),
+                                   const QString &activeDir = QString());
   QString lastMessage() const { return m_lastMessage; }
 
 signals:

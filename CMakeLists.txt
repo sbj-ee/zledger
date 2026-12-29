@@ -12,7 +12,7 @@ endif()
 # Single source of truth for the version: bump ONLY the VERSION here.
 # configure_file() turns it into generated/version.hpp (window title, --version).
 # The top-level VERSION file must match; scripts/check-version.sh enforces it.
-project(zledger VERSION 0.3.7 LANGUAGES CXX)
+project(zledger VERSION 0.3.8 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

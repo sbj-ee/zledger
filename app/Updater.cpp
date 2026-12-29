@@ -316,7 +316,29 @@ void Updater::setApiUrl(const QUrl &url) { m_checker->setApiUrl(url); }
 void Updater::setTargetForTests(UpdatePlatform platform, const QString &arch) {
   m_platform = platform;
   m_arch = arch;
+  m_targetSet = true;
   m_downloader->setTarget(platform, arch);
+}
+
+UpdateTarget Updater::effectiveTarget() const {
+  if (m_targetSet)
+    return UpdateTarget{m_platform, m_arch};
+  return currentUpdateTarget();
+}
+
+void Updater::cleanupStaleTempDirs(const QDateTime &now, const QString &tempRoot, const QString &activeDir) {
+  const QString root = tempRoot.isEmpty() ? QDir::tempPath() : tempRoot;
+  const QString active = activeDir.isEmpty() ? QString() : QFileInfo(activeDir).canonicalFilePath();
+  QDir dir(root);
+  const auto entries = dir.entryInfoList({QStringLiteral("zledger-update-*")}, QDir::Dirs | QDir::NoDotAndDotDot);
+  constexpr qint64 kMaxAgeSeconds = 24 * 60 * 60;
+  for (const QFileInfo &info : entries) {
+    if (!active.isEmpty() && info.canonicalFilePath() == active)
+      continue;
+    const QDateTime modified = info.lastModified().toUTC();
+    if (modified.isValid() && modified.secsTo(now) >= kMaxAgeSeconds)
+      QDir(info.absoluteFilePath()).removeRecursively();
+  }
 }
 
 bool Updater::checkAtStartupEnabled() {
@@ -338,6 +360,7 @@ void Updater::scheduleStartupCheck(int delayMs) {
     return;
   m_startupScheduled = true;
   QTimer::singleShot(delayMs, this, [this] {
+    cleanupStaleTempDirs(QDateTime::currentDateTimeUtc(), QString(), m_tmp ? m_tmp->path() : QString());
     if (!checkAtStartupEnabled())
       return;
     const UpdateState state = UpdateState::load();
@@ -376,12 +399,8 @@ void Updater::onCheckFinished(const UpdateChecker::Result &result) {
   m_release = result.release;
   if (!UpdatePolicy::shouldOffer(m_release, m_currentVersion, state, m_manual)) {
     if (m_manual) {
-      if (isNewerVersion(m_release.tag, m_currentVersion))
-        showMessage(QStringLiteral("Check for Updates"),
-                    QStringLiteral("zledger %1 is available, but this version was skipped.").arg(m_release.tag));
-      else
-        showMessage(QStringLiteral("Check for Updates"),
-                    QStringLiteral("zledger %1 is up to date.").arg(m_currentVersion));
+      showMessage(QStringLiteral("Check for Updates"),
+                  QStringLiteral("zledger %1 is up to date.").arg(m_currentVersion));
     }
     emit checkFinished(false);
     return;
@@ -391,11 +410,7 @@ void Updater::onCheckFinished(const UpdateChecker::Result &result) {
 }
 
 void Updater::offer() {
-  UpdateTarget target = currentUpdateTarget();
-  if (m_targetSet) {
-    target.platform = m_platform;
-    target.arch = m_arch;
-  }
+  const UpdateTarget target = effectiveTarget();
   UpdateDialog dialog(m_release, m_currentVersion, target.platform, target.arch, m_window);
   const int result = dialog.exec();
   if (dialog.choice() == UpdateDialog::Skip) {
@@ -409,6 +424,7 @@ void Updater::offer() {
 }
 
 void Updater::startDownload() {
+  cleanupStaleTempDirs(QDateTime::currentDateTimeUtc(), QString(), m_tmp ? m_tmp->path() : QString());
   m_tmp = std::make_unique<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/zledger-update-XXXXXX"));
   if (!m_tmp->isValid()) {
     showMessage(QStringLiteral("Update Not Installed"), QStringLiteral("Couldn't create a temporary folder."));

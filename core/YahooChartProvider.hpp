@@ -6,7 +6,6 @@
 #include <mutex>
 
 class QEventLoop;
-class QNetworkAccessManager;
 
 namespace zledger {
 
@@ -21,7 +20,7 @@ namespace zledger {
 class YahooChartProvider : public QuoteProvider {
 public:
   explicit YahooChartProvider(int timeoutMs = 15000);
-  ~YahooChartProvider() override;
+  ~YahooChartProvider() override = default;
 
   QString name() const override { return QStringLiteral("yahoo-chart"); }
   void setBaseUrl(const QString &base) { m_baseUrl = base; }
@@ -39,7 +38,6 @@ public:
 private:
   std::optional<QByteArray> get(const QString &url, QString *error);
 
-  QNetworkAccessManager *m_nam;
   QString m_baseUrl = QStringLiteral("https://query2.finance.yahoo.com");
   int m_timeoutMs;
   std::mutex m_cancelMutex;

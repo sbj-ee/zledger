@@ -435,6 +435,37 @@ private slots:
   void startupCheckDefaultMatchesZwriter() {
     QVERIFY(UpdatePolicy::kDefaultCheckAtStartup);
   }
+
+  void setTargetForTestsOverridesEffectiveTarget() {
+    Updater updater(nullptr);
+    updater.setTargetForTests(UpdatePlatform::MacOS, QStringLiteral("x86_64"));
+    const UpdateTarget t = updater.effectiveTarget();
+    QCOMPARE(t.platform, UpdatePlatform::MacOS);
+    QCOMPARE(t.arch, QStringLiteral("x86_64"));
+  }
+
+  void cleanupStaleTempDirsRemovesOnlyOldUpdateDirs() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString oldDir = root.filePath(QStringLiteral("zledger-update-old"));
+    const QString activeDir = root.filePath(QStringLiteral("zledger-update-active"));
+    const QString otherDir = root.filePath(QStringLiteral("other-temp-dir"));
+    QVERIFY(QDir().mkpath(oldDir));
+    QVERIFY(QDir().mkpath(activeDir));
+    QVERIFY(QDir().mkpath(otherDir));
+
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    // Pretend "now" is 2 days later so oldDir/otherDir are stale, while activeDir is protected.
+    Updater::cleanupStaleTempDirs(now.addDays(2), root.path(), activeDir);
+    QVERIFY(!QDir(oldDir).exists());
+    QVERIFY(QDir(activeDir).exists());
+    QVERIFY(QDir(otherDir).exists());
+
+    // Without activeDir protection, a fresh dir is not removed at current time.
+    QVERIFY(QDir().mkpath(oldDir));
+    Updater::cleanupStaleTempDirs(now, root.path());
+    QVERIFY(QDir(oldDir).exists());
+  }
 };
 
 QTEST_MAIN(TstUpdate)

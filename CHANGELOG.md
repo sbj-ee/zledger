@@ -20,6 +20,9 @@ All notable changes to zledger are documented here. The format follows
   all changes to the bundle.
 - The macOS bundle copies any Qt framework that macdeployqt misses with
   Homebrew's split Qt packages, and removes dangling symlinks before signing.
+- macOS bundles copy the actual plugin and library files instead of Homebrew
+  symlinks. The bundle check fails on any plugin or framework symlink that
+  points outside the app.
 - The macOS DMGs no longer show a license-agreement prompt when mounted, as
   with zwriter.
 - The macOS Intel DMG bundles the rebuilt SQLite driver, and a check confirms

@@ -79,6 +79,33 @@ done < <(find "$app/Contents" -mindepth 1 -maxdepth 1 -print0)
 while IFS= read -r -d '' link; do
   [[ -e "$link" ]] || problem "dangling symlink: $link -> $(readlink "$link")"
 done < <(find "$app/Contents" -type l -print0)
+# Every link in PlugIns and Frameworks must stay inside this app. Relative
+# framework links such as Versions/Current -> A are expected.
+while IFS= read -r outside; do
+  [[ -n "$outside" ]] && problem "$outside"
+done < <(python3 - "$app" <<'PY'
+import os, sys
+from pathlib import Path
+app = Path(sys.argv[1]).resolve()
+for sub in ("PlugIns", "Frameworks"):
+    base = app / "Contents" / sub
+    links = [base] if base.is_symlink() else []
+    for root, dirs, files in os.walk(base, followlinks=False):
+        for name in dirs + files:
+            p = Path(root) / name
+            if p.is_symlink():
+                links.append(p)
+    for p in links:
+        target = p.resolve()
+        try:
+            target.relative_to(app)
+            inside = True
+        except ValueError:
+            inside = False
+        if not inside or os.path.isabs(os.readlink(p)):
+            print(f"symlink points outside the app: {p.relative_to(app)} -> {os.readlink(p)}")
+PY
+)
 if ! codesign --verify --deep --strict "$app" 2>/dev/null; then
   problem "ad-hoc signature does not verify"
 fi

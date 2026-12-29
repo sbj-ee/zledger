@@ -56,23 +56,39 @@ if(NOT _sodium_bundled)
   if(NOT _sodium_src OR NOT EXISTS "${_sodium_src}")
     message(FATAL_ERROR "zledger deploy: cannot find libsodium to bundle")
   endif()
-  get_filename_component(_sodium_real "${_sodium_src}" REALPATH)
+  file(REAL_PATH "${_sodium_src}" _sodium_real)
   get_filename_component(_sodium_name "${_sodium_real}" NAME)
   message(STATUS "zledger deploy: copying ${_sodium_real} into Contents/Frameworks")
-  file(COPY "${_sodium_real}" DESTINATION "${_app}/Contents/Frameworks")
-  # file(COPY) keeps the source mode; make sure it is writable for install_name_tool.
+  file(MAKE_DIRECTORY "${_app}/Contents/Frameworks")
+  _run(cp -L "${_sodium_real}" "${_app}/Contents/Frameworks/${_sodium_name}")
+  # cp keeps the source mode; make sure it is writable for install_name_tool.
   file(CHMOD "${_app}/Contents/Frameworks/${_sodium_name}"
        PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 endif()
 
 # The offscreen platform plugin lets CI smoke-launch the bundled binary with
 # QT_QPA_PLATFORM=offscreen. macdeployqt normally copies it; add it if not.
-if(NOT EXISTS "${_app}/Contents/PlugIns/platforms/libqoffscreen.dylib"
-   AND EXISTS "@ZLEDGER_QT_PLUGINS@/platforms/libqoffscreen.dylib")
-  message(STATUS "zledger deploy: copying platforms/libqoffscreen.dylib")
-  file(COPY "@ZLEDGER_QT_PLUGINS@/platforms/libqoffscreen.dylib"
-       DESTINATION "${_app}/Contents/PlugIns/platforms")
-endif()
+# Homebrew's plugin directory links into the Cellar, and file(COPY) may copy
+# that link instead of the file. Resolve the real file and copy its contents.
+foreach(_plugin platforms/libqcocoa.dylib platforms/libqoffscreen.dylib
+                sqldrivers/libqsqlite.dylib)
+  set(_dst "${_app}/Contents/PlugIns/${_plugin}")
+  set(_external FALSE)
+  if(IS_SYMLINK "${_dst}")
+    set(_external TRUE)
+  endif()
+  if((NOT EXISTS "${_dst}" OR _external) AND EXISTS "@ZLEDGER_QT_PLUGINS@/${_plugin}")
+    file(REAL_PATH "@ZLEDGER_QT_PLUGINS@/${_plugin}" _src)
+    get_filename_component(_dstdir "${_dst}" DIRECTORY)
+    file(MAKE_DIRECTORY "${_dstdir}")
+    file(REMOVE "${_dst}")
+    message(STATUS "zledger deploy: copying ${_src} to PlugIns/${_plugin}")
+    _run(cp -L "${_src}" "${_dst}")
+    if(IS_SYMLINK "${_dst}" OR NOT EXISTS "${_dst}")
+      message(FATAL_ERROR "zledger deploy: failed to copy ${_plugin} into the bundle")
+    endif()
+  endif()
+endforeach()
 
 # Plugin lookup stays pinned inside the bundle.
 # A qt.conf at the top of Contents would make code signing fail.
@@ -85,7 +101,7 @@ file(WRITE "${_app}/Contents/Resources/qt.conf"
 
 # Copy Qt frameworks that macdeployqt missed (Homebrew splits Qt into several
 # packages) and remove dangling symlinks before fixing and signing.
-_run(python3 "@ZLEDGER_FINISH_BUNDLE@" "${_app}" "@ZLEDGER_QT_LIBS@")
+_run(python3 "@ZLEDGER_FINISH_BUNDLE@" "${_app}" "@ZLEDGER_QT_LIBS@" "@ZLEDGER_QT_PLUGINS@")
 
 # Fix every Mach-O file in the bundle:
 #  - drop LC_RPATH entries that point outside the bundle

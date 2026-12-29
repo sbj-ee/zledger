@@ -91,6 +91,66 @@ def writable(root):
                 os.chmod(p, os.stat(p).st_mode | 0o200)
 
 
+qtplugins = Path(sys.argv[3]) if len(sys.argv) > 3 else None
+
+
+def inside_app(path):
+    try:
+        path.relative_to(app)
+        return True
+    except ValueError:
+        return False
+
+
+# Replace symlinks that leave the bundle with real copies of their targets,
+# before scanning dependencies. Internal framework links stay as they are.
+for sub in ("PlugIns", "Frameworks"):
+    base = contents / sub
+    if base.is_symlink():
+        sys.exit(f"finish-macos-bundle: ERROR: {base} itself is a symlink")
+    for root, dirs, files in os.walk(base, topdown=True, followlinks=False):
+        for name in list(dirs) + list(files):
+            p = Path(root) / name
+            if not p.is_symlink():
+                continue
+            target = p.resolve()
+            if p.exists() and inside_app(target) and not os.path.isabs(os.readlink(p)):
+                continue
+            raw = os.readlink(p)
+            source = target if p.exists() and not inside_app(target) else None
+            if source is None:
+                # A copied Homebrew link may be relative to the original
+                # Homebrew prefix rather than to the bundle.
+                parts = Path(raw).parts
+                candidates = []
+                if "Cellar" in parts:
+                    rest = Path(*parts[parts.index("Cellar"):])
+                    candidates += [Path("/opt/homebrew") / rest, Path("/usr/local") / rest]
+                rel = p.relative_to(base)
+                if sub == "PlugIns" and qtplugins is not None:
+                    candidates.append(qtplugins / rel)
+                if sub == "Frameworks":
+                    candidates += [d / rel for d in search]
+                for c in candidates:
+                    if c.exists():
+                        source = c.resolve()
+                        break
+            if source is None:
+                continue
+            print(f"finish-macos-bundle: replacing external symlink {p.relative_to(app)} -> {raw} "
+                  f"with a copy of {source}")
+            p.unlink()
+            if source.is_dir():
+                shutil.copytree(source, p, symlinks=False,
+                                ignore=lambda d, names: [n for n in names if not (Path(d) / n).exists()])
+                writable(p)
+                if name in dirs:
+                    dirs.remove(name)
+            else:
+                shutil.copy2(source, p)
+                os.chmod(p, os.stat(p).st_mode | 0o200)
+
+
 for _ in range(20):
     copied = False
     missing = set()
@@ -117,7 +177,7 @@ for _ in range(20):
         target = dst / "Versions" / current.name
         target.mkdir()
         binary = fw[: -len(".framework")]
-        shutil.copy2(current / binary, target / binary)
+        shutil.copy2((current / binary).resolve(), target / binary)
         if (current / "Resources").is_dir():
             def skip_dangling(directory, names):
                 return [n for n in names if not (Path(directory) / n).exists()]
@@ -134,13 +194,26 @@ for _ in range(20):
     if not copied:
         break
 
-# Remove dangling symlinks. Deployed frameworks sometimes carry links to
-# headers or modules that were not copied; codesign fails on them.
+# Last resort: anything still dangling prevents codesign from verifying the
+# bundle. Never silently drop a required plugin or library.
+required = {
+    "Contents/PlugIns/platforms/libqcocoa.dylib",
+    "Contents/PlugIns/platforms/libqoffscreen.dylib",
+    "Contents/PlugIns/sqldrivers/libqsqlite.dylib",
+}
 for root, dirs, files in os.walk(contents, topdown=True, followlinks=False):
     for name in list(dirs) + list(files):
         p = Path(root) / name
         if p.is_symlink() and not p.exists():
-            print(f"finish-macos-bundle: removing dangling symlink {p.relative_to(app)} -> {os.readlink(p)}")
+            rel = p.relative_to(app).as_posix()
+            raw = os.readlink(p)
+            print("!" * 72, file=sys.stderr)
+            print(f"::warning::finish-macos-bundle: LAST RESORT: cannot repair dangling symlink "
+                  f"{rel} -> {raw}", file=sys.stderr)
+            print("!" * 72, file=sys.stderr)
+            if rel in required or rel.startswith("Contents/Frameworks/libsodium"):
+                sys.exit(f"finish-macos-bundle: ERROR: required file is missing: {rel}")
+            print(f"::warning::finish-macos-bundle: removing dangling symlink {rel}", file=sys.stderr)
             p.unlink()
             if name in dirs:
                 dirs.remove(name)

@@ -4,6 +4,14 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.7] — 2026-12-29
+
+### Changed
+
+- Brokerage entry editor clarifies `Cost basis`, `Fees`, and `Cash amount`
+  with dynamic labels and tooltips matching valuation math (for example,
+  `Cost basis (pre-fee)` on buys and `Proceeds (pre-fee)` on sells).
+
 ## [0.3.6] — 2026-12-29
 
 ### Fixed

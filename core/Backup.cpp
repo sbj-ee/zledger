@@ -557,7 +557,11 @@ QString Backup::defaultFolder(const QString &home, Platform platform, QString *n
   if (note)
     *note = QStringLiteral("Box Drive was not found, so backups go to this local folder and are not synced to Box. "
                            "Choose a folder in Box Drive to sync them.");
-  return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/backups");
+  // Tests isolate application data even on macOS, where the native location
+  // does not follow HOME.
+  const QString testData = qEnvironmentVariable("ZLEDGER_TEST_DATA_HOME");
+  const QString data = testData.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) : testData;
+  return data + QStringLiteral("/backups");
 }
 
 QString Backup::configuredFolder(Database &db, const QString &home, Platform platform, QString *note) {

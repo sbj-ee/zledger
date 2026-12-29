@@ -510,11 +510,16 @@ private slots:
     create(db, dir.filePath("ledger.sqlite"));
     fill(db);
     const QString home = dir.filePath("home");
+    QString expectedFolder = home + "/Box/zledger-backups";
+#ifdef Q_OS_MACOS
+    QVERIFY(QDir().mkpath(home + "/Library/CloudStorage/Box-Box"));
+    expectedFolder = home + "/Library/CloudStorage/Box-Box/zledger-backups";
+#endif
     BackupScheduler scheduler(db);
     scheduler.setHomeForTests(home);
     QDateTime clock = local(2027, 1, 5, 9, 0, 0);
     scheduler.setClockForTests([&] { return clock; });
-    QCOMPARE(scheduler.folder(), home + "/Box/zledger-backups");
+    QCOMPARE(scheduler.folder(), expectedFolder);
 
     QVERIFY(scheduler.runDailyIfDue()); // never backed up
     QCOMPARE(scheduler.backupsWritten(), 1);
@@ -548,7 +553,7 @@ private slots:
     QVERIFY(scheduler.backUpNow());
     QCOMPARE(scheduler.backupsWritten(), 5);
     // Retention keeps only the newest backup of each recent day.
-    const QStringList files = QDir(home + "/Box/zledger-backups").entryList(QDir::Files);
+    const QStringList files = QDir(expectedFolder).entryList(QDir::Files);
     QCOMPARE(files.size(), 2);
 
     // Locked ledger: nothing is written.

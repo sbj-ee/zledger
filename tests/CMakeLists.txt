@@ -9,7 +9,7 @@ function(zledger_test name)
   # Main windows run updater startup cleanup, so never use the system temp dir.
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
   set_tests_properties(${name} PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-config;TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp;HOME=${CMAKE_CURRENT_BINARY_DIR}/home")
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-config;TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp;HOME=${CMAKE_CURRENT_BINARY_DIR}/home;CFFIXED_USER_HOME=${CMAKE_CURRENT_BINARY_DIR}/home;ZLEDGER_TEST_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data")
 endfunction()
 
 zledger_test(tst_money)

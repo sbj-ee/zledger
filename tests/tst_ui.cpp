@@ -1538,6 +1538,9 @@ private slots:
     MainWindow w(db, quotes);
     BackupScheduler scheduler(db);
     scheduler.setHomeForTests(dir.filePath("home"));
+#ifdef Q_OS_MACOS
+    QVERIFY(QDir().mkpath(dir.filePath("home/Library/CloudStorage/Box-Box")));
+#endif
     w.setBackupScheduler(&scheduler);
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
@@ -1558,7 +1561,8 @@ private slots:
 
     backupNow->trigger();
     QCOMPARE(scheduler.backupsWritten(), 1);
-    const QString folder = dir.filePath("home/Box/zledger-backups");
+    const QString folder = scheduler.folder();
+    QVERIFY(folder.startsWith(dir.path() + QLatin1Char('/')));
     QCOMPARE(QDir(folder).entryList(QDir::Files).size(), 1);
 
     const theme::FontSize original = theme::fontSize();
@@ -1572,7 +1576,7 @@ private slots:
       auto *folderEdit = section->findChild<QLineEdit *>(QStringLiteral("backupFolder"));
       QVERIFY(folderEdit);
       Q_UNUSED(folder);
-      QCOMPARE(folderEdit->text(), QDir::homePath() + QStringLiteral("/Box/zledger-backups"));
+      QCOMPARE(folderEdit->text(), Backup::defaultFolder(QDir::homePath(), Backup::currentPlatform()));
       QCOMPARE(folderEdit->toolTip(), folderEdit->text());
       QVERIFY(section->findChild<QPushButton *>(QStringLiteral("backupFolderChoose")));
       QVERIFY(section->findChild<QPushButton *>(QStringLiteral("settingsBackUpNow")));

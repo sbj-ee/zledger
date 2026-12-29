@@ -2,6 +2,10 @@
 
 #include "QuoteProvider.hpp"
 
+#include <atomic>
+#include <mutex>
+
+class QEventLoop;
 class QNetworkAccessManager;
 
 namespace zledger {
@@ -25,6 +29,8 @@ public:
   std::optional<Quote> fetchQuote(const QString &symbol, QString *error) override;
   std::optional<QVector<DailyClose>> fetchHistory(const QString &symbol, QDate start, QDate end,
                                                   QString *error) override;
+  void cancel() override;
+  void resetCancel() override;
 
   // Parsers, exposed for tests with recorded fixtures (no network).
   static std::optional<Quote> parseQuote(const QByteArray &json, const QString &symbol, QString *error);
@@ -36,6 +42,9 @@ private:
   QNetworkAccessManager *m_nam;
   QString m_baseUrl = QStringLiteral("https://query2.finance.yahoo.com");
   int m_timeoutMs;
+  std::mutex m_cancelMutex;
+  std::atomic_bool m_cancelled{false};
+  QEventLoop *m_activeLoop = nullptr;
 };
 
 } // namespace zledger

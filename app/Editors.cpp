@@ -355,10 +355,15 @@ BrokerageEntryDialog::BrokerageEntryDialog(qint64 accountId, bool adding, SaveFn
   m_price->setObjectName(QStringLiteral("entryPrice"));
   m_cost = new QLineEdit(this);
   m_cost->setObjectName(QStringLiteral("entryCost"));
+  m_costLabel = new QLabel(QStringLiteral("Cost basis (pre-fee):"), this);
+  m_costLabel->setObjectName(QStringLiteral("entryCostLabel"));
   m_fees = new QLineEdit(this);
   m_fees->setObjectName(QStringLiteral("entryFees"));
+  m_fees->setToolTip(QStringLiteral("Added to cost basis on buys, reinvests, and transfers in; deducted from cash on buys, sells, and fees."));
   m_cash = new QLineEdit(this);
   m_cash->setObjectName(QStringLiteral("entryCash"));
+  m_cash->setPlaceholderText(QStringLiteral("Optional override"));
+  m_cash->setToolTip(QStringLiteral("Optional signed override for this entry's cash effect. Leave blank to compute from the fields above."));
   m_notes = new QLineEdit(this);
   m_notes->setObjectName(QStringLiteral("entryNotes"));
 
@@ -368,10 +373,12 @@ BrokerageEntryDialog::BrokerageEntryDialog(qint64 accountId, bool adding, SaveFn
   form->addRow(QStringLiteral("Symbol:"), m_symbol);
   form->addRow(QStringLiteral("Shares:"), m_shares);
   form->addRow(QStringLiteral("Price:"), m_price);
-  form->addRow(QStringLiteral("Cost basis:"), m_cost);
+  form->addRow(m_costLabel, m_cost);
   form->addRow(QStringLiteral("Fees:"), m_fees);
   form->addRow(QStringLiteral("Cash amount:"), m_cash);
   form->addRow(QStringLiteral("Notes:"), m_notes);
+  connect(m_type, &QComboBox::currentTextChanged, this, &BrokerageEntryDialog::updateFieldHints);
+  updateFieldHints();
   layout->addLayout(form);
   if (adding) {
     auto *hint = new QLabel(QStringLiteral("Enter saves and starts the next entry. Esc cancels."), this);
@@ -390,6 +397,33 @@ BrokerageEntryDialog::BrokerageEntryDialog(qint64 accountId, bool adding, SaveFn
   connect(box, &QDialogButtonBox::accepted, this, &BrokerageEntryDialog::saveCurrent);
   connect(box, &QDialogButtonBox::rejected, this, &QDialog::reject);
   m_date->setFocus();
+}
+
+void BrokerageEntryDialog::updateFieldHints() {
+  const QString type = m_type->currentText();
+  QString label = QStringLiteral("Cost basis:");
+  QString tip;
+  if (type == QLatin1String("buy")) {
+    label = QStringLiteral("Cost basis (pre-fee):");
+    tip = QStringLiteral("Total purchase amount before fees. Fees are added to cost basis and cash outflow.");
+  } else if (type == QLatin1String("sell")) {
+    label = QStringLiteral("Proceeds (pre-fee):");
+    tip = QStringLiteral("Gross sale proceeds before fees. Fees are deducted from cash received.");
+  } else if (type == QLatin1String("div") || type == QLatin1String("interest")) {
+    label = QStringLiteral("Amount:");
+    tip = QStringLiteral("Amount added to cash unless Cash amount overrides it.");
+  } else if (type == QLatin1String("fee")) {
+    label = QStringLiteral("Amount (pre-fee):");
+    tip = QStringLiteral("Added with Fees and deducted from cash unless Cash amount overrides it.");
+  } else if (type == QLatin1String("reinvest") || type == QLatin1String("transfer_in")) {
+    label = QStringLiteral("Cost basis (pre-fee):");
+    tip = QStringLiteral("Cost basis before fees; fees are added to position cost basis. No cash effect unless Cash amount is set.");
+  } else {
+    tip = QStringLiteral("No default effect on cash balance unless Cash amount is set.");
+  }
+  m_costLabel->setText(label);
+  m_costLabel->setToolTip(tip);
+  m_cost->setToolTip(tip);
 }
 
 void BrokerageEntryDialog::scheduleSymbolFetch() {
@@ -417,6 +451,7 @@ void BrokerageEntryDialog::setEntry(const BrokerageEntry &entry) {
   m_fees->setText(entry.fees == 0 ? QString() : centsText(entry.fees));
   m_cash->setText(entry.cashAmount ? centsText(*entry.cashAmount) : QString());
   m_notes->setText(entry.notes);
+  updateFieldHints();
 }
 
 void BrokerageEntryDialog::showError(const QString &message) { setErrorText(m_error, message); }
@@ -522,6 +557,7 @@ void BrokerageEntryDialog::resetForNext() {
   m_fees->clear();
   m_cash->clear();
   m_notes->clear();
+  updateFieldHints();
   m_date->setFocus();
 }
 

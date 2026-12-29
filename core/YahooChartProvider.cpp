@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -55,7 +56,27 @@ YahooChartProvider::YahooChartProvider(int timeoutMs)
 
 YahooChartProvider::~YahooChartProvider() { delete m_nam; }
 
+void YahooChartProvider::cancel() {
+  std::lock_guard<std::mutex> lock(m_cancelMutex);
+  m_cancelled.store(true);
+  if (m_activeLoop)
+    QMetaObject::invokeMethod(m_activeLoop, "quit", Qt::QueuedConnection);
+}
+
+void YahooChartProvider::resetCancel() {
+  std::lock_guard<std::mutex> lock(m_cancelMutex);
+  m_cancelled.store(false);
+}
+
 std::optional<QByteArray> YahooChartProvider::get(const QString &url, QString *error) {
+  {
+    std::lock_guard<std::mutex> lock(m_cancelMutex);
+    if (m_cancelled.load()) {
+      if (error)
+        *error = QStringLiteral("quote request canceled");
+      return std::nullopt;
+    }
+  }
   QNetworkRequest req{QUrl(url)};
   req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Mozilla/5.0 (zledger)"));
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -68,13 +89,29 @@ std::optional<QByteArray> YahooChartProvider::get(const QString &url, QString *e
   timer.setSingleShot(true);
   QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
   QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+  {
+    std::lock_guard<std::mutex> lock(m_cancelMutex);
+    if (m_cancelled.load()) {
+      reply->abort();
+      reply->deleteLater();
+      if (error)
+        *error = QStringLiteral("quote request canceled");
+      return std::nullopt;
+    }
+    m_activeLoop = &loop;
+  }
   timer.start(m_timeoutMs);
   loop.exec();
+  {
+    std::lock_guard<std::mutex> lock(m_cancelMutex);
+    m_activeLoop = nullptr;
+  }
   std::optional<QByteArray> body;
   if (!reply->isFinished()) {
     reply->abort();
     if (error)
-      *error = QStringLiteral("quote request timed out");
+      *error = m_cancelled.load() ? QStringLiteral("quote request canceled")
+                                  : QStringLiteral("quote request timed out");
   } else if (reply->error() != QNetworkReply::NoError) {
     // A 404 still carries a JSON error body worth parsing.
     const QByteArray data = reply->readAll();

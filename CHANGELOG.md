@@ -25,6 +25,11 @@ All notable changes to zledger are documented here. The format follows
 - CI runs on every pull request and push to `main` for both macOS Apple Silicon
   and macOS Intel, building and testing each and packaging a DMG.
 
+### Fixed
+
+- The macOS Intel build uses a Qt SQLite driver linked to the shared system
+  SQLite, preventing crashes when creating, saving, or opening encrypted ledgers.
+
 ## [0.2.0] — 2026-12-28
 
 ### Added

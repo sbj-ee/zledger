@@ -127,6 +127,9 @@ jobs:
           arch: clang_64
           cache: true
 
+      - name: Rebuild Qt SQLite driver with shared SQLite
+        run: bash scripts/rebuild-qt-sqlite-macos.sh "${{ steps.install-qt.outputs.qt-root-dir }}"
+
       - name: Check build tools
         run: |
           set -euo pipefail

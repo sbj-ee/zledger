@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.3.3** — opening balance dates, font sizes, and a simpler Summary.
+**0.3.4** — menus stay in the window, the toolbar stays visible, and the Summary quotes line.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -112,7 +112,9 @@ with `sha256sum -c --ignore-missing SHA256SUMS`.
 - **Quotes.** Latest prices and daily closes come from the same keyless Yahoo
   Finance chart endpoint that EquityTracker uses through yfinance. Prices are
   cached in the database. The Summary shows one line below the Total,
-  "Quotes as of <local date/time>", when there are brokerage holdings. Each
+  "Quotes as of <local date/time>", or "No quotes yet" when brokerage accounts
+  have no quoted holdings. The line is hidden when there are no brokerage
+  accounts. Each
   brokerage account shows every holding's price and quote time. When offline,
   the last known price is carried forward and marked stale. A missing quote
   never values a holding at zero.

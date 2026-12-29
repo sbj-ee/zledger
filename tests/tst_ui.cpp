@@ -21,6 +21,8 @@
 #include <QTimer>
 
 #include <QAction>
+#include <QToolBar>
+#include <QMenuBar>
 #include <QFontMetrics>
 #include <QScrollBar>
 #include <QDir>
@@ -788,7 +790,10 @@ private slots:
     for (int c = 0; c < table->columnCount(); ++c)
       headers << table->horizontalHeaderItem(c)->text();
     QCOMPARE(headers, (QStringList{QStringLiteral("Account"), QStringLiteral("Type"), QStringLiteral("Value")}));
-    QVERIFY(!w.summaryQuoteLine()->isVisible());
+    // Brokerage account, no holdings: muted "No quotes yet".
+    QVERIFY(w.summaryQuoteLine()->isVisible());
+    QCOMPARE(w.summaryQuoteLine()->text(), QStringLiteral("No quotes yet"));
+    QVERIFY(!w.summaryQuoteLine()->property("stale").toBool());
 
     const QDateTime now = QDateTime::currentDateTimeUtc();
     const QDateTime quoteTime = QDateTime::fromSecsSinceEpoch(now.toSecsSinceEpoch(), QTimeZone::utc());
@@ -900,7 +905,120 @@ private slots:
       QVERIFY(db.addBrokerageEntry(e));
     }
     w.refresh();
+    // The brokerage account remains, but it no longer has quoted holdings.
+    QVERIFY(w.summaryQuoteLine()->isVisible());
+    QCOMPARE(w.summaryQuoteLine()->text(), QStringLiteral("No quotes yet"));
+    QVERIFY(!w.summaryQuoteLine()->property("stale").toBool());
+  }
+
+  void summaryQuoteLineHiddenWithoutBrokerageAccounts() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 250000, 0, QDate(2000, 1, 1)});
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
     QVERIFY(!w.summaryQuoteLine()->isVisible());
+  }
+
+  void summaryNoQuotesYetScreenshot() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 250000, 0, QDate(2000, 1, 1)});
+    db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 0, 1, QDate(2000, 1, 1)});
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.resize(1440, 800);
+    QCOMPARE(w.summaryQuoteLine()->text(), QStringLiteral("No quotes yet"));
+    QVERIFY(w.summaryQuoteLine()->isVisible());
+    QVERIFY(w.menuBar()->isVisible());
+    const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QDir().mkpath(shots);
+      QTest::qWait(30);
+      QVERIFY(w.grab().save(shots + QStringLiteral("/summary-no-quotes-yet.png")));
+      QVERIFY(w.grab().save(shots + QStringLiteral("/summary-menu-bar.png")));
+    }
+  }
+
+  void toolbarCannotBeHiddenAndHasNoContextMenu() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+    auto *toolbar = w.findChild<QToolBar *>(QStringLiteral("mainToolBar"));
+    QVERIFY(toolbar);
+    QVERIFY(toolbar->isVisible());
+    QVERIFY(!toolbar->isMovable());
+    QVERIFY(!toolbar->isFloatable());
+    QCOMPARE(toolbar->contextMenuPolicy(), Qt::PreventContextMenu);
+    QCOMPARE(w.contextMenuPolicy(), Qt::PreventContextMenu);
+    QVERIFY(!toolbar->toggleViewAction()->isVisible());
+
+    QContextMenuEvent toolbarMenu(QContextMenuEvent::Mouse, toolbar->rect().center(),
+                                  toolbar->mapToGlobal(toolbar->rect().center()));
+    QApplication::sendEvent(toolbar, &toolbarMenu);
+    QTest::qWait(20);
+    QVERIFY(!QApplication::activePopupWidget());
+
+    QContextMenuEvent windowMenu(QContextMenuEvent::Mouse, QPoint(4, 4), w.mapToGlobal(QPoint(4, 4)));
+    QApplication::sendEvent(&w, &windowMenu);
+    QTest::qWait(20);
+    QVERIFY(!QApplication::activePopupWidget());
+    QVERIFY(toolbar->isVisible());
+  }
+
+  void menuBarStaysInTheWindow() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+    auto *bar = w.menuBar();
+    QVERIFY(bar);
+    QCOMPARE(w.menuWidget(), bar);
+    QVERIFY(bar->isVisible());
+    QVERIFY(!bar->isHidden());
+#ifndef Q_OS_MACOS
+    QVERIFY(!bar->isNativeMenuBar());
+#endif
+    QStringList titles;
+    for (QAction *action : bar->actions())
+      titles << action->text().remove(QLatin1Char('&'));
+    QCOMPARE(titles, (QStringList{QStringLiteral("Account"), QStringLiteral("Entry"),
+                                  QStringLiteral("View"), QStringLiteral("Help")}));
+
+    auto *view = w.findChild<QMenu *>(QStringLiteral("viewMenu"));
+    auto *font = w.findChild<QMenu *>(QStringLiteral("fontSizeMenu"));
+    QVERIFY(view && font);
+    QVERIFY(view->actions().contains(font->menuAction()));
+    QCOMPARE(font->title().remove(QLatin1Char('&')), QStringLiteral("Font Size"));
+
+    QMenu *help = nullptr;
+    for (QAction *action : bar->actions()) {
+      if (action->text().remove(QLatin1Char('&')) == QLatin1String("Help"))
+        help = action->menu();
+    }
+    QVERIFY(help);
+    bool updates = false;
+    for (QAction *action : help->actions()) {
+      if (action->objectName() == QLatin1String("checkForUpdatesAction") &&
+          action->text().remove(QLatin1Char('&')).startsWith(QLatin1String("Check for Updates")))
+        updates = true;
+    }
+    QVERIFY(updates);
   }
 
   void fontSizeSettingPersists() {

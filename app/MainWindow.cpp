@@ -181,6 +181,13 @@ private:
 MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
     : QMainWindow(parent), m_db(db), m_quotes(quotes) {
   theme::apply(this);
+#ifndef Q_OS_MACOS
+  // Keep the menu bar inside the window on Linux. A desktop global menu can
+  // otherwise export it over DBus, where some panels do not display it.
+  menuBar()->setNativeMenuBar(false);
+#endif
+  // The toolbar is always shown; no context menu may hide it.
+  setContextMenuPolicy(Qt::PreventContextMenu);
   setWindowTitle(QStringLiteral("zledger %1 — Summary").arg(QLatin1String(kVersionString)));
   resize(1440, 800);
 
@@ -277,7 +284,11 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   m_updater->scheduleStartupCheck();
 
   auto *toolbar = addToolBar(QStringLiteral("Main"));
+  toolbar->setObjectName(QStringLiteral("mainToolBar"));
   toolbar->setMovable(false);
+  toolbar->setFloatable(false);
+  toolbar->setContextMenuPolicy(Qt::PreventContextMenu);
+  toolbar->toggleViewAction()->setVisible(false);
   toolbar->addAction(newAccountAction);
   auto *summaryAction = toolbar->addAction(QStringLiteral("Summary"));
   connect(summaryAction, &QAction::triggered, this, &MainWindow::showSummary);

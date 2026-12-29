@@ -135,7 +135,11 @@ private slots:
     db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0, QDate(2000, 1, 1)});
     const auto broker = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 100000, 1, QDate(2000, 1, 1)});
     Valuator valuator(db, svc);
-    QVERIFY(!summaryQuoteStatus(valuator.summary(now), svc, now).visible);
+    // A brokerage account with no holdings still shows the muted line.
+    auto empty = summaryQuoteStatus(valuator.summary(now), svc, now);
+    QVERIFY(empty.visible);
+    QVERIFY(!empty.stale);
+    QCOMPARE(empty.text, QStringLiteral("No quotes yet"));
 
     for (const QString &symbol : {QStringLiteral("ACME"), QStringLiteral("BETA")}) {
       BrokerageEntry e;
@@ -151,8 +155,8 @@ private slots:
     // Fallbacks value the holdings, while the summary says no market quote exists.
     auto s = summaryQuoteStatus(valuator.summary(now), svc, now);
     QVERIFY(s.visible);
-    QVERIFY(s.stale);
-    QCOMPARE(s.text, QStringLiteral("No quotes available — stale"));
+    QCOMPARE(s.text, QStringLiteral("No quotes yet"));
+    QVERIFY(!s.stale);
 
     const QDateTime older = now.addDays(-10);
     const QDateTime newer = now.addSecs(-3600);
@@ -191,6 +195,48 @@ private slots:
     QVERIFY(s.stale);
     QVERIFY(s.toolTip.contains(QStringLiteral("more than one trading session old")));
     QCOMPARE(valuator.summary(later).total, before);
+  }
+
+  void summaryQuoteLineHasThreeStates() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    FakeQuoteProvider fake;
+    QuoteService svc(db, fake);
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 10000, 0, QDate(2000, 1, 1)});
+    Valuator valuator(db, svc);
+
+    // No brokerage accounts: the line is hidden.
+    QVERIFY(!summaryQuoteStatus(valuator.summary(now), svc, now).visible);
+
+    // A brokerage account whose value is $0.00 and that has no holdings.
+    const auto broker = db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 0, 1, QDate(2000, 1, 1)});
+    QVERIFY(broker);
+    auto s = summaryQuoteStatus(valuator.summary(now), svc, now);
+    QVERIFY(s.visible);
+    QVERIFY(!s.stale);
+    QCOMPARE(s.text, QStringLiteral("No quotes yet"));
+
+    // A holding with no stored market price is still "No quotes yet".
+    BrokerageEntry buy;
+    buy.accountId = *broker;
+    buy.date = QDate(2026, 12, 1);
+    buy.type = QStringLiteral("buy");
+    buy.symbol = QStringLiteral("ACME");
+    buy.shares = kSharesScale;
+    buy.costBasis = 1000;
+    QVERIFY(db.addBrokerageEntry(buy));
+    s = summaryQuoteStatus(valuator.summary(now), svc, now);
+    QVERIFY(s.visible);
+    QVERIFY(!s.stale);
+    QCOMPARE(s.text, QStringLiteral("No quotes yet"));
+
+    fake.setQuote(QStringLiteral("ACME"), 200000, now);
+    QCOMPARE(svc.refresh({QStringLiteral("ACME")}, now).quotesUpdated, 1);
+    s = summaryQuoteStatus(valuator.summary(now), svc, now);
+    QVERIFY(s.visible);
+    QVERIFY(!s.stale);
+    QVERIFY(s.text.startsWith(QStringLiteral("Quotes as of ")));
   }
 
   void invalidClosesAreNeverStored() {

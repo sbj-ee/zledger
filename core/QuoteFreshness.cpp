@@ -116,8 +116,8 @@ SummaryQuoteStatus summaryQuoteStatus(const Summary &summary, QuoteService &quot
   for (const AccountValue &account : summary.accounts) {
     if (account.account.type != AccountType::Brokerage)
       continue;
+    out.visible = true;
     for (const HoldingValue &h : account.holdings) {
-      out.visible = true;
       const QString symbol = h.position.symbol;
       if (seen.contains(symbol))
         continue;
@@ -146,11 +146,11 @@ SummaryQuoteStatus summaryQuoteStatus(const Summary &summary, QuoteService &quot
       reasons << QStringLiteral("The newest quote is more than one trading session old.");
     }
   } else {
-    out.text = QStringLiteral("No quotes available");
-    out.stale = true;
-    reasons << QStringLiteral("No market price is stored for any holding.");
+    // Brokerage accounts exist, but no holding has a market quote yet.
+    out.text = QStringLiteral("No quotes yet");
+    reasons << QStringLiteral("No market price is stored for any holding yet.");
   }
-  if (!failures.isEmpty()) {
+  if (!failures.isEmpty() && newest) {
     out.stale = true;
     reasons << QStringLiteral("The last refresh failed. The last known prices are carried forward.");
     reasons += failures;

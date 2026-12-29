@@ -100,6 +100,8 @@ QTableWidgetItem *money(Cents amount) {
 QTableWidgetItem *markerItem(const BankEntry &e) {
   auto *item = ro(e.reconciled ? QStringLiteral("R") : e.cleared ? QStringLiteral("c") : QString(),
                   Qt::AlignCenter);
+  // Qt items are user-checkable by default; the marker is display only.
+  item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
   item->setToolTip(e.reconciled ? QStringLiteral("R: reconciled")
                                : e.cleared ? QStringLiteral("c: cleared, not yet reconciled")
                                            : QStringLiteral("Not cleared"));
@@ -1075,6 +1077,11 @@ void MainWindow::updateEditActions() {
   m_newEntry->setEnabled(onAccount);
   m_editEntry->setEnabled(onAccount && selectedEntryId() != 0);
   m_deleteEntry->setEnabled(onAccount && selectedEntryId() != 0);
+  const qint64 id = selectedAccount();
+  const auto account = id != 0 ? m_db.account(id) : std::nullopt;
+  const bool bank = account && account->type == AccountType::Bank;
+  m_reconcile->setEnabled(bank);
+  m_reconcileHistory->setEnabled(bank);
 }
 
 void MainWindow::showSummary() {

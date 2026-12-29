@@ -61,3 +61,4 @@ qt_add_resources(tst_idle tst_idle_icons
   PREFIX /zledger
   FILES ${ZLEDGER_TEST_ICONS})
 zledger_test(tst_backup)
+zledger_test(tst_reconcile)

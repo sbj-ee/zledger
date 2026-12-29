@@ -371,6 +371,63 @@ private slots:
     checkNoPlaintext(dir.path());
   }
 
+  void reconcileHistoryMigrationKeepsEncryptedBackup() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("ledger.sqlite");
+    qint64 bank = 0;
+    qint64 clearedId = 0;
+    {
+      Database db;
+      create(db, path);
+      bank = *db.addAccount({0, QString::fromLatin1(kMarker), AccountType::Bank, 10000, 0, QDate(2026, 12, 31)});
+      BankEntry e;
+      e.accountId = bank;
+      e.date = QDate(2027, 1, 4);
+      e.amount = -2500;
+      e.cleared = true;
+      clearedId = *db.addBankEntry(e);
+      e.date = QDate(2027, 1, 5);
+      e.amount = 4000;
+      e.reconciled = true;
+      QVERIFY(db.addBankEntry(e));
+
+      // Turn the ledger back into a schema 2 ledger.
+      QSqlQuery q(db.db());
+      QVERIFY(q.exec(QStringLiteral("DROP TABLE reconcile_history")));
+      QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 2")));
+      q.finish();
+      QVERIFY(db.save(true));
+      db.close();
+    }
+    const QByteArray original = readAll(path);
+    const QString backup = path + QStringLiteral(".pre-schema-2.bak");
+    QVERIFY(!QFile::exists(backup));
+    {
+      Database db;
+      QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
+      QCOMPARE(db.schemaVersion(), 3);
+      QCOMPARE(readAll(backup), original);
+      const auto rows = db.bankEntries(bank);
+      QCOMPARE(rows.size(), 2);
+      QVERIFY(rows.at(0).cleared && !rows.at(0).reconciled);
+      QVERIFY(rows.at(1).cleared && rows.at(1).reconciled);
+      QVERIFY(db.reconcileHistory(bank).isEmpty());
+      QVERIFY(db.finishReconcile(bank, QDate(2027, 1, 31), 11500, {clearedId}));
+      QCOMPARE(db.reconcileHistory(bank).size(), 1);
+      db.close();
+    }
+    checkNoPlaintext(dir.path());
+    {
+      Database db;
+      QVERIFY(db.unlockEncrypted(path, kPassword));
+      QCOMPARE(db.schemaVersion(), 3);
+      QCOMPARE(db.reconcileHistory(bank).size(), 1);
+      QCOMPARE(readAll(backup), original);
+      QCOMPARE(QDir(dir.path()).entryList({QStringLiteral("*.bak")}, QDir::Files).size(), 1);
+    }
+    checkNoPlaintext(dir.path());
+  }
+
 };
 
 QTEST_GUILESS_MAIN(TstEncryption)

@@ -63,6 +63,12 @@ done
 if ! find "$app/Contents/Frameworks" -maxdepth 1 -name 'libsodium*.dylib' | grep -q .; then
   problem "missing Contents/Frameworks/libsodium*.dylib"
 fi
+while IFS= read -r -d '' entry; do
+  case "$(basename "$entry")" in
+    Info.plist|MacOS|Frameworks|PlugIns|Resources|PkgInfo|_CodeSignature) ;;
+    *) problem "unexpected entry in Contents: $(basename "$entry")" ;;
+  esac
+done < <(find "$app/Contents" -mindepth 1 -maxdepth 1 -print0)
 if ! codesign --verify --deep --strict "$app" 2>/dev/null; then
   problem "ad-hoc signature does not verify"
 fi

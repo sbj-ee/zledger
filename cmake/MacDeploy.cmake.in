@@ -19,7 +19,26 @@ set(_libpath)
 if(NOT "@ZLEDGER_SODIUM_LIBDIR@" STREQUAL "")
   list(APPEND _libpath "-libpath=@ZLEDGER_SODIUM_LIBDIR@")
 endif()
-_run("@ZLEDGER_MACDEPLOYQT@" "${_app}" -always-overwrite -verbose=1 ${_libpath})
+# Newer macdeployqt (Qt 6.12) ad-hoc signs by default. Skip that: the bundle is
+# still modified below, and it is signed exactly once at the end.
+set(_signopts)
+execute_process(COMMAND "@ZLEDGER_MACDEPLOYQT@" -help
+  OUTPUT_VARIABLE _help_out ERROR_VARIABLE _help_err)
+if("${_help_out}${_help_err}" MATCHES "-no-codesign")
+  list(APPEND _signopts -no-codesign)
+endif()
+_run("@ZLEDGER_MACDEPLOYQT@" "${_app}" -always-overwrite -verbose=1 ${_signopts} ${_libpath})
+
+# zledger uses only SQLite. Other SQL drivers depend on external client
+# libraries (ODBC, PostgreSQL, Mimer, ...) that are not bundled.
+file(GLOB _sqldrivers LIST_DIRECTORIES true "${_app}/Contents/PlugIns/sqldrivers/*")
+foreach(_driver IN LISTS _sqldrivers)
+  get_filename_component(_name "${_driver}" NAME)
+  if(NOT _name STREQUAL "libqsqlite.dylib")
+    message(STATUS "zledger deploy: removing unused SQL driver ${_name}")
+    file(REMOVE_RECURSE "${_driver}")
+  endif()
+endforeach()
 
 # libsodium: if macdeployqt did not copy it, copy it into Contents/Frameworks.
 file(GLOB _sodium_bundled "${_app}/Contents/Frameworks/libsodium*.dylib")
@@ -56,9 +75,11 @@ if(NOT EXISTS "${_app}/Contents/PlugIns/platforms/libqoffscreen.dylib"
 endif()
 
 # Plugin lookup stays pinned inside the bundle.
-if(NOT EXISTS "${_app}/Contents/Resources/qt.conf")
-  message(STATUS "zledger deploy: writing Contents/Resources/qt.conf")
+# A qt.conf at the top of Contents would make code signing fail.
+if(EXISTS "${_app}/Contents/qt.conf" OR EXISTS "${_app}/Contents/MacOS/qt.conf")
+  file(REMOVE "${_app}/Contents/qt.conf" "${_app}/Contents/MacOS/qt.conf")
 endif()
+file(MAKE_DIRECTORY "${_app}/Contents/Resources")
 file(WRITE "${_app}/Contents/Resources/qt.conf"
   "[Paths]\nPlugins = PlugIns\n")
 
@@ -132,6 +153,17 @@ foreach(_f IN LISTS _machos)
     endif()
   endforeach()
 endforeach()
+
+# Only standard macOS bundle entries may be directly inside Contents.
+file(GLOB _top LIST_DIRECTORIES true "${_app}/Contents/*")
+file(GLOB _hidden LIST_DIRECTORIES true "${_app}/Contents/.*")
+foreach(_entry IN LISTS _top _hidden)
+  get_filename_component(_name "${_entry}" NAME)
+  if(NOT _name MATCHES "^(Info\\.plist|MacOS|Frameworks|PlugIns|Resources|PkgInfo|_CodeSignature)$")
+    message(FATAL_ERROR "zledger deploy: unexpected entry in Contents: ${_name}")
+  endif()
+endforeach()
+message(STATUS "zledger deploy: Contents entries: ${_top}")
 
 message(STATUS "zledger deploy: ad-hoc codesign")
 _run(codesign --force --deep -s - "${_app}")

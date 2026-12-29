@@ -12,9 +12,12 @@ All notable changes to zledger are documented here. The format follows
   `zledger.app`. `cpack -G DragNDrop` runs `macdeployqt` on the staged app, as
   zwriter does, so the Qt frameworks, the platform and SQLite plugins, and
   libsodium are bundled. Install names and rpaths are rewritten to
-  `executable_path/../Frameworks`, and the app is ad-hoc signed. The 0.3.0
+  `@executable_path/../Frameworks`, and the app is ad-hoc signed. The 0.3.0
   DMGs held only the binary, `Info.plist`, and the icon, and linked Homebrew
   Qt and libsodium, so they would not launch on a Mac without Homebrew.
+- The macOS bundles keep only the SQLite driver and drop the other SQL drivers,
+  which depend on external database libraries. The app is signed once, after
+  all changes to the bundle.
 - The macOS Intel DMG bundles the rebuilt SQLite driver, and a check confirms
   the bundled driver is that rebuilt one.
 

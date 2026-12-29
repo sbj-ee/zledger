@@ -65,6 +65,28 @@ private slots:
     QSqlQuery q(db.db());
     QVERIFY(!q.exec(QStringLiteral("INSERT INTO accounts (name, type) VALUES ('x', 'cash')")));
   }
+  void accountOrder() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto a = db.addAccount({0, QStringLiteral("Account A"), AccountType::Bank, 0, 0});
+    const auto b = db.addAccount({0, QStringLiteral("Account B"), AccountType::Brokerage, 0, 0});
+    const auto c = db.addAccount({0, QStringLiteral("Account C"), AccountType::Bank, 0, 0});
+    auto order = [&] {
+      QStringList out;
+      for (const auto &x : db.accounts())
+        out << x.name;
+      return out;
+    };
+    QCOMPARE(order(), QStringList({"Account A", "Account B", "Account C"}));
+    QVERIFY(db.moveAccount(*c, -1));
+    QCOMPARE(order(), QStringList({"Account A", "Account C", "Account B"}));
+    QVERIFY(db.moveAccount(*a, 1));
+    QCOMPARE(order(), QStringList({"Account C", "Account A", "Account B"}));
+    QVERIFY(!db.moveAccount(*c, -1));
+    QVERIFY(!db.moveAccount(*b, 1));
+    QVERIFY(!db.moveAccount(999, 1));
+    QVERIFY(!db.moveAccount(*a, 2));
+  }
 };
 
 QTEST_GUILESS_MAIN(TstStore)

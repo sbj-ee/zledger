@@ -5,6 +5,7 @@
 # Packaging is a placeholder until the first release is approved.
 
 include(GNUInstallDirs)
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_SOURCE_DIR}/LICENSE")
 
 set(CPACK_PACKAGE_NAME "zledger")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
@@ -16,6 +17,7 @@ set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Simple personal ledger for bank and broke
 if(UNIX AND NOT APPLE)
   install(TARGETS zledger RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(FILES ${CMAKE_SOURCE_DIR}/packaging/zledger.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+  install(FILES ${CMAKE_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/zledger RENAME copyright)
   set(CPACK_GENERATOR "DEB")
   set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
   set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)

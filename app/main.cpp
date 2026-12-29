@@ -29,15 +29,19 @@ int main(int argc, char *argv[]) {
 
   Database db;
   const QString path = parser.isSet(dbOption) ? parser.value(dbOption) : Database::defaultPath();
-  if (!db.open(path)) {
-    QMessageBox::critical(nullptr, QStringLiteral("zledger"),
-                          QStringLiteral("Cannot open the ledger database:\n%1").arg(db.lastError()));
-    return 1;
-  }
+  // Only the encrypted file is opened, after the user enters the password.
+  db.attachEncryptedPath(path);
 
   YahooChartProvider provider;
   AppController controller(db, provider);
   if (!controller.start())
     return 0;
-  return app.exec();
+  const int result = app.exec();
+  if (db.isEncrypted() && !db.save(true)) {
+    QMessageBox::critical(nullptr, QStringLiteral("zledger"),
+                          QStringLiteral("Could not save the encrypted ledger:\n%1").arg(db.lastError()));
+    return 1;
+  }
+  db.close();
+  return result;
 }

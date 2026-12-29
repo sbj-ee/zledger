@@ -134,12 +134,14 @@ void LoginDialog::submit() {
     m_totp->clear();
     break;
   case SignInResult::WrongPassword:
-    m_message->setText(QStringLiteral("Wrong password."));
+    m_message->setText(m_auth.lastError().isEmpty() ? QStringLiteral("Wrong password.")
+                                                    : m_auth.lastError());
     m_password->selectAll();
     break;
   case SignInResult::NotSetUp:
   case SignInResult::Error:
-    m_message->setText(QStringLiteral("Sign-in is not available."));
+    m_message->setText(m_auth.lastError().isEmpty() ? QStringLiteral("Sign-in is not available.")
+                                                    : m_auth.lastError());
     break;
   }
   if (now < m_auth.lockedUntil())

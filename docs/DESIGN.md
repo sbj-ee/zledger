@@ -4,11 +4,32 @@ Version 0.1.0 (scaffold). Status of each item: **Spec** is from Stephen's
 sketch, **Decided** is a later decision by Stephen, **Proposal** is a
 suggestion (from Chief of Staff or this design) that Stephen has not confirmed.
 
+## Decisions
+
+Decided by Stephen on December 28, 2026:
+
+1. **Quotes:** keep the Yahoo Finance chart endpoint. It needs no API key.
+2. **Encryption:** encrypt the database at rest now (implemented; see Authentication).
+3. **Platform:** zledger is a Qt desktop app, not a self-hosted web app.
+4. **Two-factor codes:** optional and off by default.
+5. **Account order:** the summary lists accounts in a user-set order, stored in
+   `accounts.sort_order`, with Move Up and Move Down actions.
+6. **Fields and colors:** keep the extra fields originally proposed by Chief of
+   Staff (bank category, running balance and linked transfers; brokerage price
+   per share, fees, cash amount and additional transaction types). Keep
+   cleared and reconciled as two separate flags. Bank blue and brokerage
+   green are accents within the Ledger A theme.
+7. **Repository:** zledger will be a public repository so that GitHub Actions
+   CI runs. Licensed under the MIT License.
+
 ## Screens
 
 - **Summary (main screen, Spec).** Read-only list of every account with its
   current value, plus the grand total. Nothing on it can be edited: the table
   has editing disabled and every cell is non-editable.
+- **Account order (Decided).** The summary and sidebar list accounts by
+  `accounts.sort_order`; select an account and use **Move Up** or **Move Down**.
+  These actions change only the display order.
 - **Account screens (Spec).** One page per account, reached from the sidebar.
   Each account is a bank or brokerage account, and the two types use
   different colors (Spec). The scaffold uses muted blue accents for bank and
@@ -46,15 +67,15 @@ Targets: Linux amd64 and macOS Apple Silicon, like ztodo.
 
 ## Storage
 
-One local SQLite file (`zledger.sqlite` in the application data folder)
-through Qt SQL's QSQLITE driver. The schema version is kept in
+The ledger is one encrypted local file (`zledger.sqlite` in the application
+data folder). SQLite runs entirely in memory through Qt SQL's QSQLITE driver. The schema version is kept in
 `PRAGMA user_version`, and migrations run in a transaction on open.
 
 - Money is integer **cents**; prices are integer **ten-thousandths** (1e-4,
   like EquityTracker's 4-decimal closes); share quantities are integer
   **millionths** (1e-6) for fractional shares. No floating point is stored.
 - Tables: `accounts`, `bank_entries`, `brokerage_entries`, `transfers`
-  (Proposal), `quotes` (last quote per symbol), `price_history` (daily
+  (Decided), `quotes` (last quote per symbol), `price_history` (daily
   closes, unique symbol + date), `price_gap_checks`, `settings`,
   `auth_user`, `auth_lockout`.
 
@@ -69,7 +90,7 @@ Amounts in bank entries are signed (deposits positive, payments negative).
 
 ## Live quotes
 
-**Source.** EquityTracker gets quotes for free through **yfinance 1.9.0**,
+**Source (Decided).** EquityTracker gets quotes for free through **yfinance 1.9.0**,
 which calls Yahoo Finance's chart endpoint
 `https://query2.finance.yahoo.com/v8/finance/chart/{symbol}`. It needs **no
 API key**. zledger uses the same endpoint directly from C++ with Qt Network:
@@ -120,9 +141,9 @@ The whole app is gated from day one (Stephen's requirement).
   wizard. No default credentials, no registration, no user management, no
   add-user UI. The schema enforces one row: `auth_user.id` has
   `CHECK (id = 1)`.
-- **Gate.** `AppController` opens the database, then shows the setup dialog
-  (first run) or the sign-in dialog. The main window is created only after a
-  successful sign-in.
+- **Gate.** `AppController` shows the setup dialog (first run) or the sign-in
+  dialog. Nothing is decrypted until the correct password is entered. The main
+  window is created only after a successful sign-in and is destroyed on lock.
 - **Password hash.** libsodium argon2id (`crypto_pwhash_str`, interactive
   limits: 64 MiB, 2 passes). Minimum length 10 characters. Hashes are upgraded
   on sign-in if parameters change.
@@ -131,22 +152,31 @@ The whole app is gated from day one (Stephen's requirement).
   (`idle_lock_minutes`; 0 disables it) and watches keyboard, mouse and wheel
   activity.
 - **Lockout.** After 4 failed attempts, the 5th locks sign-in for 30 s, and
-  each further failure doubles the wait, capped at 1 hour. The counter and
-  deadline are stored in `auth_lockout`, so restarting does not reset them.
+  each further failure doubles the wait, capped at 1 hour. Because the encrypted ledger cannot be read before sign-in, the counter and
+  deadline are stored in a small sidecar file (`zledger.sqlite.lockout`),
+  which contains no ledger data. Restarting does not reset them.
   A successful sign-in resets the counter.
-- **TOTP (optional, off by default).** RFC 6238, HMAC-SHA1, 6 digits,
+- **TOTP (Decided: optional, off by default).** RFC 6238, HMAC-SHA1, 6 digits,
   30-second step, +/-1 step tolerance, replay protection through the last used
   step. Implemented and tested against the RFC 6238 test vectors. The user
-  turns it on from settings (settings UI still to come). The default (off) is
-  Stephen's call. The TOTP secret is stored in the database; with at-rest
-  encryption it would be protected too.
-- **At-rest encryption (Proposal, not implemented).** The database is plain
-  SQLite today, so anyone who can read the file can read the ledger (the
-  password hash still resists guessing). Options: SQLCipher (needs a Qt SQL
-  driver build), or encrypting the whole file with libsodium
-  (`crypto_secretstream`, XChaCha20-Poly1305) using a key derived from the
-  password with argon2id, decrypting to a private temporary file or using an
-  in-memory database while unlocked. Whether to add it is Stephen's call.
+  turns it on from settings (settings UI still to come). The TOTP secret is
+  stored inside the encrypted database. Two-factor codes do not unlock the
+  encryption key; the password does, and the code is checked afterward.
+- **At-rest encryption (Decided, implemented).** The whole serialized SQLite
+  database is encrypted with libsodium
+  `crypto_secretstream_xchacha20poly1305`. The key is derived from the sign-in
+  password with argon2id using a random salt separate from the salt in the
+  password hash. The decrypted database exists only in memory
+  (`sqlite3_deserialize`), with SQLite temporary storage also in memory. Every
+  save writes a new ciphertext with a fresh stream header through an atomic
+  file replacement. Changes are saved as they are made and again on lock and
+  on exit. Locking wipes the key with `sodium_memzero` and closes the in-memory
+  database. A wrong password or a tampered file is rejected without changing
+  the file. Changing the password re-encrypts the file under a new key and
+  salt. A lock file prevents two instances from opening the same ledger.
+  SQLCipher was not chosen because standard Qt builds do not include a
+  SQLCipher driver; libsodium is already a dependency on Linux and macOS.
+  Forgetting the password makes the ledger unrecoverable.
 
 **Comparison with the self-hosted web apps.** EquityTracker has no user
 login: it relies on binding to localhost / the tailnet, and its JSON API uses
@@ -156,24 +186,10 @@ use server-side sessions over HTTPS. A desktop app has no network surface, so
 zledger's gate protects against someone using the unlocked computer or
 reading the file, not against remote attackers.
 
-## Proposals adopted in the design and schema
+## Additional fields (Decided)
 
 - Bank: category, computed running balance (shown on the bank page), linked
   transfers between accounts (`transfers` table).
 - Brokerage: price per share, fees, cash amount; extra types interest,
-  reinvested dividend, split, transfer in/out, fee (allowed by the schema).
-
-## Desktop or web
-
-Desktop Qt is the default because zledger is part of the z-app family. A
-self-hosted web app like EquityTracker (tailnet-only LXC) would be reachable
-from any device on the tailnet and share that deployment model, but it needs
-a server, HTTPS, session and CSRF handling, and network exposure controls.
-The desktop app keeps the data on one machine and reuses the z-app build,
-packaging and release flow. This choice is Stephen's.
-
-## Open questions
-
-- Sketch note "any other fields?": are more entry fields wanted?
-- Is "Cleared / reconciled" one status or two flags? The schema has two flags.
-- Should the summary list accounts in a fixed order or grouped by type?
+  reinvested dividend, split, transfer in/out, fee.
+- Cleared and reconciled are separate flags.

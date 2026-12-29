@@ -6,6 +6,7 @@
 
 #include <QApplication>
 #include <QEvent>
+#include <QMessageBox>
 #include <QTimer>
 
 namespace zledger {
@@ -68,16 +69,22 @@ bool AppController::start() {
 
 bool AppController::promptSignIn() {
   LoginDialog login(m_auth);
-  return login.exec() == QDialog::Accepted;
+  const bool accepted = login.exec() == QDialog::Accepted;
+  if (!accepted && m_db.isEncrypted())
+    m_db.close();
+  return accepted;
 }
 
 void AppController::showMain() {
   m_session.unlock(QDateTime::currentDateTimeUtc());
+  bool ok = false;
+  const int idle = m_db.setting(QStringLiteral("idle_lock_minutes"), QStringLiteral("15")).toInt(&ok);
+  m_session.setIdleTimeoutMinutes(ok && idle >= 0 ? idle : 15);
   if (!m_window) {
     auto *quotes = new QuoteService(m_db, m_provider);
     m_window = new MainWindow(m_db, *quotes);
     m_quotes = quotes;
-    connect(m_window, &MainWindow::lockRequested, this, &AppController::lock);
+    connect(m_window, &MainWindow::lockRequested, this, &AppController::lock, Qt::QueuedConnection);
   } else {
     m_window->refresh();
   }
@@ -88,8 +95,28 @@ void AppController::showMain() {
 void AppController::lock() {
   m_session.lock();
   m_idleTimer->stop();
+  // Destroy the window so its widgets no longer hold ledger data.
+  const bool quitOnLast = QApplication::quitOnLastWindowClosed();
+  QApplication::setQuitOnLastWindowClosed(false);
   if (m_window)
     m_window->hide();
+  delete m_window;
+  m_window = nullptr;
+  delete m_quotes;
+  m_quotes = nullptr;
+
+  if (m_db.isEncrypted()) {
+    while (!m_db.save(true)) {
+      const auto choice = QMessageBox::critical(
+          nullptr, QStringLiteral("zledger"),
+          QStringLiteral("Could not save the encrypted ledger:\n%1").arg(m_db.lastError()),
+          QMessageBox::Retry | QMessageBox::Discard, QMessageBox::Retry);
+      if (choice == QMessageBox::Discard)
+        break;
+    }
+    m_db.close();
+  }
+  QApplication::setQuitOnLastWindowClosed(quitOnLast);
   if (promptSignIn()) {
     showMain();
   } else {

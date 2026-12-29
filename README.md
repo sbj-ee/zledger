@@ -4,7 +4,7 @@
 
 zledger is a simple personal ledger for Linux (amd64) and macOS (Apple
 Silicon), built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
-bank and brokerage accounts in one local SQLite file and shows a read-only
+bank and brokerage accounts in one encrypted local file and shows a read-only
 summary of every account's value and the grand total. Brokerage values use
 live quotes.
 
@@ -28,8 +28,13 @@ account management and settings screens come next. See
   inactivity (configurable with the `idle_lock_minutes` setting), locks the
   app again. Optional authenticator codes (TOTP) are supported and off by
   default.
+- **Encrypted storage.** The ledger file is encrypted with libsodium
+  (XChaCha20-Poly1305) using a key derived from your password with argon2id.
+  It is decrypted only in memory while zledger is unlocked. There is no way
+  to recover the ledger if you forget the password.
 - **Summary screen.** Each account's current value and the grand total.
-  Nothing on this screen can be edited.
+  Nothing on this screen can be edited. Select an account and use
+  **Move Up** or **Move Down** to change the order of accounts.
 - **Account screens.** One page per account, reached from the sidebar. Bank
   pages have muted blue accents and brokerage pages muted green accents. Bank rows show date,
   type, number, description, amount, cleared/reconciled, notes and a running
@@ -71,6 +76,10 @@ checks that a pull request raises the version.
 
 ## Data location
 
-The ledger is stored in `zledger.sqlite` under the platform's application
-data folder (for example `~/.local/share/zledger/` on Linux). Amounts are
-stored as integer cents, never floating point.
+The encrypted ledger is stored in `zledger.sqlite` under the platform's
+application data folder (for example `/.local/share/zledger/` on Linux).
+Amounts are stored as integer cents, never floating point.
+
+## License
+
+zledger is available under the [MIT License](LICENSE).

@@ -7,6 +7,7 @@
 
 #include <QMainWindow>
 
+class QAction;
 class QLabel;
 class QListWidget;
 class QStackedWidget;
@@ -36,6 +37,9 @@ signals:
   void lockRequested();
 
 private:
+  void moveSelected(int direction);
+  qint64 selectedAccount() const;
+  void updateMoveActions();
   QWidget *buildSummaryPage();
   QWidget *buildAccountPage(const Account &a);
 
@@ -46,6 +50,8 @@ private:
   QTableWidget *m_summaryTable = nullptr;
   QLabel *m_total = nullptr;
   QLabel *m_quoteStatus = nullptr;
+  QAction *m_moveUp = nullptr;
+  QAction *m_moveDown = nullptr;
 };
 
 } // namespace zledger

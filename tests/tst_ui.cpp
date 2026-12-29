@@ -5,6 +5,7 @@
 #include "QuoteService.hpp"
 #include "Theme.hpp"
 
+#include <QAction>
 #include <QLabel>
 #include <QListWidget>
 #include <QStackedWidget>
@@ -121,6 +122,30 @@ private slots:
       QCOMPARE(d->styleSheet(), theme::styleSheet());
       QCOMPARE(d->palette().color(QPalette::Window), QColor("#f6efdc"));
     }
+  }
+  void moveUpAndDownReordersSummary() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    db.addAccount({0, QStringLiteral("Account A"), AccountType::Bank, 0, 0});
+    db.addAccount({0, QStringLiteral("Account B"), AccountType::Brokerage, 0, 0});
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *up = w.findChild<QAction *>(QStringLiteral("moveUpAction"));
+    auto *down = w.findChild<QAction *>(QStringLiteral("moveDownAction"));
+    QVERIFY(up && down);
+    w.summaryTable()->setCurrentCell(1, 0);
+    QVERIFY(up->isEnabled());
+    QVERIFY(!down->isEnabled());
+    up->trigger();
+    QCOMPARE(w.summaryTable()->item(0, 0)->text(), QStringLiteral("Account B"));
+    QCOMPARE(w.sidebar()->item(1)->text(), QStringLiteral("Account B"));
+    QCOMPARE(w.pages()->currentIndex(), 0);
+    QVERIFY(down->isEnabled());
+    down->trigger();
+    QCOMPARE(w.summaryTable()->item(0, 0)->text(), QStringLiteral("Account A"));
   }
 };
 

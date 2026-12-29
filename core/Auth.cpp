@@ -1,6 +1,7 @@
 #include "Auth.hpp"
 
 #include <QCryptographicHash>
+#include <QFileInfo>
 #include <QMessageAuthenticationCode>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -173,7 +174,11 @@ UserRow loadUser(QSqlDatabase db) {
 }
 } // namespace
 
-bool AuthManager::isSetUp() { return loadUser(m_db.db()).exists; }
+bool AuthManager::isSetUp() {
+  if (m_db.hasEncryptedPath() && !m_db.isOpen())
+    return QFileInfo::exists(m_db.encryptedPath());
+  return loadUser(m_db.db()).exists;
+}
 
 bool AuthManager::setUp(const QString &password, QString *error) {
   if (isSetUp()) {
@@ -192,15 +197,34 @@ bool AuthManager::setUp(const QString &password, QString *error) {
       *error = QStringLiteral("password hashing failed");
     return false;
   }
-  QSqlQuery q(m_db.db());
-  q.prepare(QStringLiteral("INSERT INTO auth_user (id, password_hash) VALUES (1, ?)"));
-  q.addBindValue(h);
-  if (!q.exec()) {
+  const bool create = m_db.hasEncryptedPath();
+  if (create && !m_db.createEncrypted(m_db.encryptedPath(), password)) {
     if (error)
-      *error = q.lastError().text();
+      *error = m_db.lastError();
     return false;
   }
-  return true;
+  bool ok = true;
+  QString message;
+  {
+    QSqlQuery q(m_db.db());
+    q.prepare(QStringLiteral("INSERT INTO auth_user (id, password_hash) VALUES (1, ?)"));
+    q.addBindValue(h);
+    if (!q.exec()) {
+      ok = false;
+      message = q.lastError().text();
+    }
+  }
+  if (create) {
+    if (ok && !m_db.finishCreation()) {
+      ok = false;
+      message = m_db.lastError();
+    }
+    // The setup dialog is followed by sign-in; keep nothing decrypted between them.
+    m_db.close();
+  }
+  if (!ok && error)
+    *error = message;
+  return ok;
 }
 
 bool AuthManager::totpEnabled() { return loadUser(m_db.db()).totpEnabled; }
@@ -216,7 +240,8 @@ bool AuthManager::enableTotp(const QByteArray &secret, const QString &confirmCod
   q.prepare(QStringLiteral("UPDATE auth_user SET totp_enabled = 1, totp_secret = ?, totp_last_step = ? WHERE id = 1"));
   q.addBindValue(secret);
   q.addBindValue(step);
-  return q.exec() && q.numRowsAffected() == 1;
+  const bool ok = q.exec() && q.numRowsAffected() == 1;
+  return ok && (!m_db.isEncrypted() || m_db.save(false));
 }
 
 bool AuthManager::disableTotp(const QString &password, QString *error) {
@@ -227,8 +252,9 @@ bool AuthManager::disableTotp(const QString &password, QString *error) {
     return false;
   }
   QSqlQuery q(m_db.db());
-  return q.exec(QStringLiteral(
+  const bool ok = q.exec(QStringLiteral(
       "UPDATE auth_user SET totp_enabled = 0, totp_secret = NULL, totp_last_step = 0 WHERE id = 1"));
+  return ok && (!m_db.isEncrypted() || m_db.save(false));
 }
 
 qint64 AuthManager::lockSecondsFor(int failures) {
@@ -241,6 +267,8 @@ qint64 AuthManager::lockSecondsFor(int failures) {
 }
 
 qint64 AuthManager::lockedUntil() {
+  if (m_db.hasEncryptedPath())
+    return m_db.externalLockout().lockedUntil;
   QSqlQuery q(m_db.db());
   if (q.exec(QStringLiteral("SELECT locked_until FROM auth_lockout WHERE id = 1")) && q.next())
     return q.value(0).toLongLong();
@@ -248,6 +276,8 @@ qint64 AuthManager::lockedUntil() {
 }
 
 int AuthManager::failedAttempts() {
+  if (m_db.hasEncryptedPath())
+    return m_db.externalLockout().failedAttempts;
   QSqlQuery q(m_db.db());
   if (q.exec(QStringLiteral("SELECT failed_attempts FROM auth_lockout WHERE id = 1")) && q.next())
     return q.value(0).toInt();
@@ -257,6 +287,11 @@ int AuthManager::failedAttempts() {
 void AuthManager::recordFailure(qint64 now) {
   const int failures = failedAttempts() + 1;
   const qint64 lock = lockSecondsFor(failures);
+  if (m_db.hasEncryptedPath()) {
+    m_db.close();
+    m_db.setExternalLockout(Database::Lockout{failures, lock > 0 ? now + lock : 0, now});
+    return;
+  }
   QSqlQuery q(m_db.db());
   q.prepare(QStringLiteral(
       "UPDATE auth_lockout SET failed_attempts = ?, locked_until = ?, last_failure_at = ? WHERE id = 1"));
@@ -267,16 +302,36 @@ void AuthManager::recordFailure(qint64 now) {
 }
 
 void AuthManager::resetFailures() {
+  if (m_db.hasEncryptedPath()) {
+    if (failedAttempts() != 0 || lockedUntil() != 0)
+      m_db.setExternalLockout(Database::Lockout{});
+    return;
+  }
   QSqlQuery q(m_db.db());
   q.exec(QStringLiteral("UPDATE auth_lockout SET failed_attempts = 0, locked_until = 0 WHERE id = 1"));
 }
 
 SignInResult AuthManager::signIn(const QString &password, const QString &totpCode, qint64 now) {
+  m_lastError.clear();
+  if (now < lockedUntil())
+    return SignInResult::LockedOut;
+  if (m_db.hasEncryptedPath() && !m_db.isOpen()) {
+    if (!isSetUp())
+      return SignInResult::NotSetUp;
+    // The password alone decrypts the ledger; two-factor codes never unlock
+    // the encryption key.
+    if (!m_db.unlockEncrypted(m_db.encryptedPath(), password)) {
+      m_lastError = m_db.lastError();
+      if (m_db.unlockRejected()) {
+        recordFailure(now);
+        return SignInResult::WrongPassword;
+      }
+      return SignInResult::Error;
+    }
+  }
   const UserRow u = loadUser(m_db.db());
   if (!u.exists)
     return SignInResult::NotSetUp;
-  if (now < lockedUntil())
-    return SignInResult::LockedOut;
 
   if (!PasswordHasher::verify(u.hash, password)) {
     recordFailure(now);
@@ -302,15 +357,16 @@ SignInResult AuthManager::signIn(const QString &password, const QString &totpCod
     q.exec();
   }
   resetFailures();
+  if (m_db.isEncrypted() && !m_db.save(false)) {
+    m_lastError = m_db.lastError();
+    m_db.close();
+    return SignInResult::Error;
+  }
   return SignInResult::Ok;
 }
 
 bool AuthManager::changePassword(const QString &oldPassword, const QString &newPassword, qint64 now,
                                  QString *error) {
-  if (signIn(oldPassword, QString(), now) != SignInResult::Ok && totpEnabled()) {
-    // With TOTP on, signIn without a code returns TotpRequired after the
-    // password matched; verify the password directly instead.
-  }
   const UserRow u = loadUser(m_db.db());
   if (!u.exists || now < lockedUntil() || !PasswordHasher::verify(u.hash, oldPassword)) {
     if (error)
@@ -322,10 +378,22 @@ bool AuthManager::changePassword(const QString &oldPassword, const QString &newP
       *error = QStringLiteral("Use at least %1 characters.").arg(PasswordHasher::kMinPasswordLength);
     return false;
   }
-  QSqlQuery q(m_db.db());
-  q.prepare(QStringLiteral("UPDATE auth_user SET password_hash = ? WHERE id = 1"));
-  q.addBindValue(PasswordHasher::hash(newPassword));
-  return q.exec();
+  const QString newHash = PasswordHasher::hash(newPassword);
+  auto writeHash = [&](const QString &hash) {
+    QSqlQuery q(m_db.db());
+    q.prepare(QStringLiteral("UPDATE auth_user SET password_hash = ? WHERE id = 1"));
+    q.addBindValue(hash);
+    return !hash.isEmpty() && q.exec();
+  };
+  if (!writeHash(newHash) || (m_db.isEncrypted() && !m_db.rekey(newPassword))) {
+    writeHash(u.hash);
+    if (error)
+      *error = m_db.isEncrypted() && !m_db.lastError().isEmpty()
+                   ? m_db.lastError()
+                   : QStringLiteral("Could not change the password.");
+    return false;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------- Session

@@ -3,6 +3,7 @@ add_library(zledger_core STATIC
   Money.hpp
   Model.hpp
   Database.cpp
+  EncryptedDatabase.cpp
   Database.hpp
   Valuation.cpp
   Valuation.hpp
@@ -25,3 +26,4 @@ pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.18)
 target_link_libraries(zledger_core PUBLIC PkgConfig::SODIUM)
 
 zledger_set_warnings(zledger_core)
+target_link_libraries(zledger_core PUBLIC ${CMAKE_DL_LIBS})

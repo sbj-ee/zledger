@@ -1,6 +1,7 @@
 #include "Database.hpp"
 
 #include <QDir>
+#include <QTimer>
 #include <QSqlError>
 #include <QMetaType>
 #include <QSqlQuery>
@@ -133,23 +134,46 @@ Database::~Database() { close(); }
 
 bool Database::open(const QString &path) {
   close();
+  if (path != QLatin1String(":memory:")) {
+    setError(QStringLiteral("A ledger on disk must be encrypted."));
+    return false;
+  }
+  return openConnection() && migrate();
+}
+
+bool Database::openConnection() {
   m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connection);
-  m_db.setDatabaseName(path);
+  m_db.setDatabaseName(QStringLiteral(":memory:"));
   if (!m_db.open()) {
     setError(m_db.lastError().text());
     return false;
   }
-  if (!exec(QStringLiteral("PRAGMA foreign_keys = ON")))
+  if (!exec(QStringLiteral("PRAGMA foreign_keys = ON")) ||
+      !exec(QStringLiteral("PRAGMA temp_store = MEMORY")))
     return false;
-  return migrate();
+  return true;
 }
 
-void Database::close() {
+void Database::closeConnection() {
+  m_autosave.reset();
   if (m_db.isValid()) {
+    if (m_encrypted)
+      wipeSqliteMemory();
     m_db.close();
     m_db = QSqlDatabase();
     QSqlDatabase::removeDatabase(m_connection);
   }
+}
+
+void Database::close() {
+  if (m_encrypted && !m_deferCreate && m_db.isOpen())
+    save(false);
+  closeConnection();
+  wipeKey();
+  m_encrypted = false;
+  m_deferCreate = false;
+  m_savedChanges = 0;
+  m_lockFile.reset();
 }
 
 bool Database::isOpen() const { return m_db.isOpen(); }
@@ -241,12 +265,60 @@ std::optional<qint64> Database::addAccount(const Account &a) {
   q.addBindValue(QVariant(a.name.isNull() ? QStringLiteral("") : a.name));
   q.addBindValue(accountTypeName(a.type));
   q.addBindValue(a.startingBalance);
-  q.addBindValue(a.sortOrder);
+  int order = a.sortOrder;
+  if (order == 0) {
+    QSqlQuery m(m_db);
+    if (m.exec(QStringLiteral("SELECT COUNT(*), MAX(sort_order) FROM accounts")) && m.next() && m.value(0).toInt() > 0)
+      order = m.value(1).toInt() + 1;
+  }
+  q.addBindValue(order);
   if (!q.exec()) {
     setError(q.lastError().text());
     return std::nullopt;
   }
-  return q.lastInsertId().toLongLong();
+  const qint64 id = q.lastInsertId().toLongLong();
+  q.finish();
+  persistChange();
+  return id;
+}
+
+bool Database::moveAccount(qint64 id, int direction) {
+  if (direction != -1 && direction != 1)
+    return false;
+  QVector<Account> list = accounts();
+  int from = -1;
+  for (int i = 0; i < list.size(); ++i)
+    if (list.at(i).id == id)
+      from = i;
+  const int to = from + direction;
+  if (from < 0 || to < 0 || to >= list.size())
+    return false;
+  list.swapItemsAt(from, to);
+  if (!m_db.transaction()) {
+    setError(m_db.lastError().text());
+    return false;
+  }
+  {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE accounts SET sort_order = ? WHERE id = ?"));
+    for (int i = 0; i < list.size(); ++i) {
+      q.bindValue(0, i);
+      q.bindValue(1, list.at(i).id);
+      if (!q.exec()) {
+        setError(q.lastError().text());
+        q.finish();
+        m_db.rollback();
+        return false;
+      }
+    }
+  }
+  if (!m_db.commit()) {
+    setError(m_db.lastError().text());
+    m_db.rollback();
+    return false;
+  }
+  persistChange();
+  return true;
 }
 
 QVector<BankEntry> Database::bankEntries(qint64 accountId) {
@@ -301,7 +373,10 @@ std::optional<qint64> Database::addBankEntry(const BankEntry &e) {
     setError(q.lastError().text());
     return std::nullopt;
   }
-  return q.lastInsertId().toLongLong();
+  const qint64 id = q.lastInsertId().toLongLong();
+  q.finish();
+  persistChange();
+  return id;
 }
 
 QVector<BrokerageEntry> Database::brokerageEntries(qint64 accountId) {
@@ -358,7 +433,10 @@ std::optional<qint64> Database::addBrokerageEntry(const BrokerageEntry &e) {
     setError(q.lastError().text());
     return std::nullopt;
   }
-  return q.lastInsertId().toLongLong();
+  const qint64 id = q.lastInsertId().toLongLong();
+  q.finish();
+  persistChange();
+  return id;
 }
 
 QString Database::setting(const QString &key, const QString &fallback) {
@@ -380,6 +458,7 @@ bool Database::setSetting(const QString &key, const QString &value) {
     setError(q.lastError().text());
     return false;
   }
+  persistChange();
   return true;
 }
 

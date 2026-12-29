@@ -5,6 +5,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTableWidget>
@@ -55,8 +56,16 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   auto *refreshAction = toolbar->addAction(QStringLiteral("Refresh Quotes"));
   connect(refreshAction, &QAction::triggered, this, [this] {
     m_quotes.refresh(m_quotes.heldSymbols());
+    if (m_db.isEncrypted() && !m_db.save(false))
+      QMessageBox::warning(this, QStringLiteral("zledger"), m_db.lastError());
     refresh();
   });
+  m_moveUp = toolbar->addAction(QStringLiteral("Move Up"));
+  m_moveUp->setObjectName(QStringLiteral("moveUpAction"));
+  m_moveDown = toolbar->addAction(QStringLiteral("Move Down"));
+  m_moveDown->setObjectName(QStringLiteral("moveDownAction"));
+  connect(m_moveUp, &QAction::triggered, this, [this] { moveSelected(-1); });
+  connect(m_moveDown, &QAction::triggered, this, [this] { moveSelected(1); });
   auto *spacer = new QWidget(this);
   spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
   toolbar->addWidget(spacer);
@@ -104,6 +113,12 @@ QWidget *MainWindow::buildSummaryPage() {
                                   QStringLiteral("Quotes")},
                                  page);
   m_summaryTable->setObjectName(QStringLiteral("summaryTable"));
+  m_summaryTable->setSelectionMode(QAbstractItemView::SingleSelection);
+  connect(m_summaryTable, &QTableWidget::currentCellChanged, this,
+          [this](int, int, int, int) {
+            if (m_pages->currentWidget() && m_pages->currentWidget()->objectName() == QLatin1String("summaryPage"))
+              updateMoveActions();
+          });
   layout->addWidget(m_summaryTable);
 
   m_total = new QLabel(page);
@@ -196,6 +211,7 @@ void MainWindow::refresh() {
   while (m_pages->count() > 0) {
     QWidget *w = m_pages->widget(0);
     m_pages->removeWidget(w);
+    w->hide();
     w->deleteLater();
   }
   m_sidebar->blockSignals(true);
@@ -253,10 +269,55 @@ void MainWindow::refresh() {
       select = i;
   }
   m_sidebar->setCurrentRow(select);
+  updateMoveActions();
+}
+
+void MainWindow::moveSelected(int direction) {
+  const qint64 id = selectedAccount();
+  if (id == 0 || !m_db.moveAccount(id, direction))
+    return;
+  const bool fromSummary = m_pages->currentIndex() == 0;
+  refresh();
+  for (int i = 1; i < m_sidebar->count(); ++i) {
+    if (m_sidebar->item(i)->data(Qt::UserRole).toLongLong() != id)
+      continue;
+    if (fromSummary) {
+      m_sidebar->setCurrentRow(0);
+      m_summaryTable->selectRow(i - 1);
+      m_summaryTable->setCurrentCell(i - 1, 0);
+      showSummary();
+    } else {
+      m_sidebar->setCurrentRow(i);
+      showAccount(id);
+    }
+    break;
+  }
+  updateMoveActions();
+}
+
+qint64 MainWindow::selectedAccount() const {
+  const int current = m_pages->currentIndex();
+  if (current > 0 && m_sidebar->item(current))
+    return m_sidebar->item(current)->data(Qt::UserRole).toLongLong();
+  const int row = m_summaryTable->currentRow();
+  if (row >= 0 && m_sidebar->item(row + 1))
+    return m_sidebar->item(row + 1)->data(Qt::UserRole).toLongLong();
+  return 0;
+}
+
+void MainWindow::updateMoveActions() {
+  const qint64 id = selectedAccount();
+  int index = -1;
+  for (int i = 1; i < m_sidebar->count(); ++i)
+    if (m_sidebar->item(i)->data(Qt::UserRole).toLongLong() == id)
+      index = i;
+  m_moveUp->setEnabled(index > 1);
+  m_moveDown->setEnabled(index > 0 && index < m_sidebar->count() - 1);
 }
 
 void MainWindow::showSummary() {
   m_pages->setCurrentIndex(0);
+  updateMoveActions();
   setWindowTitle(QStringLiteral("zledger %1 — Summary").arg(QLatin1String(kVersionString)));
 }
 
@@ -264,6 +325,7 @@ void MainWindow::showAccount(qint64 accountId) {
   for (int i = 0; i < m_sidebar->count(); ++i) {
     if (m_sidebar->item(i)->data(Qt::UserRole).toLongLong() == accountId) {
       m_pages->setCurrentIndex(i); // page 0 is the summary; sidebar row i maps to page i
+      updateMoveActions();
       setWindowTitle(QStringLiteral("zledger %1 — %2")
                          .arg(QLatin1String(kVersionString), m_sidebar->item(i)->text()));
       return;

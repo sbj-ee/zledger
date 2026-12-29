@@ -24,6 +24,18 @@ All notable changes to zledger are documented here. The format follows
 - Classic bookkeeping visual theme inspired by Ledger A: cream paper, ruled
   lines, serif font, red ink for negative amounts, and muted account-type
   accents, applied to all screens and sign-in dialogs.
+- Encrypted storage: the whole database is encrypted with libsodium
+  XChaCha20-Poly1305, keyed from the sign-in password with argon2id, kept in
+  memory while unlocked, and written atomically on save and on lock. Changing
+  the password re-encrypts the file.
+- User-set account order with Move Up and Move Down toolbar actions.
+- MIT License.
 - Design document: docs/DESIGN.md.
+
+### Decided
+
+- Yahoo Finance chart endpoint for quotes, encryption at rest, Qt desktop app,
+  optional two-factor codes off by default, and retention of the extra fields
+  and separate cleared/reconciled flags (see docs/DESIGN.md).
 - CI workflows (version checks, Linux amd64, ASan + UBSan, macOS arm64) and a
   release workflow with minisign-signed checksums. Nothing is released yet.

@@ -49,7 +49,7 @@ private slots:
     qint64 now = 1000000;
     {
       Database db;
-      QVERIFY(db.open(path));
+      db.attachEncryptedPath(path);
       AuthManager auth(db);
       QVERIFY(auth.setUp(kPassword));
       for (int i = 1; i <= AuthManager::kFreeAttempts; ++i) {
@@ -65,7 +65,7 @@ private slots:
     {
       // Restart: lockout still in force.
       Database db;
-      QVERIFY(db.open(path));
+      db.attachEncryptedPath(path);
       AuthManager auth(db);
       QCOMPARE(auth.signIn(kPassword, QString(), now + 20), SignInResult::LockedOut);
       now += 31;

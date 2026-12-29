@@ -71,6 +71,7 @@ public:
   SignInResult signIn(const QString &password, const QString &totpCode, qint64 now);
   bool changePassword(const QString &oldPassword, const QString &newPassword, qint64 now, QString *error = nullptr);
 
+  QString lastError() const { return m_lastError; }
   qint64 lockedUntil();
   int failedAttempts();
   // Lock duration after n consecutive failures (0 while n <= kFreeAttempts).
@@ -80,6 +81,7 @@ private:
   void recordFailure(qint64 now);
   void resetFailures();
   Database &m_db;
+  QString m_lastError;
 };
 
 // In-memory session. Nothing is persisted: every launch starts locked.

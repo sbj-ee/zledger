@@ -237,6 +237,17 @@ private slots:
     QVERIFY(!s.stale);
     QCOMPARE(s.text, QStringLiteral("No quotes yet"));
 
+    // Refresh failures are surfaced in the tooltip even before any quote exists.
+    fake.setOffline(true);
+    QCOMPARE(svc.refresh({QStringLiteral("ACME")}, now).quotesFailed, 1);
+    s = summaryQuoteStatus(valuator.summary(now), svc, now);
+    QVERIFY(s.visible);
+    QVERIFY(!s.stale);
+    QCOMPARE(s.text, QStringLiteral("No quotes yet"));
+    QVERIFY(s.toolTip.contains(QStringLiteral("The last refresh failed.")));
+    QVERIFY(s.toolTip.contains(QStringLiteral("ACME: offline")));
+    fake.setOffline(false);
+
     fake.setQuote(QStringLiteral("ACME"), 200000, now);
     QCOMPARE(svc.refresh({QStringLiteral("ACME")}, now).quotesUpdated, 1);
     s = summaryQuoteStatus(valuator.summary(now), svc, now);

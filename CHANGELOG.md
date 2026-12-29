@@ -4,6 +4,18 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.9] — 2026-12-29
+
+### Fixed
+
+- The Summary `"No quotes yet"` tooltip now includes refresh failure details
+  when holdings have never received a market quote.
+
+### Changed
+
+- First-run setup warns that there is no way to recover the ledger if the
+  password is forgotten.
+
 ## [0.3.8] — 2026-12-29
 
 ### Fixed

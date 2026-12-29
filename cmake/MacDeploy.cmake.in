@@ -83,6 +83,10 @@ file(MAKE_DIRECTORY "${_app}/Contents/Resources")
 file(WRITE "${_app}/Contents/Resources/qt.conf"
   "[Paths]\nPlugins = PlugIns\n")
 
+# Copy Qt frameworks that macdeployqt missed (Homebrew splits Qt into several
+# packages) and remove dangling symlinks before fixing and signing.
+_run(python3 "@ZLEDGER_FINISH_BUNDLE@" "${_app}" "@ZLEDGER_QT_LIBS@")
+
 # Fix every Mach-O file in the bundle:
 #  - drop LC_RPATH entries that point outside the bundle
 #  - give the main binary the rpath @executable_path/../Frameworks

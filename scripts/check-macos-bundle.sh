@@ -35,6 +35,13 @@ while IFS= read -r -d '' f; do
   # Linked libraries (the first line is the file name itself).
   while IFS= read -r dep; do
     check_ref "$rel" "links" "$dep"
+    case "$dep" in
+      @rpath/*.framework/*)
+        if [[ ! -e "$app/Contents/Frameworks/${dep#@rpath/}" ]]; then
+          problem "$rel: missing bundled framework for $dep"
+        fi
+        ;;
+    esac
   done < <(otool -L "$f" | tail -n +2 | sed -E 's/^[[:space:]]*//; s/ \(compatibility.*$//')
   # The library's own install name.
   id=$(otool -D "$f" | tail -n +2 | head -n1 || true)
@@ -69,6 +76,9 @@ while IFS= read -r -d '' entry; do
     *) problem "unexpected entry in Contents: $(basename "$entry")" ;;
   esac
 done < <(find "$app/Contents" -mindepth 1 -maxdepth 1 -print0)
+while IFS= read -r -d '' link; do
+  [[ -e "$link" ]] || problem "dangling symlink: $link -> $(readlink "$link")"
+done < <(find "$app/Contents" -type l -print0)
 if ! codesign --verify --deep --strict "$app" 2>/dev/null; then
   problem "ad-hoc signature does not verify"
 fi

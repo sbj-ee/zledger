@@ -18,6 +18,9 @@ if(ZLEDGER_PKG_CONFIG)
   execute_process(COMMAND "${ZLEDGER_PKG_CONFIG}" --variable=libdir libsodium
     OUTPUT_VARIABLE ZLEDGER_SODIUM_LIBDIR OUTPUT_STRIP_TRAILING_WHITESPACE)
 endif()
+execute_process(COMMAND "${_qmake}" -query QT_INSTALL_LIBS
+  OUTPUT_VARIABLE ZLEDGER_QT_LIBS OUTPUT_STRIP_TRAILING_WHITESPACE)
+set(ZLEDGER_FINISH_BUNDLE "${CMAKE_CURRENT_SOURCE_DIR}/scripts/finish-macos-bundle.py")
 set(ZLEDGER_CHECK_BUNDLE "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-macos-bundle.sh")
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MacDeploy.cmake.in"
                "${CMAKE_CURRENT_BINARY_DIR}/MacDeploy.cmake" @ONLY)

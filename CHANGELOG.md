@@ -4,6 +4,30 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.6] — 2026-12-29
+
+Based on the updater cleanup from [#11](https://github.com/sbj-ee/zledger/pull/11).
+
+### Fixed
+
+- Updater cleanup keeps verified update packages, marked with
+  `.zledger-keep`, so the user can still install them later. Older kept
+  packages are removed only after a newer verified package has been saved.
+- Updater cleanup never follows or removes symlinks and deletes only update
+  directories directly inside the temporary directory.
+- `Updater::setTargetForTests()` now sets `m_targetSet` so the update dialog
+  uses the overridden target in tests.
+
+### Added
+
+- Stale unverified `zledger-update-*` temporary directories older than 24 hours
+  are cleaned up at startup and before a download.
+
+### Removed
+
+- Removed unreachable skipped-version branch in `Updater::onCheckFinished()`,
+  unused `UpdateDownloader::m_targetSet`, and unused `YahooChartProvider::m_nam`.
+
 ## [0.3.5] — 2026-12-29
 
 ### Fixed

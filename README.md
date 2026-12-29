@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.3.5** — quote refresh keeps holdings after stock splits, locking cancels quote fetches, and brokerage fields have clearer hints.
+**0.3.6** — updater cleanup keeps verified update packages and never follows symlinks.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps

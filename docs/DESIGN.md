@@ -29,7 +29,7 @@ Importing entries (CSV or OFX) is not on the roadmap; Stephen decided it is not
 needed.
 
 
-Version 0.3.5. Status of each item: **Spec** is from Stephen's
+Version 0.3.6. Status of each item: **Spec** is from Stephen's
 sketch, **Decided** is a later decision by Stephen, **Proposal** is a
 suggestion (from Chief of Staff or this design) that Stephen has not confirmed.
 
@@ -384,6 +384,27 @@ an unsigned release. The environment requires Stephen's approval and accepts onl
   sudo or pkexec itself.
 - macOS: open the verified DMG so zledger.app can be dragged to Applications,
   matching zwriter.
+
+### Temporary update files
+
+The updater cleans temporary files at startup (even if startup update checks are
+off) and before starting a download. It removes unverified
+`zledger-update-*` directories that are at least 24 hours old, and it never
+removes the active download.
+
+After a download passes verification, the updater keeps its directory for the
+user to install and writes a `.zledger-keep` marker containing the version, file
+name, and time. Startup and pre-download cleanup skip every directory with this
+marker, regardless of age. Only after a new verified package has been saved and
+marked does the updater remove earlier kept packages whose version is the same
+or older, leaving the newest verified package. A failed download or a failure to
+write the new marker deletes no kept packages. Downloading an older version does
+not delete a newer kept package.
+
+Cleanup lists directories with `QDir::NoSymLinks` and skips any symlink without
+following or removing it. Before deleting a directory, it confirms that the
+resolved canonical path is directly inside the canonical temporary directory.
+Nested symlinks are removed as links only; their targets are not touched.
 
 ### Release assets
 

@@ -66,10 +66,10 @@ zterminal). The version lives in `project(zledger VERSION ...)` and the
 `VERSION` file; `scripts/check-version.sh` and
 `scripts/check-version-increase.sh` follow zterminal. CI mirrors the family:
 version consistency, version increase on pull requests, Linux amd64,
-ASan + UBSan, macOS arm64. The release workflow builds the .deb and .dmg and
-signs `SHA256SUMS` with minisign. No release, tag or signing key exists.
+ASan + UBSan, macOS arm64, and macOS Intel. The release workflow builds the .deb and .dmg and
+signs `SHA256SUMS` with minisign. The first-release signing key exists; no release or tag exists yet.
 
-Targets: Linux amd64 and macOS Apple Silicon, like ztodo.
+Targets: Linux amd64 and macOS (Apple Silicon and Intel).
 
 ## Storage
 
@@ -234,9 +234,8 @@ memory, and the file on disk is replaced atomically with ciphertext.
 
 ## Update mechanism
 
-Implemented in 0.3.0, following the zwriter updater. No signing key has been
-created, and no release has been published. Creating a minisign key and
-publishing a release both need Stephen's yes.
+Implemented in 0.3.0, following the zwriter updater. No release has been published.
+Publishing a release needs Stephen's yes.
 
 ### Check for updates
 
@@ -269,7 +268,7 @@ The signed `SHA256SUMS`, `SHA256SUMS.minisig`, and the selected package are
 downloaded to a temporary directory. The minisign signature is checked with
 libsodium against the public key embedded at build time
 (from `packaging/minisign.pub`, or overridden by `ZLEDGER_UPDATE_PUBLIC_KEY`).
-No key exists yet, so neither is configured. With no key configured, the updater refuses to install and says so.
+With no key configured, the updater refuses to install and says so.
 The package hash must match the signed `SHA256SUMS`. A missing signature, a bad
 signature, or a hash mismatch stops the install.
 
@@ -278,15 +277,15 @@ See "Release signing" below for how `SHA256SUMS` is signed.
 ### Release signing
 
 zledger has its own minisign key, as zproject and GitMgr each have their own.
-The signing key is created only when Stephen approves the first zledger release,
-and the secret key is never printed. The public key is committed as
+Stephen approved creating this key for the first zledger release on 2026-12-28.
+The secret key is never printed. The key ID is `59D6A54D8885181B`. The public key is committed as
 `packaging/minisign.pub` and embedded in builds.
 
 The publish job runs in zledger's GitHub `release` environment
 (`environment: release`). That environment holds `MINISIGN_SECRET_KEY` (the
 whole secret key file) and `MINISIGN_PASSWORD`. Before publishing, the job
 verifies the signature against `packaging/minisign.pub` and refuses to publish
-an unsigned release. This change creates neither the key nor the environment.
+an unsigned release. The environment requires Stephen's approval and accepts only `v*` tags.
 
 ### Install
 

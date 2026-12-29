@@ -3,9 +3,9 @@
 # .dmg, write SHA256SUMS, sign it with minisign (SHA256SUMS.minisig) and create
 # the GitHub Release.
 #
-# zledger has no release yet. Its own minisign key is created only when
-# Stephen approves the first zledger release, and the secret key is never
-# printed. The publish job refuses to publish an unsigned release.
+# zledger has no release yet. Its own minisign key was created with Stephen's
+# approval for the first zledger release; the secret key is never printed.
+# The publish job refuses to publish an unsigned release.
 name: Release
 
 on:

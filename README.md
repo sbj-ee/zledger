@@ -10,7 +10,7 @@
 **0.3.0** — updater, not released.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS (Apple
-Silicon), built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
+Silicon and Intel), built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
 bank and brokerage accounts in one encrypted local file and shows a read-only
 summary of every account's value and the grand total. Brokerage values use
 live quotes.
@@ -56,11 +56,29 @@ opens the disk image so zledger.app can be dragged to Applications.
 
 ### Update signing
 
-zledger has its own minisign key, separate from other apps. The signing key is
-created only when Stephen approves the first zledger release, and the secret key
+zledger has its own minisign key, separate from other apps. The signing key was
+created with Stephen's approval for the first zledger release. The secret key
 is never printed. The publish job uses the `MINISIGN_SECRET_KEY` and
 `MINISIGN_PASSWORD` secrets from zledger's GitHub `release` environment. The
-public key will be committed as `packaging/minisign.pub`.
+public key is committed as `packaging/minisign.pub` and embedded in builds.
+
+## Verifying releases
+
+Download the package, `SHA256SUMS`, and `SHA256SUMS.minisig` from the same
+release. zledger's minisign key ID is `59D6A54D8885181B`.
+Public key:
+
+```
+RWQbGIWITaXWWcnz2W6iqyrRGwx+y4uw/iq1dYBEqZ7c69bPEE+jWIlB
+```
+
+```sh
+minisign -V -P RWQbGIWITaXWWcnz2W6iqyrRGwx+y4uw/iq1dYBEqZ7c69bPEE+jWIlB -m SHA256SUMS -x SHA256SUMS.minisig
+```
+
+After the signature verifies, check the downloaded package's SHA-256 against
+its entry in `SHA256SUMS`. On Linux, you can check all downloaded packages
+with `sha256sum -c --ignore-missing SHA256SUMS`.
 
 ## Features in the scaffold
 
@@ -124,16 +142,15 @@ regenerate the PNG and macOS ICNS files.
 
 ## Continuous integration
 
-The macOS arm64 CI job is manual-only for now; pull requests and pushes to
-`main` run only the Linux and version checks. To run CI including macOS, open
-the **Actions** tab on GitHub, select **CI**, and choose **Run workflow**, or run:
+Every pull request and every push to `main` runs the version checks, the Linux
+and Linux ASan + UBSan builds, and macOS builds on Apple Silicon (`macos-15`)
+and Intel (`macos-15-intel`). Both macOS jobs run the tests and build a DMG.
+CI can also be started manually from the **Actions** tab on GitHub by selecting
+**CI** and choosing **Run workflow**, or by running:
 
 ```sh
 gh workflow run ci.yml -R sbj-ee/zledger --ref main
 ```
-
-GitHub makes manual runs available only after the workflow file is on the
-default branch.
 
 ## Version bumps
 

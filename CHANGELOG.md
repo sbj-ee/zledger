@@ -16,9 +16,14 @@ All notable changes to zledger are documented here. The format follows
   install when no signing key is configured or the matching package is missing.
 - The release workflow builds Linux amd64, macOS arm64, and macOS Intel, and
   checks that every expected asset is present before publishing.
-- Release signing uses a minisign key dedicated to zledger, stored in the
-  GitHub `release` environment. The key will be created only when Stephen
-  approves the first zledger release, and the secret key is never printed.
+- Release signing uses a minisign key dedicated to zledger (key ID `59D6A54D8885181B`),
+  stored in the GitHub `release` environment. The public key is embedded in
+  builds, and the secret key is never printed.
+
+### Changed
+
+- CI runs on every pull request and push to `main` for both macOS Apple Silicon
+  and macOS Intel, building and testing each and packaging a DMG.
 
 ## [0.2.0] — 2026-12-28
 

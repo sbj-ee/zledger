@@ -20,6 +20,7 @@
 #include <sodium.h>
 
 #include "version.hpp"
+#include "update_signing_key.hpp"
 
 using namespace zledger;
 
@@ -329,6 +330,24 @@ private slots:
     QVERIFY(spy.wait(3000));
     QCOMPARE(spy.first().at(0).toBool(), false);
     QCOMPARE(spy.first().at(2).toString(), QStringLiteral("zledger v0.3.0 has no build for macOS x86_64."));
+  }
+
+  void embeddedPublicKeyMatchesRepository() {
+    // The test override does not affect the compiled-in key.
+    const QString embedded = QString::fromLatin1(kUpdateSigningPublicKey);
+    QFile file(QStringLiteral(ZLEDGER_SOURCE_DIR "/packaging/minisign.pub"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QList<QByteArray> lines = file.readAll().split('\n');
+    QVERIFY(lines.size() >= 2);
+    QCOMPARE(embedded, QString::fromLatin1(lines.at(1).trimmed()));
+    QCOMPARE(embedded, QStringLiteral("RWQbGIWITaXWWcnz2W6iqyrRGwx+y4uw/iq1dYBEqZ7c69bPEE+jWIlB"));
+    const auto parsed = MinisignPublicKey::parse(embedded);
+    QVERIFY(parsed.has_value());
+
+    TestSigner signer;
+    setUpdateSigningPublicKeyForTests(signer.publicKeyBase64());
+    QCOMPARE(updateSigningPublicKey(), signer.publicKeyBase64());
+    QVERIFY(updateSigningPublicKey() != embedded);
   }
 
   void noPublicKeyConfigured() {

@@ -40,9 +40,8 @@ include(cmake/CompilerWarnings.cmake)
 
 set(ZLEDGER_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
-# No minisign public key exists yet. Once one does, commit it as
-# packaging/minisign.pub so every build embeds the same key that verifies
-# published releases. With no key, the updater refuses to install a download.
+# The public key is committed as packaging/minisign.pub so every build embeds
+# the same key that verifies published releases. With no key, the updater refuses to install a download.
 set(ZLEDGER_UPDATE_PUBLIC_KEY "" CACHE STRING
     "Override for the minisign public key; empty uses packaging/minisign.pub when present")
 set(ZLEDGER_EMBEDDED_UPDATE_PUBLIC_KEY "${ZLEDGER_UPDATE_PUBLIC_KEY}")

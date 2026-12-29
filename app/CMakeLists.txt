@@ -4,6 +4,8 @@ add_executable(zledger
   AppController.hpp
   AuthDialogs.cpp
   AuthDialogs.hpp
+  Theme.cpp
+  Theme.hpp
   MainWindow.cpp
   MainWindow.hpp
 )

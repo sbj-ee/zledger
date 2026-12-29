@@ -2,6 +2,7 @@
 
 #include "Database.hpp"
 #include "QuoteService.hpp"
+#include "Theme.hpp"
 #include "Valuation.hpp"
 
 #include <QMainWindow>
@@ -46,9 +47,5 @@ private:
   QLabel *m_total = nullptr;
   QLabel *m_quoteStatus = nullptr;
 };
-
-// Page colors (proposal; Stephen asked only that the two types differ).
-inline constexpr const char *kBankColor = "#e3f0fb";      // light blue
-inline constexpr const char *kBrokerageColor = "#e6f4e6"; // light green
 
 } // namespace zledger

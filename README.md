@@ -8,6 +8,9 @@ bank and brokerage accounts in one local SQLite file and shows a read-only
 summary of every account's value and the grand total. Brokerage values use
 live quotes.
 
+The visual theme is inspired by Ledger A, the small personal ledger John D.
+Rockefeller began in 1855 while working as a teenage clerk.
+
 ## Status
 
 Early scaffold (0.1.0). The sign-in gate, storage schema, valuation, quote
@@ -28,7 +31,7 @@ account management and settings screens come next. See
 - **Summary screen.** Each account's current value and the grand total.
   Nothing on this screen can be edited.
 - **Account screens.** One page per account, reached from the sidebar. Bank
-  pages are light blue and brokerage pages light green. Bank rows show date,
+  pages have muted blue accents and brokerage pages muted green accents. Bank rows show date,
   type, number, description, amount, cleared/reconciled, notes and a running
   balance. Brokerage rows show date, type, description, symbol, shares, cost
   basis and notes.

@@ -1,5 +1,6 @@
 #include "AppController.hpp"
 #include "Database.hpp"
+#include "Theme.hpp"
 #include "YahooChartProvider.hpp"
 
 #include <QApplication>
@@ -24,6 +25,7 @@ int main(int argc, char *argv[]) {
                               QStringLiteral("path"));
   parser.addOption(dbOption);
   parser.process(app);
+  theme::apply(app);
 
   Database db;
   const QString path = parser.isSet(dbOption) ? parser.value(dbOption) : Database::defaultPath();

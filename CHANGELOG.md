@@ -21,6 +21,9 @@ All notable changes to zledger are documented here. The format follows
   chart provider (the keyless source EquityTracker uses through yfinance),
   with an on-disk quote cache, daily price history, forward-fill of missing
   quotes, mid-history gap backfill, and offline fallback marked "stale as of".
+- Classic bookkeeping visual theme inspired by Ledger A: cream paper, ruled
+  lines, serif font, red ink for negative amounts, and muted account-type
+  accents, applied to all screens and sign-in dialogs.
 - Design document: docs/DESIGN.md.
 - CI workflows (version checks, Linux amd64, ASan + UBSan, macOS arm64) and a
   release workflow with minisign-signed checksums. Nothing is released yet.

@@ -1,7 +1,9 @@
 #include "Database.hpp"
 #include "FakeQuoteProvider.hpp"
 #include "MainWindow.hpp"
+#include "AuthDialogs.hpp"
 #include "QuoteService.hpp"
+#include "Theme.hpp"
 
 #include <QLabel>
 #include <QListWidget>
@@ -47,14 +49,78 @@ private slots:
     auto *brok = w.pages()->widget(2);
     QCOMPARE(bank->objectName(), QStringLiteral("bankPage"));
     QCOMPARE(brok->objectName(), QStringLiteral("brokeragePage"));
-    QVERIFY(bank->styleSheet() != brok->styleSheet());
-    QVERIFY(bank->styleSheet().contains(QLatin1String(kBankColor)));
-    QVERIFY(brok->styleSheet().contains(QLatin1String(kBrokerageColor)));
+    auto *bankHeader = bank->findChild<QLabel *>(QStringLiteral("accountHeader"));
+    auto *brokHeader = brok->findChild<QLabel *>(QStringLiteral("accountHeader"));
+    QVERIFY(bankHeader && brokHeader);
+    QCOMPARE(bankHeader->property("accountType").toString(), QStringLiteral("bank"));
+    QCOMPARE(brokHeader->property("accountType").toString(), QStringLiteral("brokerage"));
+    QVERIFY(theme::accountAccent(true) != theme::accountAccent(false));
+    QCOMPARE(w.summaryTable()->item(0, 1)->background().color(), QColor(QLatin1String(kBankColor)));
+    QCOMPARE(w.summaryTable()->item(1, 1)->background().color(), QColor(QLatin1String(kBrokerageColor)));
 
     w.sidebar()->setCurrentRow(2);
     QCOMPARE(w.pages()->currentIndex(), 2);
     w.showSummary();
     QCOMPARE(w.pages()->currentIndex(), 0);
+  }
+  void amountInk_data() {
+    QTest::addColumn<qint64>("amount");
+    QTest::addColumn<QColor>("expected");
+    QTest::newRow("negative") << qint64(-2599) << QColor("#a62922");
+    QTest::newRow("positive") << qint64(2500) << QColor("#2b2721");
+    QTest::newRow("zero") << qint64(0) << QColor("#2b2721");
+  }
+
+  void amountInk() {
+    QFETCH(qint64, amount);
+    QFETCH(QColor, expected);
+    QCOMPARE(theme::ink(amount), expected);
+    QVERIFY(theme::amountHtml(amount).contains(expected.name()));
+
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 0, 0});
+    BankEntry e;
+    e.accountId = *id;
+    e.date = QDate(2026, 3, 2);
+    e.amount = amount;
+    QVERIFY(db.addBankEntry(e));
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *summary = w.summaryTable();
+    QCOMPARE(summary->item(0, 2)->foreground().color(), expected);
+    auto *table = w.pages()->widget(1)->findChild<QTableWidget *>();
+    QVERIFY(table);
+    QCOMPARE(table->item(0, 4)->foreground().color(), expected);
+    QCOMPARE(table->item(0, 7)->foreground().color(), expected);
+    QCOMPARE(w.summaryTotal()->property("negative").toBool(), amount < 0);
+
+    // The delegate itself draws the amount in the expected ink, even selected.
+    summary->selectRow(0);
+    QTest::qWait(20);
+    const QImage img = summary->viewport()->grab().toImage();
+    const QRect cell = summary->visualItemRect(summary->item(0, 2));
+    int matches = 0;
+    for (int y = cell.top(); y <= cell.bottom(); ++y)
+      for (int x = cell.left() + 6; x < cell.right(); ++x)
+        if (img.pixelColor(x, y) == expected)
+          ++matches;
+    QVERIFY2(matches > 0, "amount was not painted in the expected ink");
+  }
+
+  void dialogsUseTheme() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    AuthManager auth(db);
+    SetupDialog setup(auth);
+    LoginDialog login(auth);
+    for (QDialog *d : {static_cast<QDialog *>(&setup), static_cast<QDialog *>(&login)}) {
+      QCOMPARE(d->styleSheet(), theme::styleSheet());
+      QCOMPARE(d->palette().color(QPalette::Window), QColor("#f6efdc"));
+    }
   }
 };
 

@@ -11,13 +11,25 @@ suggestion (from Chief of Staff or this design) that Stephen has not confirmed.
   has editing disabled and every cell is non-editable.
 - **Account screens (Spec).** One page per account, reached from the sidebar.
   Each account is a bank or brokerage account, and the two types use
-  different colors (Spec). The scaffold uses light blue for bank and light
-  green for brokerage; the exact colors are a Proposal.
+  different colors (Spec). The scaffold uses muted blue accents for bank and
+  muted green accents for brokerage.
 - **Bank account (Spec).** Name and starting balance. Entries: date, type,
   number, description, amount, cleared/reconciled, notes.
 - **Brokerage account (Spec).** Name and starting balance. Entries: date,
   type (buy/sell/div), description, symbol, shares, cost basis, notes.
 - **Brokerage values on the summary use live quotes (Decided).**
+
+## Visual theme
+
+The look is inspired by Ledger A, the personal ledger John D. Rockefeller began
+in 1855 as a young clerk in Cleveland
+([Rockefeller Archive Center](https://www.empireadc.org/search/catalog/nnttr_fa002_3894cc5f1f1c5df8d93faa8c71574847)).
+A central theme (\`app/Theme.cpp\`) applies cream paper, a serif font chosen from
+a fallback chain of installed fonts (no font is bundled), faint ruled table
+lines and a faint red margin rule to the summary, account pages, and the
+sign-in and setup dialogs. A table delegate draws negative amounts in red ink
+and positive amounts in black ink. Muted blue (bank) and muted green
+(brokerage) appear only as accents: header bands and side stripes.
 
 ## Stack
 

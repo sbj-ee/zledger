@@ -1,4 +1,5 @@
 #include "AuthDialogs.hpp"
+#include "Theme.hpp"
 
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -11,6 +12,8 @@
 namespace zledger {
 
 SetupDialog::SetupDialog(AuthManager &auth, QWidget *parent) : QDialog(parent), m_auth(auth) {
+  theme::apply(this);
+  setMinimumWidth(420);
   setWindowTitle(QStringLiteral("zledger — Set Up"));
   setModal(true);
   auto *layout = new QVBoxLayout(this);
@@ -58,6 +61,8 @@ void SetupDialog::submit() {
 }
 
 LoginDialog::LoginDialog(AuthManager &auth, QWidget *parent) : QDialog(parent), m_auth(auth) {
+  theme::apply(this);
+  setMinimumWidth(420);
   setWindowTitle(QStringLiteral("zledger — Sign In"));
   setModal(true);
   auto *layout = new QVBoxLayout(this);

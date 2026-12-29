@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Check that zledger.app is self-contained, so it launches on a Mac without
 # Homebrew or a Qt install.
-#   usage: scripts/check-macos-bundle.sh path/to/zledger.app [arm64|x86_64]
+#   usage: scripts/check-macos-bundle.sh path/to/zledger.app [arm64|x86_64] [expected-version]
+# The expected version defaults to the repository VERSION file.
 #
 # Every Mach-O file (main binary, frameworks, dylibs, plugins) is checked:
 #   - each linked library, its own install name, and each LC_RPATH must be
@@ -38,6 +39,60 @@ check_ref() { # file kind reference
     problem "$1: $2 $3"
   fi
 }
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+default_version() { tr -d '[:space:]' < "$script_dir/../VERSION"; }
+
+# Print one string value from a plist. macOS has plutil; Linux tests use Python.
+plist_value() { # plist key
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -extract "$2" raw -expect string -o - "$1" 2>/dev/null
+  else
+    python3 - "$1" "$2" 2>/dev/null <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    data = plistlib.load(f)
+value = data.get(sys.argv[2]) if isinstance(data, dict) else None
+if not isinstance(value, str):
+    sys.exit(1)
+print(value)
+PY
+  fi
+}
+
+check_plist() { # app expected-version
+  local plist="$1/Contents/Info.plist" expected="$2" key value
+  if [[ -z "$expected" ]]; then
+    problem "no expected version for Info.plist"
+  fi
+  if [[ ! -f "$plist" ]]; then
+    problem "missing Contents/Info.plist"
+    return 0
+  fi
+  for key in CFBundleName CFBundleIdentifier CFBundleExecutable CFBundleShortVersionString CFBundleVersion; do
+    if ! value=$(plist_value "$plist" "$key"); then
+      problem "Contents/Info.plist: $key is missing or not a string"
+      continue
+    fi
+    echo "check-macos-bundle: Info.plist $key=$value"
+    if [[ ! "$value" =~ [^[:space:]] ]]; then
+      problem "Contents/Info.plist: $key is blank"
+    elif [[ "$key" == CFBundleShortVersionString && "$value" != "$expected" ]]; then
+      problem "Contents/Info.plist: CFBundleShortVersionString is $value, expected $expected"
+    elif [[ "$key" == CFBundleExecutable && ! -x "$1/Contents/MacOS/$value" ]]; then
+      problem "Contents/Info.plist: CFBundleExecutable $value does not name an executable in the bundle"
+    fi
+  done
+}
+
+# Test and pre-signing entry point: check only the bundle metadata.
+if [[ "${1:-}" == --check-plist ]]; then
+  plist_app="${2:?usage: check-macos-bundle.sh --check-plist path/to/zledger.app [expected-version]}"
+  if (( $# >= 3 )); then plist_version="$3"; else plist_version="$(default_version)"; fi
+  check_plist "$plist_app" "$plist_version"
+  (( hits == 0 )) || exit 1
+  exit 0
+fi
 
 # Test entry point: check saved otool output without otool or a Mac.
 if [[ "${1:-}" == --parse-otool ]]; then
@@ -169,6 +224,9 @@ for sub in ("PlugIns", "Frameworks"):
             print(f"symlink points outside the app: {p.relative_to(app)} -> {os.readlink(p)}")
 PY
 )
+if (( $# >= 3 )); then expected_version="$3"; else expected_version="$(default_version)"; fi
+check_plist "$app" "$expected_version"
+
 if ! codesign --verify --deep --strict "$app" 2>/dev/null; then
   problem "ad-hoc signature does not verify"
 fi

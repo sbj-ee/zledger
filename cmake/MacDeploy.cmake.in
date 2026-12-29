@@ -185,7 +185,10 @@ foreach(_entry IN LISTS _top _hidden)
 endforeach()
 message(STATUS "zledger deploy: Contents entries: ${_top}")
 
+# Verify the bundle metadata before the final signature seals Info.plist.
+_run(bash "@ZLEDGER_CHECK_BUNDLE@" --check-plist "${_app}" "@PROJECT_VERSION@")
+
 message(STATUS "zledger deploy: ad-hoc codesign")
 _run(codesign --force --deep -s - "${_app}")
 _run(codesign --verify --deep --strict --verbose=2 "${_app}")
-_run(bash "@ZLEDGER_CHECK_BUNDLE@" "${_app}" arm64)
+_run(bash "@ZLEDGER_CHECK_BUNDLE@" "${_app}" arm64 "@PROJECT_VERSION@")

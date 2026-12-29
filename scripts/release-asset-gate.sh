@@ -9,11 +9,12 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 
 check_mac() {
-  bash "$here/check-macos-dmg.sh" "$1" 10485760 arm64
+  local expected="${2:-$(tr -d '[:space:]' < "$here/../VERSION")}"
+  bash "$here/check-macos-dmg.sh" "$1" 10485760 arm64 "$expected"
 }
 
 if [[ "${1:-}" == --macos ]]; then
-  check_mac "${2:?usage: release-asset-gate.sh --macos path/to/zledger.dmg}"
+  check_mac "${2:?usage: release-asset-gate.sh --macos path/to/zledger.dmg}" "$(tr -d '[:space:]' < "$here/../VERSION")"
   exit 0
 fi
 
@@ -43,5 +44,5 @@ fi
 
 "$here/check-release-assets.sh" || fail=1
 [[ "$fail" == 0 ]] || exit 1
-check_mac "$dist/$mac"
+check_mac "$dist/$mac" "$version"
 echo "release-asset-gate: OK (both packages and the macOS bundle)"

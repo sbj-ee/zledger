@@ -15,6 +15,8 @@ All notable changes to zledger are documented here. The format follows
   instead of blocking up to the 15-second network timeout.
 - The Summary `"No quotes yet"` tooltip now includes refresh failure details
   when holdings have never received a market quote.
+- The macOS app bundle's Info.plist now contains the app name, bundle
+  identifier, and version, and the bundle check fails if these are missing.
 
 ### Changed
 

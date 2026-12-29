@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mount a zledger DMG read-only and check the app inside it.
-#   usage: scripts/check-macos-dmg.sh path/to/zledger.dmg [min-size-bytes] [arm64]
+#   usage: scripts/check-macos-dmg.sh path/to/zledger.dmg [min-size-bytes] [arm64] [expected-version]
 # The architecture is inferred from the DMG name when it is not passed in.
 # Fails if the DMG is smaller than min-size-bytes (default 10 MiB: the
 # unbundled 0.3.0 DMGs were about 320 KB), if zledger.app is missing, or if
@@ -52,7 +52,8 @@ echo "check-macos-dmg: architecture: $(lipo -archs "$mnt/zledger.app/Contents/Ma
 work=$(mktemp -d "${TMPDIR:-/tmp}/zledger-app.XXXXXX")
 trap 'cleanup; rm -rf "$work"' EXIT
 cp -R "$mnt/zledger.app" "$work/"
-bash "$here/check-macos-bundle.sh" "$work/zledger.app" "$arch"
+version="${4:-$(tr -d '[:space:]' < "$here/../VERSION")}"
+bash "$here/check-macos-bundle.sh" "$work/zledger.app" "$arch" "$version"
 
 archs=$(lipo -archs "$work/zledger.app/Contents/MacOS/zledger")
 host=$(uname -m)

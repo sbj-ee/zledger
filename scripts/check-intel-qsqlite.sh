@@ -15,7 +15,17 @@ text_hash() { otool -s __TEXT __text "$1" | tail -n +3 | shasum -a 256 | cut -d'
 
 mnt=$(mktemp -d "${TMPDIR:-/tmp}/zledger-intel.XXXXXX")
 trap 'hdiutil detach "$mnt" -quiet || true; rmdir "$mnt" 2>/dev/null || true' EXIT
-hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null
+# Hosted Mac runners occasionally fail to attach a disk image; retry briefly.
+attached=0
+for attempt in 1 2 3; do
+  if hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$dmg" </dev/null >/dev/null; then
+    attached=1
+    break
+  fi
+  echo "Could not attach $dmg (attempt $attempt of 3)" >&2
+  sleep 3
+done
+[[ "$attached" == 1 ]] || { echo "Could not attach $dmg" >&2; exit 1; }
 bundled="$mnt/zledger.app/Contents/PlugIns/sqldrivers/libqsqlite.dylib"
 [[ -f "$bundled" ]] || { echo "check-intel-qsqlite: bundled qsqlite driver missing" >&2; exit 1; }
 

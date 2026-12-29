@@ -18,6 +18,8 @@ All notable changes to zledger are documented here. The format follows
 - The macOS bundles keep only the SQLite driver and drop the other SQL drivers,
   which depend on external database libraries. The app is signed once, after
   all changes to the bundle.
+- The macOS DMGs no longer show a license-agreement prompt when mounted, as
+  with zwriter.
 - The macOS Intel DMG bundles the rebuilt SQLite driver, and a check confirms
   the bundled driver is that rebuilt one.
 

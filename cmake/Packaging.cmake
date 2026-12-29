@@ -34,6 +34,9 @@ if(UNIX AND NOT APPLE)
   set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
 elseif(APPLE)
   set(CPACK_GENERATOR "DragNDrop")
+  # No license-agreement prompt when the DMG is mounted, as in zwriter.
+  # With the prompt, a noninteractive hdiutil attach is canceled.
+  set(CPACK_DMG_SLA_USE_RESOURCE_FILE_LICENSE OFF)
   set(CPACK_PACKAGE_FILE_NAME "zledger-${PROJECT_VERSION}-Darwin")
   install(TARGETS zledger BUNDLE DESTINATION .)
   # macdeployqt and the bundle fixes run on the staged zledger.app (zwriter approach).

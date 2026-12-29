@@ -221,15 +221,29 @@ jobs:
       # /usr/local, or Qt install paths, cocoa and qsqlite plugins present,
       # valid ad-hoc signature, and a size well above the unbundled ~320 KB.
       - name: Check the macOS arm64 DMG contents
-        run: scripts/check-macos-dmg.sh dist/zledger-release-macos/zledger-${version}-Darwin.dmg
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          scripts/check-macos-dmg.sh dist/zledger-release-macos/zledger-${version}-Darwin.dmg
 
       - name: Check the macOS Intel DMG contents
         run: |
           set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
           dmg=dist/zledger-release-macos-intel/zledger-${version}-Darwin-x86_64.dmg
           scripts/check-macos-dmg.sh "$dmg"
           mnt=$(mktemp -d)
-          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null
+          # Hosted Mac runners occasionally fail to attach a disk image; retry briefly.
+          attached=0
+          for attempt in 1 2 3; do
+            if hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$dmg" </dev/null >/dev/null; then
+              attached=1
+              break
+            fi
+            echo "Could not attach $dmg (attempt $attempt of 3)" >&2
+            sleep 3
+          done
+          [[ "$attached" == 1 ]] || { echo "Could not attach $dmg" >&2; exit 1; }
           trap 'hdiutil detach "$mnt" -quiet || true' EXIT
           archs=$(lipo -archs "$mnt/zledger.app/Contents/MacOS/zledger")
           echo "Intel DMG architecture: $archs"

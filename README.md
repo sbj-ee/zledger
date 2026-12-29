@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.2.0** — account and entry editing, not released.
+**0.3.0** — updater, not released.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS (Apple
 Silicon), built with C++20 and Qt 6 Widgets like the other z-apps. It keeps

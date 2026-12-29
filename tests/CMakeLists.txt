@@ -18,7 +18,7 @@ zledger_test(tst_auth)
 zledger_test(tst_encryption)
 zledger_test(tst_ui Qt6::Widgets)
 target_include_directories(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app)
-target_sources(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app/MainWindow.cpp ${CMAKE_SOURCE_DIR}/app/MainWindow.hpp)
+target_sources(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app/MainWindow.cpp ${CMAKE_SOURCE_DIR}/app/MainWindow.hpp ${CMAKE_SOURCE_DIR}/app/Editors.cpp ${CMAKE_SOURCE_DIR}/app/Editors.hpp)
 target_sources(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app/Theme.cpp ${CMAKE_SOURCE_DIR}/app/Theme.hpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.cpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.hpp)
 
 set(ZLEDGER_TEST_ICONS "")

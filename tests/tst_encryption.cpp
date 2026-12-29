@@ -221,6 +221,44 @@ private slots:
     QVERIFY(!other.isOpen());
     QVERIFY(db.isOpen());
   }
+
+  void editsPersistEncrypted() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("ledger.sqlite");
+    qint64 accountId = 0;
+    {
+      Database db;
+      create(db, path);
+      const auto id = db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 1000, 0});
+      QVERIFY(id);
+      accountId = *id;
+      BankEntry e;
+      e.accountId = accountId;
+      e.date = QDate(2026, 5, 1);
+      e.description = QStringLiteral("SYNTHETIC-ACCOUNT-MARKER-ACME");
+      e.amount = 250;
+      const auto entryId = db.addBankEntry(e);
+      QVERIFY(entryId);
+      e.id = *entryId;
+      e.amount = 400;
+      e.cleared = true;
+      QVERIFY(db.updateBankEntry(e));
+      QVERIFY(db.setBankEntryFlags(*entryId, true, true));
+      Account a = *db.account(accountId);
+      a.name = QStringLiteral("Sample Checking Edited");
+      QVERIFY(db.updateAccount(a));
+      db.close();
+    }
+    checkNoPlaintext(dir.path());
+    Database db;
+    QVERIFY(db.unlockEncrypted(path, kPassword));
+    QCOMPARE(db.account(accountId)->name, QStringLiteral("Sample Checking Edited"));
+    const auto rows = db.bankEntries(accountId);
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.first().amount, 400);
+    QVERIFY(rows.first().cleared);
+    QVERIFY(rows.first().reconciled);
+  }
 };
 
 QTEST_GUILESS_MAIN(TstEncryption)

@@ -6,22 +6,25 @@
 #include "Valuation.hpp"
 
 #include <QMainWindow>
+#include <QStringList>
 
 class QAction;
 class QLabel;
 class QListWidget;
 class QStackedWidget;
 class QTableWidget;
+class QThread;
 
 namespace zledger {
 
 // One window: a read-only Summary page (the main screen) and one page per
-// account, reached from the sidebar. Bank and brokerage pages use different
-// colors.
+// account, reached from the sidebar. Accounts and entries are edited from
+// the Account and Entry menus and the toolbar.
 class MainWindow : public QMainWindow {
   Q_OBJECT
 public:
   MainWindow(Database &db, QuoteService &quotes, QWidget *parent = nullptr);
+  ~MainWindow() override;
 
   void refresh();
   void showSummary();
@@ -32,16 +35,35 @@ public:
   QTableWidget *summaryTable() const { return m_summaryTable; }
   QLabel *summaryTotal() const { return m_total; }
   QListWidget *sidebar() const { return m_sidebar; }
+  QLabel *emptyHint() const { return m_emptyHint; }
+
+  void newAccount();
+  void editAccount();
+  void deleteAccount();
+  void newEntry();
+  void editEntry();
+  void deleteEntry();
+
+  // Fetches quotes for symbols on a worker thread. Results are stored on the
+  // UI thread through the quote cache. Failures keep the cached price.
+  void fetchSymbolsAsync(const QStringList &symbols);
+  bool quoteFetchRunning() const { return m_fetchRunning; }
 
 signals:
   void lockRequested();
+  void quoteFetchFinished();
 
 private:
   void moveSelected(int direction);
   qint64 selectedAccount() const;
   void updateMoveActions();
+  void updateEditActions();
   QWidget *buildSummaryPage();
   QWidget *buildAccountPage(const Account &a);
+  QTableWidget *currentEntryTable() const;
+  qint64 selectedEntryId() const;
+  void toggleBankFlag(QTableWidget *table, int row, int column);
+  void startNextFetch();
 
   Database &m_db;
   QuoteService &m_quotes;
@@ -50,8 +72,18 @@ private:
   QTableWidget *m_summaryTable = nullptr;
   QLabel *m_total = nullptr;
   QLabel *m_quoteStatus = nullptr;
+  QLabel *m_emptyHint = nullptr;
   QAction *m_moveUp = nullptr;
   QAction *m_moveDown = nullptr;
+  QAction *m_editAccount = nullptr;
+  QAction *m_deleteAccount = nullptr;
+  QAction *m_newEntry = nullptr;
+  QAction *m_editEntry = nullptr;
+  QAction *m_deleteEntry = nullptr;
+  bool m_loading = false;
+  bool m_fetchRunning = false;
+  QStringList m_fetchQueue;
+  QThread *m_fetchThread = nullptr;
 };
 
 } // namespace zledger

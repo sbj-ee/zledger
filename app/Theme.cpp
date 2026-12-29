@@ -268,10 +268,22 @@ void LedgerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
 
   const QVariant amount = index.data(kAmountRole);
   painter->setFont(opt.font);
-  painter->setPen(amount.isValid() ? ink(amount.toLongLong()) : kBlack);
-  const QRect textRect = r.adjusted(8, 0, -8, 0);
-  const QString text = opt.fontMetrics.elidedText(opt.text, opt.textElideMode, qMax(0, textRect.width()));
-  painter->drawText(textRect, static_cast<int>(opt.displayAlignment), text);
+  if ((index.flags() & Qt::ItemIsUserCheckable) && index.data(Qt::CheckStateRole).isValid()) {
+    const QRect box(r.center().x() - 7, r.center().y() - 7, 14, 14);
+    painter->setPen(QPen(kBlack, 1));
+    painter->setBrush(kField);
+    painter->drawRect(box);
+    if (index.data(Qt::CheckStateRole).toInt() == Qt::Checked) {
+      painter->setPen(QPen(kBlack, 2));
+      painter->drawLine(box.left() + 3, box.center().y(), box.left() + 6, box.bottom() - 3);
+      painter->drawLine(box.left() + 6, box.bottom() - 3, box.right() - 2, box.top() + 3);
+    }
+  } else {
+    painter->setPen(amount.isValid() ? ink(amount.toLongLong()) : kBlack);
+    const QRect textRect = r.adjusted(8, 0, -8, 0);
+    const QString text = opt.fontMetrics.elidedText(opt.text, opt.textElideMode, qMax(0, textRect.width()));
+    painter->drawText(textRect, static_cast<int>(opt.displayAlignment), text);
+  }
 
   painter->setPen(kRule);
   painter->drawLine(r.bottomLeft(), r.bottomRight());

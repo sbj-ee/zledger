@@ -1,6 +1,6 @@
 # zledger design
 
-Version 0.1.0 (scaffold). Status of each item: **Spec** is from Stephen's
+Version 0.2.0. Status of each item: **Spec** is from Stephen's
 sketch, **Decided** is a later decision by Stephen, **Proposal** is a
 suggestion (from Chief of Staff or this design) that Stephen has not confirmed.
 
@@ -198,3 +198,86 @@ reading the file, not against remote attackers.
 - Brokerage: price per share, fees, cash amount; extra types interest,
   reinvested dividend, split, transfer in/out, fee.
 - Cleared and reconciled are separate flags.
+
+
+## Account and entry editing (0.2.0)
+
+Accounts can be added, edited, and deleted. A new account is appended to the
+user-set order. Deleting an account asks for confirmation and is blocked while
+the account has any entries; the message includes the entry count. The account
+type cannot be changed while the account has entries, because bank and
+brokerage entries are stored separately.
+
+Entries can be added, edited, and deleted on both account types. The add editor
+starts with today's date. Tab moves between fields, Enter saves and starts the
+next entry, and Esc cancels. Invalid dates, amounts with more than two decimal
+places, and share quantities with more than six decimal places are rejected
+with an inline error. Bank Cleared and Reconciled flags are separate checkboxes
+and are saved when toggled. The bank register shows the running balance, and
+the brokerage register shows running cash.
+
+Saving a brokerage symbol starts a background quote fetch through the quote
+provider and cache. The window stays usable while the fetch runs. If the fetch
+fails, the cached price, carried-forward close, or cost-basis fallback is kept,
+and a holding is never valued at zero just because a quote is missing.
+
+Every change is written through the encrypted save path: the database stays in
+memory, and the file on disk is replaced atomically with ciphertext.
+
+## Update mechanism (plan)
+
+This section is a plan only. The updater is not implemented in 0.2.0. It is
+planned for a follow-up pull request, version 0.3.0, after 0.2.0. It follows
+the updater in zwriter.
+
+No signing key has been created, and no release has been published. Creating a
+minisign key and publishing a release both need Stephen's yes.
+
+### Check for updates
+
+zledger will read the latest GitHub release for `sbj-ee/zledger` and compare
+its tag with the running version using semantic versioning. A prerelease sorts
+before the matching release. Checking is opt-in. When enabled, a periodic check
+runs at startup if the previous check is old enough, and the user can also
+check manually. A version the user skipped is not offered again until a newer
+version is published.
+
+### Choose the download
+
+The asset is selected by platform and CPU architecture, using the names from
+the release workflow:
+
+- Linux amd64: `zledger_<version>_amd64.deb`
+- macOS Apple Silicon: `zledger-<version>-Darwin.dmg`
+- macOS Intel: `zledger-<version>-Darwin-x86_64.dmg`
+
+The current release workflow builds Linux amd64 and macOS arm64 only. An Intel
+macOS package would be added before the updater offers that download. Until
+then, an Intel Mac is told that the release has no build for that platform.
+
+### Download and verify
+
+The selected package, `SHA256SUMS`, and `SHA256SUMS.minisig` are downloaded.
+Before anything is installed, the minisign signature on `SHA256SUMS` is
+checked against a public key embedded at build time, and the package hash is
+checked against `SHA256SUMS`. A missing signature, a bad signature, or a hash
+mismatch stops the install.
+
+### Install
+
+- Linux: install the verified `.deb` with the system package installer, which
+  asks for authorization.
+- macOS: open the verified DMG and replace the application bundle, then relaunch.
+
+### Lessons from zwriter
+
+zwriter 1.35.2 shipped with no DMG because the macOS jobs never produced one.
+The zledger updater and release workflow should avoid that failure:
+
+1. If the matching platform asset is missing, the updater shows a clear
+   "no build for your platform in vX.Y.Z" message instead of failing obscurely.
+2. A release-workflow gate fails the release if any expected platform asset,
+   `SHA256SUMS`, or `SHA256SUMS.minisig` is missing.
+3. Update test fixtures are architecture-independent. Each fixture includes
+   every platform asset, and the test chooses the expected asset with the same
+   selection function the app uses, so the tests pass on Intel and arm64.

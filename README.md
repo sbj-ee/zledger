@@ -1,3 +1,118 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/zledger-logo-dark.svg">
+    <img src="assets/logo/zledger-logo.svg" alt="zledger — personal bookkeeping" width="420">
+  </picture>
+</p>
+
 # zledger
 
-A simple personal ledger. Private repository; design and scaffold in progress.
+**0.1.0** — scaffold, not released.
+
+zledger is a simple personal ledger for Linux (amd64) and macOS (Apple
+Silicon), built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
+bank and brokerage accounts in one encrypted local file and shows a read-only
+summary of every account's value and the grand total. Brokerage values use
+live quotes.
+
+The visual theme is inspired by Ledger A, the small personal ledger John D.
+Rockefeller began in 1855 while working as a teenage clerk.
+
+## Status
+
+Early scaffold (0.1.0). The sign-in gate, storage schema, valuation, quote
+cache and the summary and account screens are in place; editing entries,
+account management and settings screens come next. See
+[docs/DESIGN.md](docs/DESIGN.md).
+
+## Features in the scaffold
+
+- **Sign-in gate.** On first run, a setup dialog creates the single user;
+  there are no default credentials. Every later start asks for the password
+  before any ledger data is shown. Passwords are hashed with argon2id
+  (libsodium). Repeated failures lock sign-in with exponential backoff, and
+  the lockout survives restarts. **Lock** on the toolbar, or 15 minutes of
+  inactivity (configurable with the `idle_lock_minutes` setting), locks the
+  app again. Optional authenticator codes (TOTP) are supported and off by
+  default.
+- **Encrypted storage.** The ledger file is encrypted with libsodium
+  (XChaCha20-Poly1305) using a key derived from your password with argon2id.
+  It is decrypted only in memory while zledger is unlocked. There is no way
+  to recover the ledger if you forget the password.
+- **Summary screen.** Each account's current value and the grand total.
+  Nothing on this screen can be edited. Select an account and use
+  **Move Up** or **Move Down** to change the order of accounts.
+- **Account screens.** One page per account, reached from the sidebar. Bank
+  pages have muted blue accents and brokerage pages muted green accents. Bank rows show date,
+  type, number, description, amount, cleared/reconciled, notes and a running
+  balance. Brokerage rows show date, type, description, symbol, shares, cost
+  basis and notes.
+- **Quotes.** Latest prices and daily closes come from the same keyless Yahoo
+  Finance chart endpoint that EquityTracker uses through yfinance. Prices are
+  cached in the database. When offline, the last known price is carried
+  forward and marked "stale as of". A missing quote never values a holding at
+  zero.
+
+## Building
+
+Requirements: CMake 3.21+, Ninja, a C++20 compiler, Qt 6.4+ (Core, Gui,
+Widgets, Network, Sql with the SQLite driver) and libsodium.
+
+```sh
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+./build/app/zledger            # or: --database path/to/ledger.sqlite
+```
+
+Sanitizer build:
+
+```sh
+cmake -B build-san -G Ninja -DCMAKE_BUILD_TYPE=Debug -DZLEDGER_SANITIZE=ON
+cmake --build build-san && ctest --test-dir build-san --output-on-failure
+```
+
+## Installing on Linux
+
+To install for your user without administrator privileges:
+
+```sh
+cmake --install build --prefix "$HOME/.local"
+```
+
+This installs the application, its desktop launcher, and its icons. The
+prebuilt icon files are included in the repository; after changing the SVG
+artwork, run `python3 scripts/generate-icons.py` (requires `rsvg-convert`) to
+regenerate the PNG and macOS ICNS files.
+
+## Continuous integration
+
+The macOS arm64 CI job is manual-only for now; pull requests and pushes to
+`main` run only the Linux and version checks. To run CI including macOS, open
+the **Actions** tab on GitHub, select **CI**, and choose **Run workflow**, or run:
+
+```sh
+gh workflow run ci.yml -R sbj-ee/zledger --ref scaffold/0.1.0
+```
+
+GitHub makes manual runs available only after the workflow file is on the
+default branch.
+
+## Version bumps
+
+The version lives in `project(zledger VERSION ...)` in `CMakeLists.txt` and
+is mirrored in the `VERSION` file. Every pull request bumps it (patch for
+fixes and documentation, minor for features) and adds a CHANGELOG entry.
+`scripts/check-version.sh` checks that CMakeLists.txt, VERSION, the top
+CHANGELOG heading and the README agree; `scripts/check-version-increase.sh`
+checks that a pull request raises the version.
+
+## Data location
+
+The encrypted ledger is stored in `zledger.sqlite` under the platform's
+application data folder (for example `/.local/share/zledger/` on Linux).
+Amounts are stored as integer cents, never floating point.
+
+## License
+
+zledger is available under the [MIT License](LICENSE).

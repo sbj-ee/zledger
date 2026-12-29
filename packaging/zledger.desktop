@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=zledger
+GenericName=Personal Ledger
+Comment=Simple personal ledger
+Exec=zledger
+Icon=zledger
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=zledger

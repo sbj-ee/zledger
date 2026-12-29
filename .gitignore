@@ -1,0 +1,11 @@
+/build*/
+/.cache/
+compile_commands.json
+*.swp
+.DS_Store
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite.lock
+*.sqlite.lockout

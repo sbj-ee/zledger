@@ -18,6 +18,7 @@
 // Qt driver uses. Resolve them from the loaded driver plugin; on macOS and
 // Linux that plugin may link to the system SQLite or to its own copy.
 struct sqlite3;
+struct sqlite3_backup;
 
 namespace zledger {
 namespace {
@@ -29,6 +30,11 @@ struct SqliteApi {
   void (*free)(void *) = nullptr;
   int (*totalChanges)(sqlite3 *) = nullptr;
   int (*autocommit)(sqlite3 *) = nullptr;
+  sqlite3_backup *(*backupInit)(sqlite3 *, const char *, sqlite3 *, const char *) = nullptr;
+  int (*backupStep)(sqlite3_backup *, int) = nullptr;
+  int (*backupFinish)(sqlite3_backup *) = nullptr;
+  int (*openMemory)(const char *, sqlite3 **) = nullptr;
+  int (*closeDb)(sqlite3 *) = nullptr;
   bool loaded = false;
 };
 
@@ -67,7 +73,13 @@ const SqliteApi &api() {
     assign(t.free, findSymbol(h, "sqlite3_free"));
     assign(t.totalChanges, findSymbol(h, "sqlite3_total_changes"));
     assign(t.autocommit, findSymbol(h, "sqlite3_get_autocommit"));
-    if (t.serialize && t.deserialize && t.malloc64 && t.free && t.totalChanges && t.autocommit) {
+    assign(t.backupInit, findSymbol(h, "sqlite3_backup_init"));
+    assign(t.backupStep, findSymbol(h, "sqlite3_backup_step"));
+    assign(t.backupFinish, findSymbol(h, "sqlite3_backup_finish"));
+    assign(t.openMemory, findSymbol(h, "sqlite3_open"));
+    assign(t.closeDb, findSymbol(h, "sqlite3_close"));
+    if (t.serialize && t.deserialize && t.malloc64 && t.free && t.totalChanges && t.autocommit && t.backupInit &&
+        t.backupStep && t.backupFinish && t.openMemory && t.closeDb) {
       t.loaded = true;
       a = t;
     }
@@ -462,6 +474,169 @@ void Database::wipeSqliteMemory() {
   unsigned char *memory = a.serialize(h, "main", &size, 1u /* SQLITE_SERIALIZE_NOCOPY */);
   if (memory && size > 0)
     sodium_memzero(memory, static_cast<size_t>(size));
+}
+
+
+
+// ---- Backup support (0.4.0) ----------------------------------------------
+// Consistent snapshot through SQLite's online backup API into a temporary
+// in-memory database, then serialized. Plaintext never touches disk.
+bool Database::snapshotPlain(QByteArray &out) {
+  out.clear();
+  const auto &a = api();
+  sqlite3 *src = native(m_db);
+  if (!m_db.isOpen() || !src || !a.loaded || !a.backupInit || !a.openMemory) {
+    setError(QStringLiteral("SQLite does not support in-memory snapshots."));
+    return false;
+  }
+  if (!a.autocommit(src)) {
+    setError(QStringLiteral("Cannot back up while a database transaction is open."));
+    return false;
+  }
+  sqlite3 *dest = nullptr;
+  if (a.openMemory(":memory:", &dest) != 0 || !dest) {
+    if (dest)
+      a.closeDb(dest);
+    setError(QStringLiteral("Could not create the in-memory snapshot."));
+    return false;
+  }
+  bool ok = false;
+  sqlite3_backup *b = a.backupInit(dest, "main", src, "main");
+  if (b) {
+    const int rc = a.backupStep(b, -1);
+    const int fin = a.backupFinish(b);
+    ok = rc == 101 /* SQLITE_DONE */ && fin == 0;
+  }
+  long long size = 0;
+  unsigned char *plain = ok ? a.serialize(dest, "main", &size, 0) : nullptr;
+  if (plain && size > 0) {
+    out = QByteArray(reinterpret_cast<const char *>(plain), static_cast<qsizetype>(size));
+    sodium_memzero(plain, static_cast<size_t>(size));
+    a.free(plain);
+  } else {
+    if (plain)
+      a.free(plain);
+    ok = false;
+  }
+  a.closeDb(dest);
+  if (!ok) {
+    out.clear();
+    setError(QStringLiteral("Could not snapshot the ledger."));
+  }
+  return ok;
+}
+
+bool Database::currentKeyMaterial(QByteArray &key, QByteArray &salt) const {
+  if (!m_encrypted || !m_db.isOpen())
+    return false;
+  key = QByteArray(reinterpret_cast<const char *>(m_key.data()), static_cast<qsizetype>(m_key.size()));
+  salt = QByteArray(reinterpret_cast<const char *>(m_salt.data()), static_cast<qsizetype>(m_salt.size()));
+  return true;
+}
+
+bool Database::adoptPlainImage(const QByteArray &plain) {
+  const auto &a = api();
+  sqlite3 *h = native(m_db);
+  if (!m_db.isOpen() || !h || !a.loaded || plain.isEmpty()) {
+    setError(QStringLiteral("Cannot load the backup image."));
+    return false;
+  }
+  auto *copy = static_cast<unsigned char *>(a.malloc64(static_cast<unsigned long long>(plain.size())));
+  if (!copy) {
+    setError(QStringLiteral("Out of memory."));
+    return false;
+  }
+  std::memcpy(copy, plain.constData(), static_cast<size_t>(plain.size()));
+  const int d = a.deserialize(h, "main", copy, plain.size(), plain.size(), 1u | 2u);
+  if (d != 0) {
+    setError(QStringLiteral("The backup does not contain a readable ledger."));
+    return false;
+  }
+  if (!exec(QStringLiteral("PRAGMA foreign_keys = ON")) || !exec(QStringLiteral("PRAGMA temp_store = MEMORY")))
+    return false;
+  return true;
+}
+
+bool Database::migrateIfOlder() {
+  const int v = schemaVersion();
+  if (v < 0) {
+    setError(QStringLiteral("The backup does not contain a readable ledger."));
+    return false;
+  }
+  if (v > kSchemaVersion) {
+    setError(QStringLiteral("This backup uses ledger schema version %1, but this zledger only supports up to %2. "
+                            "Update zledger to restore it.")
+                 .arg(v)
+                 .arg(kSchemaVersion));
+    return false;
+  }
+  return migrate();
+}
+
+QByteArray Database::serializePlain() {
+  const auto &a = api();
+  sqlite3 *h = native(m_db);
+  if (!h || !a.loaded)
+    return {};
+  long long size = 0;
+  unsigned char *plain = a.serialize(h, "main", &size, 0);
+  if (!plain || size <= 0) {
+    if (plain)
+      a.free(plain);
+    return {};
+  }
+  QByteArray out(reinterpret_cast<const char *>(plain), static_cast<qsizetype>(size));
+  sodium_memzero(plain, static_cast<size_t>(size));
+  a.free(plain);
+  return out;
+}
+
+bool Database::deriveKeyFor(const QString &password, const QByteArray &salt, QByteArray &key) {
+  if (salt.size() != crypto_pwhash_SALTBYTES)
+    return false;
+  key = QByteArray(crypto_secretstream_xchacha20poly1305_KEYBYTES, Qt::Uninitialized);
+  if (!derive(password, cu(salt), u(key))) {
+    key.clear();
+    return false;
+  }
+  return true;
+}
+
+QByteArray Database::encryptLedgerImage(const QByteArray &plain, const QByteArray &key, const QByteArray &salt) {
+  if (plain.isEmpty() || key.size() != crypto_secretstream_xchacha20poly1305_KEYBYTES ||
+      salt.size() != crypto_pwhash_SALTBYTES)
+    return {};
+  QByteArray out(kHeaderBytes + plain.size() + crypto_secretstream_xchacha20poly1305_ABYTES, Qt::Uninitialized);
+  std::memcpy(out.data(), kMagic, kMagicBytes);
+  put64(out, 8, kOps);
+  put64(out, 16, kMem);
+  std::memcpy(out.data() + 24, salt.constData(), static_cast<size_t>(salt.size()));
+  crypto_secretstream_xchacha20poly1305_state state;
+  const int initRc = crypto_secretstream_xchacha20poly1305_init_push(&state, u(out) + kPrefixBytes, cu(key));
+  const int rc = crypto_secretstream_xchacha20poly1305_push(
+      &state, u(out) + kHeaderBytes, nullptr, cu(plain), static_cast<unsigned long long>(plain.size()), cu(out),
+      kPrefixBytes, crypto_secretstream_xchacha20poly1305_TAG_FINAL);
+  sodium_memzero(&state, sizeof state);
+  if (initRc != 0 || rc != 0)
+    return {};
+  return out;
+}
+
+bool Database::replaceLiveWith(const QByteArray &ledgerFile, const QString &password) {
+  if (!m_encrypted || m_encryptedPath.isEmpty()) {
+    setError(QStringLiteral("No encrypted ledger is open."));
+    return false;
+  }
+  QString error;
+  if (!atomicWrite(m_encryptedPath, ledgerFile, &error)) {
+    setError(QStringLiteral("Could not write the restored ledger: %1").arg(error));
+    return false;
+  }
+  const QString path = m_encryptedPath;
+  // Do not save the old in-memory ledger over the restored file.
+  m_encrypted = false;
+  close();
+  return unlockEncrypted(path, password);
 }
 
 } // namespace zledger

@@ -15,6 +15,8 @@ class QStackedWidget;
 class QTableWidget;
 class QThread;
 
+namespace zledger { class BackupScheduler; }
+
 namespace zledger { class Updater; }
 
 namespace zledger {
@@ -45,6 +47,9 @@ public:
   QLabel *emptyHint() const { return m_emptyHint; }
 
   void showSettings();
+  void backUpNow();
+  void restoreFromBackup();
+  void setBackupScheduler(BackupScheduler *b) { m_backups = b; }
 
   void newAccount();
   void editAccount();
@@ -65,6 +70,7 @@ signals:
   void stayUnlockedRequested();
   void idleLockSettingChanged(int minutes);
   void quoteFetchFinished();
+  void ledgerRestored();
 
 private:
   void moveSelected(int direction);
@@ -108,6 +114,7 @@ private:
   QLabel *m_idleCountdown = nullptr;
   QWidget *m_idleNotice = nullptr;
   QLabel *m_idleNoticeLabel = nullptr;
+  BackupScheduler *m_backups = nullptr;
 };
 
 } // namespace zledger

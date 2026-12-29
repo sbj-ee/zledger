@@ -1,6 +1,7 @@
 #include "AppController.hpp"
 
 #include "AuthDialogs.hpp"
+#include "Backup.hpp"
 #include "MainWindow.hpp"
 #include "QuoteService.hpp"
 
@@ -80,6 +81,20 @@ void AppController::updateIdle() {
   }
 }
 
+BackupScheduler &AppController::backups() {
+  if (!m_backups) {
+    m_backups = new BackupScheduler(m_db, this);
+    if (m_clock)
+      m_backups->setClockForTests(m_clock);
+  }
+  return *m_backups;
+}
+
+void AppController::backupOnClose() {
+  if (m_db.isEncrypted() && m_db.isOpen())
+    backups().backupBeforeClose();
+}
+
 AppController::~AppController() {
   delete m_window;
   delete m_quotes;
@@ -111,6 +126,7 @@ void AppController::showMain() {
   if (!m_window) {
     auto *quotes = new QuoteService(m_db, m_provider);
     m_window = new MainWindow(m_db, *quotes);
+    m_window->setBackupScheduler(&backups());
     m_quotes = quotes;
     connect(m_window, &MainWindow::lockRequested, this, &AppController::lock, Qt::QueuedConnection);
     connect(m_window, &MainWindow::idleLockSettingChanged, this, [this](int minutes) {
@@ -131,6 +147,8 @@ void AppController::showMain() {
   updateIdle();
   m_window->show();
   m_idleTimer->start();
+  // Daily backup: on launch (after sign-in) and hourly while running.
+  m_backups->start();
 }
 
 void AppController::lock() {
@@ -148,6 +166,9 @@ void AppController::lock() {
   delete m_quotes;
   m_quotes = nullptr;
 
+  // Idle lock: back up while the ledger is still open, so that quitting from
+  // the lock screen (idle lock, then quit) leaves a fresh backup.
+  backupOnClose();
   if (m_db.isEncrypted()) {
     while (!m_db.save(true)) {
       const auto choice = QMessageBox::critical(

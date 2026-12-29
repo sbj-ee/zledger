@@ -1,6 +1,8 @@
 #include "MainWindow.hpp"
 
 #include "Auth.hpp"
+#include "Backup.hpp"
+#include "BackupDialogs.hpp"
 
 #include "Editors.hpp"
 #include "EntryRules.hpp"
@@ -10,6 +12,11 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QDateTime>
+#include <QDir>
+#include <QFileDialog>
+#include <QLineEdit>
+#include <functional>
+#include <memory>
 #include <QHeaderView>
 #include <QComboBox>
 #include <QDialog>
@@ -216,6 +223,13 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   settingsAction->setObjectName(QStringLiteral("settingsAction"));
   settingsAction->setMenuRole(QAction::PreferencesRole);
   connect(settingsAction, &QAction::triggered, this, &MainWindow::showSettings);
+  accountMenu->addSeparator();
+  auto *backupAction = accountMenu->addAction(QStringLiteral("&Back Up Now"));
+  backupAction->setObjectName(QStringLiteral("backUpNowAction"));
+  connect(backupAction, &QAction::triggered, this, &MainWindow::backUpNow);
+  auto *restoreAction = accountMenu->addAction(QStringLiteral("&Restore from Backup…"));
+  restoreAction->setObjectName(QStringLiteral("restoreBackupAction"));
+  connect(restoreAction, &QAction::triggered, this, &MainWindow::restoreFromBackup);
 
   auto *entryMenu = menuBar()->addMenu(QStringLiteral("&Entry"));
   m_newEntry = entryMenu->addAction(QStringLiteral("&New Entry…"));
@@ -467,6 +481,91 @@ void MainWindow::showSettings() {
   form->addRow(error);
   layout->addWidget(security);
 
+  auto *backup = new QGroupBox(QStringLiteral("Backup"), dialog);
+  backup->setObjectName(QStringLiteral("backupSettings"));
+  auto *backupForm = new QFormLayout(backup);
+  auto *folderRow = new QHBoxLayout;
+  auto *folderEdit = new QLineEdit(backup);
+  folderEdit->setObjectName(QStringLiteral("backupFolder"));
+  QString folderNote;
+  folderEdit->setText(Backup::configuredFolder(m_db, QDir::homePath(), Backup::currentPlatform(), &folderNote));
+  auto *choose = new QPushButton(QStringLiteral("&Choose…"), backup);
+  choose->setObjectName(QStringLiteral("backupFolderChoose"));
+  folderRow->addWidget(folderEdit, 1);
+  folderRow->addWidget(choose);
+  auto *folderLabel = new QLabel(QStringLiteral("Backup &folder:"), backup);
+  folderLabel->setBuddy(folderEdit);
+  backupForm->addRow(folderLabel, folderRow);
+  if (!folderNote.isEmpty()) {
+    auto *note = new QLabel(folderNote, backup);
+    note->setObjectName(QStringLiteral("backupFolderNote"));
+    note->setWordWrap(true);
+    backupForm->addRow(note);
+  }
+  const QDateTime last = Backup::lastBackupUtc(m_db);
+  auto *lastLabel = new QLabel(last.isValid() ? last.toLocalTime().toString(QStringLiteral("MMM d, yyyy h:mm AP"))
+                                              : QStringLiteral("Never"),
+                               backup);
+  lastLabel->setObjectName(QStringLiteral("backupLastTime"));
+  backupForm->addRow(QStringLiteral("Last backup:"), lastLabel);
+  auto *backupNow = new QPushButton(QStringLiteral("Back &Up Now"), backup);
+  backupNow->setObjectName(QStringLiteral("settingsBackUpNow"));
+  backupForm->addRow(backupNow);
+  auto *schedule = new QLabel(QStringLiteral("zledger also backs up when it closes, and once a day while it is open. "
+                                             "It keeps the newest backup for each of the last 30 days and each of "
+                                             "the last 12 months."),
+                              backup);
+  schedule->setWordWrap(true);
+  backupForm->addRow(schedule);
+  backupForm->addRow(makeBackupWarning(backup));
+  if (Backup::liveDbInSyncedFolder(m_db.encryptedPath(), QDir::homePath())) {
+    auto *synced = new QLabel(QStringLiteral("The live ledger is inside a synced folder (Box or CloudStorage). "
+                                             "Move it to the local application data folder so syncing cannot "
+                                             "damage it."),
+                              backup);
+    synced->setObjectName(QStringLiteral("liveDbSyncedWarning"));
+    synced->setWordWrap(true);
+    backupForm->addRow(synced);
+  }
+  auto *backupError = new QLabel(backup);
+  backupError->setObjectName(QStringLiteral("backupSettingsError"));
+  backupError->setWordWrap(true);
+  backupError->hide();
+  backupForm->addRow(backupError);
+  layout->addWidget(backup);
+  connect(choose, &QPushButton::clicked, dialog, [dialog, folderEdit] {
+    const QString dir = QFileDialog::getExistingDirectory(dialog, QStringLiteral("Backup Folder"), folderEdit->text());
+    if (!dir.isEmpty())
+      folderEdit->setText(dir);
+  });
+  auto saveFolder = std::make_shared<std::function<bool()>>();
+  *saveFolder = [this, folderEdit, backupError]() -> bool {
+    const QString folder = folderEdit->text().trimmed();
+    const QString problem = Backup::folderProblem(folder, m_db.encryptedPath());
+    if (!problem.isEmpty()) {
+      backupError->setText(problem);
+      backupError->show();
+      return false;
+    }
+    QString note;
+    const QString def = Backup::defaultFolder(QDir::homePath(), Backup::currentPlatform(), &note);
+    if (!m_db.setSetting(QLatin1String(Backup::kFolderSetting), folder == def ? QStringLiteral("") : folder)) {
+      backupError->setText(QStringLiteral("Couldn't save the backup folder. %1").arg(m_db.lastError()));
+      backupError->show();
+      return false;
+    }
+    backupError->hide();
+    return true;
+  };
+  connect(backupNow, &QPushButton::clicked, dialog, [this, saveFolder, lastLabel] {
+    if ((*saveFolder)()) {
+      backUpNow();
+      const QDateTime t = Backup::lastBackupUtc(m_db);
+      if (t.isValid())
+        lastLabel->setText(t.toLocalTime().toString(QStringLiteral("MMM d, yyyy h:mm AP")));
+    }
+  });
+
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
   layout->addWidget(buttons);
   connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
@@ -475,9 +574,11 @@ void MainWindow::showSettings() {
     dialog->hide();
     dialog->deleteLater();
   });
-  connect(buttons, &QDialogButtonBox::accepted, dialog, [this, dialog, choices, error] {
+  connect(buttons, &QDialogButtonBox::accepted, dialog, [this, dialog, choices, error, saveFolder] {
     const int minutes = choices->currentData().toInt();
     if (!Session::isValidIdleTimeout(minutes))
+      return;
+    if (!(*saveFolder)())
       return;
     const QString previous = m_db.setting(QStringLiteral("idle_lock_minutes"));
     if (!m_db.setSetting(QStringLiteral("idle_lock_minutes"), QString::number(minutes)) ||
@@ -496,6 +597,34 @@ void MainWindow::showSettings() {
   });
   dialog->setMinimumWidth(theme::scaled(440));
   dialog->show();
+}
+
+void MainWindow::backUpNow() {
+  if (!m_db.isEncrypted() || !m_db.isOpen())
+    return;
+  QString path, error;
+  const bool ok = m_backups ? m_backups->backUpNow(&path, &error) : BackupScheduler(m_db).backUpNow(&path, &error);
+  if (ok)
+    statusBar()->showMessage(QStringLiteral("Backed up to %1").arg(path), 8000);
+  else
+    QMessageBox::warning(this, QStringLiteral("Back Up Now"), QStringLiteral("The backup could not be written.\n%1").arg(error));
+}
+
+void MainWindow::restoreFromBackup() {
+  if (!m_db.isEncrypted() || !m_db.isOpen())
+    return;
+  QString message;
+  const bool restored = runRestoreDialog(this, m_db, &message);
+  if (!message.isEmpty()) {
+    if (restored)
+      QMessageBox::information(this, QStringLiteral("Restore from Backup"), message);
+    else
+      QMessageBox::warning(this, QStringLiteral("Restore from Backup"), message);
+  }
+  if (restored) {
+    emit ledgerRestored();
+    refresh();
+  }
 }
 
 MainWindow::~MainWindow() {

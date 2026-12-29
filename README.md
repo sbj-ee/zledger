@@ -7,10 +7,10 @@
 
 # zledger
 
-**0.3.1** — self-contained macOS bundles, not released.
+**0.3.2** — macOS bundle check fix, not released.
 
-zledger is a simple personal ledger for Linux (amd64) and macOS (Apple
-Silicon and Intel), built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
+zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
+Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
 bank and brokerage accounts in one encrypted local file and shows a read-only
 summary of every account's value and the grand total. Brokerage values use
 live quotes.
@@ -52,7 +52,9 @@ package for this platform, checks the minisign signature on `SHA256SUMS`, and
 checks the package SHA256 before opening it. If this build has no update-signing
 key, it refuses to install the download and says so. On Linux it opens the
 `.deb` with the system installer, or shows the install command. On macOS it
-opens the disk image so zledger.app can be dragged to Applications.
+opens the disk image so zledger.app can be dragged to Applications. There is no
+build for Intel Macs; on macOS x86_64 the updater says that the release has no
+build for macOS x86_64.
 
 ### Update signing
 
@@ -140,14 +142,21 @@ prebuilt icon files are included in the repository; after changing the SVG
 artwork, run `python3 scripts/generate-icons.py` (requires `rsvg-convert`) to
 regenerate the PNG and macOS ICNS files.
 
+## Installing on macOS
+
+Download `zledger-<version>-Darwin.dmg` from the GitHub release and open it.
+Drag `zledger.app` to Applications. The DMG includes Qt and libsodium and
+requires a Mac with Apple Silicon running macOS 14 or later. There is no Intel
+macOS build.
+
 ## Continuous integration
 
 Every pull request and every push to `main` runs the version checks, the Linux
-and Linux ASan + UBSan builds, and macOS builds on Apple Silicon (`macos-15`)
-and Intel (`macos-15-intel`). Both macOS jobs run the tests, build a DMG whose
-`zledger.app` bundles Qt and libsodium (as zwriter does), and check that the app
-inside the DMG links nothing from Homebrew or a Qt install, contains the cocoa
-and SQLite plugins, is ad-hoc signed, and launches with `--version`.
+and Linux ASan + UBSan builds, and the macOS build on Apple Silicon (`macos-15`).
+The macOS job runs the tests, builds a DMG whose `zledger.app` bundles Qt and
+libsodium (as zwriter does), and checks that the app inside the DMG links nothing
+from Homebrew or a Qt install, contains the cocoa and SQLite plugins, is ad-hoc
+signed, and launches with `--version`.
 CI can also be started manually from the **Actions** tab on GitHub by selecting
 **CI** and choosing **Run workflow**, or by running:
 

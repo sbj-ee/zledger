@@ -191,8 +191,6 @@ QString packageAssetName(const QString &version, UpdatePlatform platform, const 
     return QStringLiteral("zledger_%1_amd64.deb").arg(version);
   if (platform == UpdatePlatform::MacOS && (a == QLatin1String("arm64") || a == QLatin1String("aarch64")))
     return QStringLiteral("zledger-%1-Darwin.dmg").arg(version);
-  if (platform == UpdatePlatform::MacOS && a == QLatin1String("x86_64"))
-    return QStringLiteral("zledger-%1-Darwin-x86_64.dmg").arg(version);
   return {};
 }
 
@@ -227,8 +225,7 @@ QString missingBuildMessage(const QString &version, UpdatePlatform platform, con
 
 QStringList expectedReleasePackages(const QString &version) {
   return {packageAssetName(version, UpdatePlatform::Linux, QStringLiteral("amd64")),
-          packageAssetName(version, UpdatePlatform::MacOS, QStringLiteral("arm64")),
-          packageAssetName(version, UpdatePlatform::MacOS, QStringLiteral("x86_64"))};
+          packageAssetName(version, UpdatePlatform::MacOS, QStringLiteral("arm64"))};
 }
 
 QString checksumFor(const QByteArray &sha256sums, const QString &fileName) {

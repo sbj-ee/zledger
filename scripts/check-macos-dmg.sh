@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Mount a zledger DMG read-only and check the app inside it.
-#   usage: scripts/check-macos-dmg.sh path/to/zledger.dmg [min-size-bytes]
+#   usage: scripts/check-macos-dmg.sh path/to/zledger.dmg [min-size-bytes] [arm64]
+# The architecture is inferred from the DMG name when it is not passed in.
 # Fails if the DMG is smaller than min-size-bytes (default 10 MiB: the
 # unbundled 0.3.0 DMGs were about 320 KB), if zledger.app is missing, or if
 # scripts/check-macos-bundle.sh fails on it.
@@ -8,6 +9,20 @@ set -euo pipefail
 dmg="${1:?usage: check-macos-dmg.sh path/to/zledger.dmg [min-size-bytes]}"
 min="${2:-10485760}"
 here="$(cd "$(dirname "$0")" && pwd)"
+arch="${3:-}"
+if [[ -z "$arch" ]]; then
+  case "$(basename "$dmg")" in
+    *-Darwin.dmg) arch=arm64 ;;
+    *-Darwin-x86_64.dmg)
+      echo "check-macos-dmg: FAILED, zledger no longer builds macOS x86_64 DMGs" >&2
+      exit 1 ;;
+    *) echo "check-macos-dmg: cannot infer the architecture from $(basename "$dmg")" >&2; exit 2 ;;
+  esac
+fi
+if [[ "$arch" != arm64 ]]; then
+  echo "check-macos-dmg: FAILED, unsupported architecture $arch (expected arm64)" >&2
+  exit 1
+fi
 
 size=$(stat -f %z "$dmg")
 echo "check-macos-dmg: $(basename "$dmg") is $size bytes ($(du -h "$dmg" | cut -f1 | tr -d ' '))"
@@ -37,13 +52,15 @@ echo "check-macos-dmg: architecture: $(lipo -archs "$mnt/zledger.app/Contents/Ma
 work=$(mktemp -d "${TMPDIR:-/tmp}/zledger-app.XXXXXX")
 trap 'cleanup; rm -rf "$work"' EXIT
 cp -R "$mnt/zledger.app" "$work/"
-bash "$here/check-macos-bundle.sh" "$work/zledger.app"
+bash "$here/check-macos-bundle.sh" "$work/zledger.app" "$arch"
 
 archs=$(lipo -archs "$work/zledger.app/Contents/MacOS/zledger")
 host=$(uname -m)
-# The release asset gate runs on Apple Silicon and also checks the Intel DMG.
-# The Intel build job smoke-launches that DMG on an Intel runner.
-if [[ " $archs " != *" $host "* ]]; then
+if [[ "$archs" != "$arch" ]]; then
+  echo "check-macos-dmg: FAILED, main binary is $archs, expected $arch" >&2
+  exit 1
+fi
+if [[ "$host" != "$arch" ]]; then
   echo "check-macos-dmg: smoke launch skipped here (binary $archs, host $host); the matching build job runs it"
   exit 0
 fi

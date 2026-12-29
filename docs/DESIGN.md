@@ -1,6 +1,35 @@
 # zledger design
 
-Version 0.2.0. Status of each item: **Spec** is from Stephen's
+## Guiding principle
+
+**When in doubt, think like John D. Rockefeller**: exact to the cent, every
+entry written and reviewed by hand, keep only what earns its place.
+
+## Goals
+
+"The idea is to become very familiar with all the numbers in the ledger."
+Favor deliberate manual entry and clear visibility of every number over
+automation. There is no automatic categorizing or bulk processing that changes
+entries without the user looking at them. Reconciling should make the user look
+at each line.
+
+## Non-goals
+
+"It's not a double entry system or anything like that — it is a simple ledger."
+zledger is single-entry only: no chart of accounts, no journals, and no required
+balancing. The optional transfer number is just a reference, not an enforced
+paired posting.
+
+## Roadmap
+
+1. **0.4.0:** backup and export.
+2. **0.5.0:** reconcile.
+
+Importing entries (CSV or OFX) is not on the roadmap; Stephen decided it is not
+needed.
+
+
+Version 0.3.2. Status of each item: **Spec** is from Stephen's
 sketch, **Decided** is a later decision by Stephen, **Proposal** is a
 suggestion (from Chief of Staff or this design) that Stephen has not confirmed.
 
@@ -66,10 +95,10 @@ zterminal). The version lives in `project(zledger VERSION ...)` and the
 `VERSION` file; `scripts/check-version.sh` and
 `scripts/check-version-increase.sh` follow zterminal. CI mirrors the family:
 version consistency, version increase on pull requests, Linux amd64,
-ASan + UBSan, macOS arm64, and macOS Intel. The release workflow builds the .deb and .dmg and
-signs `SHA256SUMS` with minisign. The first-release signing key exists; no release or tag exists yet.
+ASan + UBSan, and macOS arm64. The release workflow builds the .deb and .dmg and
+signs `SHA256SUMS` with minisign. The first-release signing key exists.
 
-Targets: Linux amd64 and macOS (Apple Silicon and Intel).
+Targets: Linux amd64 and macOS on Apple Silicon. There is no Intel macOS build.
 
 ## Storage
 
@@ -194,8 +223,9 @@ reading the file, not against remote attackers.
 
 ## Additional fields (Decided)
 
-- Bank: category, computed running balance (shown on the bank page), linked
-  transfers between accounts (`transfers` table).
+- Bank: category, computed running balance (shown on the bank page), an optional
+  transfer reference between accounts (`transfers` table), which does not
+  require or create a paired entry.
 - Brokerage: price per share, fees, cash amount; extra types interest,
   reinvested dividend, split, transfer in/out, fee.
 - Cleared and reconciled are separate flags.
@@ -257,7 +287,9 @@ architecture. The app and the tests use that function.
 
 - Linux amd64: `zledger_<version>_amd64.deb`
 - macOS Apple Silicon: `zledger-<version>-Darwin.dmg`
-- macOS Intel: `zledger-<version>-Darwin-x86_64.dmg`
+
+On macOS x86_64 (Intel), the updater reports that the release has no build for
+macOS x86_64, even if an older Intel DMG is attached to that release.
 
 If the matching package is missing, the updater says
 `zledger vX.Y.Z has no build for <platform/arch>.`
@@ -301,10 +333,12 @@ The release workflow builds:
 
 - Linux amd64 on `ubuntu-24.04`
 - macOS arm64 on `macos-15`
-- macOS Intel on `macos-15-intel`, the Intel runner zwriter uses
 
-An asset gate runs after those builds and before publishing. It fails if any
-of the three packages is missing.
+An asset gate runs after those builds and before publishing.
+`scripts/release-asset-gate.sh` fails if either package is missing or if an
+unexpected package is present, and it checks the DMG. CI calls the same script
+for the DMG it builds. The published release contains exactly four assets: the
+`.deb`, the arm64 `.dmg`, `SHA256SUMS`, and `SHA256SUMS.minisig`.
 
 ### macOS bundles
 
@@ -316,17 +350,19 @@ copied into `Contents/Frameworks` if `macdeployqt` did not copy it. The script
 then removes rpaths that point outside the bundle, gives the main binary the
 rpath `@executable_path/../Frameworks`, rewrites install names and dependencies
 to `@executable_path/...`, writes `Contents/Resources/qt.conf`, and ad-hoc signs
-the app with `codesign --force --deep -s -`. On Intel, the rebuilt SQLite driver
-in the Qt plugin directory is the one `macdeployqt` bundles.
+the app with `codesign --force --deep -s -`.
 
 `scripts/check-macos-bundle.sh` fails if any Mach-O file in the bundle links,
 names, or searches a path other than `@rpath`, `@executable_path`,
 `@loader_path`, `/System`, or `/usr/lib`, or if the cocoa plugin, the SQLite
-driver, `qt.conf`, or libsodium is missing, or the signature does not verify.
+driver, `qt.conf`, or libsodium is missing, a symlink in the plugins or
+frameworks points outside the app, or the signature does not verify. It reads
+only the arm64 slice (`otool -L -arch arm64`) and checks with `lipo -archs` that
+every binary has that slice.
 `scripts/check-macos-dmg.sh` mounts a DMG, fails if it is under 10 MiB (the
 unbundled 0.3.0 DMGs were about 320 KB), runs the bundle check, and smoke
 launches the bundled binary with `--version` and `QT_QPA_PLATFORM=offscreen`.
-Both macOS CI jobs, both macOS release jobs, and the release asset gate run it,
+The macOS CI job, the macOS release job, and the release asset gate run it,
 so an unbundled DMG fails before a release is published. The publish job signs `SHA256SUMS` and fails
 before creating the release if any package, `SHA256SUMS`, or
 `SHA256SUMS.minisig` is missing. `tst_update` runs in CI and checks that the workflow's uploaded, gated, and

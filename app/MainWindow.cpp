@@ -2,6 +2,7 @@
 
 #include "Editors.hpp"
 #include "EntryRules.hpp"
+#include "Updater.hpp"
 
 #include <QAction>
 #include <QDateTime>
@@ -136,6 +137,18 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   m_deleteEntry = entryMenu->addAction(QStringLiteral("&Delete Entry…"));
   m_deleteEntry->setObjectName(QStringLiteral("deleteEntryAction"));
   connect(m_deleteEntry, &QAction::triggered, this, &MainWindow::deleteEntry);
+
+  auto *helpMenu = menuBar()->addMenu(QStringLiteral("&Help"));
+  auto *checkUpdates = helpMenu->addAction(QStringLiteral("&Check for Updates…"));
+  checkUpdates->setObjectName(QStringLiteral("checkForUpdatesAction"));
+  m_updater = new Updater(this, this);
+  connect(checkUpdates, &QAction::triggered, m_updater, &Updater::checkNow);
+  auto *startupCheck = helpMenu->addAction(QStringLiteral("Check for Updates at Startup"));
+  startupCheck->setObjectName(QStringLiteral("checkUpdatesAtStartupAction"));
+  startupCheck->setCheckable(true);
+  startupCheck->setChecked(Updater::checkAtStartupEnabled());
+  connect(startupCheck, &QAction::toggled, this, [](bool on) { Updater::setCheckAtStartupEnabled(on); });
+  m_updater->scheduleStartupCheck();
 
   auto *toolbar = addToolBar(QStringLiteral("Main"));
   toolbar->setMovable(false);

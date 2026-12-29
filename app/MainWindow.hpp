@@ -15,6 +15,8 @@ class QStackedWidget;
 class QTableWidget;
 class QThread;
 
+namespace zledger { class Updater; }
+
 namespace zledger {
 
 // One window: a read-only Summary page (the main screen) and one page per
@@ -89,6 +91,7 @@ private:
   bool m_fetchRunning = false;
   QStringList m_fetchQueue;
   QThread *m_fetchThread = nullptr;
+  Updater *m_updater = nullptr;
 };
 
 } // namespace zledger

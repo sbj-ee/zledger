@@ -39,6 +39,15 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Network Sql)
 include(cmake/CompilerWarnings.cmake)
 
 set(ZLEDGER_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
+# PLACEHOLDER: leave empty until a minisign public key exists. With no key,
+# the updater refuses to install a download and says so.
+set(ZLEDGER_UPDATE_PUBLIC_KEY "" CACHE STRING
+    "PLACEHOLDER minisign public key used to verify update SHA256SUMS; empty refuses installs")
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/update_signing_key.hpp.in"
+  "${ZLEDGER_GENERATED_DIR}/update_signing_key.hpp"
+  @ONLY)
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/src/version.hpp.in"
   "${ZLEDGER_GENERATED_DIR}/version.hpp"

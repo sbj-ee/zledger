@@ -39,9 +39,20 @@ Rockefeller began in 1855 while working as a teenage clerk.
 
 ## Status
 
-Version 0.2.0 adds account and entry editing. The sign-in gate, encrypted
-storage, valuation, quote cache, summary, and account screens are in place.
-Settings screens come next. See [docs/DESIGN.md](docs/DESIGN.md).
+Version 0.3.0 adds an updater. The sign-in gate, encrypted storage,
+valuation, quote cache, summary, account screens, and account and entry
+editing are in place. See [docs/DESIGN.md](docs/DESIGN.md).
+
+## Updates
+
+Choose **Help > Check for Updates…** to look for a newer zledger release on
+GitHub. A startup check is on by default, matching zwriter, and can be turned
+off with **Help > Check for Updates at Startup**. The updater downloads the
+package for this platform, checks the minisign signature on `SHA256SUMS`, and
+checks the package SHA256 before opening it. If this build has no update-signing
+key, it refuses to install the download and says so. On Linux it opens the
+`.deb` with the system installer, or shows the install command. On macOS it
+opens the disk image so zledger.app can be dragged to Applications.
 
 ## Features in the scaffold
 

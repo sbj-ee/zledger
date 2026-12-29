@@ -232,60 +232,69 @@ and a holding is never valued at zero just because a quote is missing.
 Every change is written through the encrypted save path: the database stays in
 memory, and the file on disk is replaced atomically with ciphertext.
 
-## Update mechanism (plan)
+## Update mechanism
 
-This section is a plan only. The updater is not implemented in 0.2.0. It is
-planned for a follow-up pull request, version 0.3.0, after 0.2.0. It follows
-the updater in zwriter.
-
-No signing key has been created, and no release has been published. Creating a
-minisign key and publishing a release both need Stephen's yes.
+Implemented in 0.3.0, following the zwriter updater. No signing key has been
+created, and no release has been published. Creating a minisign key and
+publishing a release both need Stephen's yes.
 
 ### Check for updates
 
-zledger will read the latest GitHub release for `sbj-ee/zledger` and compare
-its tag with the running version using semantic versioning. A prerelease sorts
-before the matching release. Checking is opt-in. When enabled, a periodic check
-runs at startup if the previous check is old enough, and the user can also
-check manually. A version the user skipped is not offered again until a newer
-version is published.
+**Help > Check for Updates…** reads the latest GitHub release for
+`sbj-ee/zledger` (`/releases/latest`, which is the latest non-draft,
+non-prerelease) and compares its tag with the running version using semantic
+versioning. A prerelease sorts before the matching release.
+
+The startup check is on by default, matching zwriter. It can be turned off
+with **Help > Check for Updates at Startup**. When enabled, it runs at startup
+if the previous check is at least a day old. A version the user skipped is not
+offered again by the startup check until a newer version is published. A manual
+check still reports it.
 
 ### Choose the download
 
-The asset is selected by platform and CPU architecture, using the names from
-the release workflow:
+One function, `selectPackageAsset()`, chooses the package by platform and CPU
+architecture. The app and the tests use that function.
 
 - Linux amd64: `zledger_<version>_amd64.deb`
 - macOS Apple Silicon: `zledger-<version>-Darwin.dmg`
 - macOS Intel: `zledger-<version>-Darwin-x86_64.dmg`
 
-The current release workflow builds Linux amd64 and macOS arm64 only. An Intel
-macOS package would be added before the updater offers that download. Until
-then, an Intel Mac is told that the release has no build for that platform.
+If the matching package is missing, the updater says
+`zledger vX.Y.Z has no build for <platform/arch>.`
 
 ### Download and verify
 
-The selected package, `SHA256SUMS`, and `SHA256SUMS.minisig` are downloaded.
-Before anything is installed, the minisign signature on `SHA256SUMS` is
-checked against a public key embedded at build time, and the package hash is
-checked against `SHA256SUMS`. A missing signature, a bad signature, or a hash
-mismatch stops the install.
+The signed `SHA256SUMS`, `SHA256SUMS.minisig`, and the selected package are
+downloaded to a temporary directory. The minisign signature is checked with
+libsodium against the public key embedded at build time
+(`ZLEDGER_UPDATE_PUBLIC_KEY`). That option is an empty placeholder until a key
+exists. With no key configured, the updater refuses to install and says so.
+The package hash must match the signed `SHA256SUMS`. A missing signature, a bad
+signature, or a hash mismatch stops the install.
+
+The release workflow signs `SHA256SUMS` with the `MINISIGN_SECRET_KEY` secret
+(and `MINISIGN_PASSWORD` if the key has a password). Those secrets are not
+created by this change.
 
 ### Install
 
-- Linux: install the verified `.deb` with the system package installer, which
-  asks for authorization.
-- macOS: open the verified DMG and replace the application bundle, then relaunch.
+- Linux: open the verified `.deb` with the system installer. If that cannot be
+  opened, show `sudo apt install` with the package path. zledger does not run
+  sudo or pkexec itself.
+- macOS: open the verified DMG so zledger.app can be dragged to Applications,
+  matching zwriter.
 
-### Lessons from zwriter
+### Release assets
 
-zwriter 1.35.2 shipped with no DMG because the macOS jobs never produced one.
-The zledger updater and release workflow should avoid that failure:
+The release workflow builds:
 
-1. If the matching platform asset is missing, the updater shows a clear
-   "no build for your platform in vX.Y.Z" message instead of failing obscurely.
-2. A release-workflow gate fails the release if any expected platform asset,
-   `SHA256SUMS`, or `SHA256SUMS.minisig` is missing.
-3. Update test fixtures are architecture-independent. Each fixture includes
-   every platform asset, and the test chooses the expected asset with the same
-   selection function the app uses, so the tests pass on Intel and arm64.
+- Linux amd64 on `ubuntu-24.04`
+- macOS arm64 on `macos-15`
+- macOS Intel on `macos-15-intel`, the Intel runner zwriter uses
+
+An asset gate runs after those builds and before publishing. It fails if any
+of the three packages is missing. The publish job signs `SHA256SUMS` and fails
+before creating the release if any package, `SHA256SUMS`, or
+`SHA256SUMS.minisig` is missing. `scripts/check-release-assets.sh` runs in CI
+and checks that the workflow names match the selection function.

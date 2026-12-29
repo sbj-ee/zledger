@@ -355,10 +355,14 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
 }
 
 MainWindow::~MainWindow() {
+  m_fetchQueue.clear();
   if (m_fetchThread) {
+    disconnect(m_fetchThread, nullptr, this, nullptr);
+    m_quotes.provider().cancel();
     m_fetchThread->wait();
     delete m_fetchThread;
     m_fetchThread = nullptr;
+    m_quotes.provider().resetCancel();
   }
 }
 

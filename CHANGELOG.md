@@ -4,6 +4,13 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.6] — 2026-12-29
+
+### Fixed
+
+- Locking or closing the main window now cancels an in-flight quote request
+  instead of blocking up to the 15-second network timeout.
+
 ## [0.3.5] — 2026-12-29
 
 ### Fixed

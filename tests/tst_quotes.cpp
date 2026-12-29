@@ -4,8 +4,14 @@
 #include "QuoteFreshness.hpp"
 #include "YahooChartProvider.hpp"
 
+#include <QElapsedTimer>
+#include <QHostAddress>
 #include <QSqlQuery>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QThread>
 #include <QTimeZone>
+#include <QTimer>
 #include <QtTest>
 
 using namespace zledger;
@@ -298,6 +304,42 @@ private slots:
     QVERIFY(db.addBrokerageEntry(crossB));
 
     QCOMPARE(svc.heldSymbols(), QStringList({QStringLiteral("SPLT"), QStringLiteral("XACT")}));
+  }
+
+  void cancelInterruptsHungQuoteRequest() {
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    QList<QTcpSocket *> held;
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+      while (server.hasPendingConnections())
+        held.append(server.nextPendingConnection());
+    });
+
+    YahooChartProvider provider(10000);
+    provider.setBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
+
+    QString err;
+    std::optional<Quote> result;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QThread *worker = QThread::create([&] { result = provider.fetchQuote(QStringLiteral("HANG"), &err); });
+    worker->start();
+    QTimer::singleShot(100, this, [&] { provider.cancel(); });
+    QVERIFY(QTest::qWaitFor([&] { return worker->isFinished(); }, 3000));
+    worker->wait();
+    delete worker;
+
+    QVERIFY(!result.has_value());
+    QVERIFY2(err.contains(QStringLiteral("canceled")), qPrintable(err));
+    QVERIFY2(elapsed.elapsed() < 3000, "cancel did not interrupt the hung request promptly");
+
+    // Subsequent calls stay canceled until resetCancel() is called.
+    err.clear();
+    QVERIFY(!provider.fetchQuote(QStringLiteral("HANG"), &err).has_value());
+    QVERIFY(err.contains(QStringLiteral("canceled")));
+
+    provider.resetCancel();
+    qDeleteAll(held);
   }
 
   void invalidClosesAreNeverStored() {

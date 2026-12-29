@@ -234,7 +234,7 @@ private slots:
       const QString job = jobs.value(t.job);
       QVERIFY2(job.contains(QStringLiteral("    runs-on: ") + t.runner + QLatin1Char('\n')), qPrintable(t.job));
       QVERIFY(job.contains(QStringLiteral("name: zledger-release-") + t.job + QLatin1Char('\n')));
-      const QRegularExpression packagePath(QStringLiteral(R"RX(^\s+build/(zledger\S+\.(?:deb|dmg))\s*$)RX"),
+      const QRegularExpression packagePath(QString::fromLatin1(R"RX(^\s+build/(zledger\S+\.(?:deb|dmg))\s*$)RX"),
                                            QRegularExpression::MultilineOption);
       auto matches = packagePath.globalMatch(job);
       QStringList names;
@@ -255,7 +255,7 @@ private slots:
 
     const QString gate = jobs.value(QStringLiteral("asset-gate"));
     QStringList gateFiles;
-    const QRegularExpression gateFile(QStringLiteral(R"RX("dist/zledger-release-([a-z0-9-]+)/([^"]+)")RX"));
+    const QRegularExpression gateFile(QString::fromLatin1(R"RX("dist/zledger-release-([a-z0-9-]+)/([^"]+)")RX"));
     auto gateMatches = gateFile.globalMatch(gate);
     while (gateMatches.hasNext()) {
       const auto m = gateMatches.next();
@@ -269,7 +269,7 @@ private slots:
     const qsizetype publishStart = publish.indexOf(QStringLiteral("gh release create"));
     QVERIFY(publishStart >= 0);
     QStringList published;
-    const QRegularExpression outFile(QStringLiteral(R"RX(out/([^\s"\\]+))RX"));
+    const QRegularExpression outFile(QString::fromLatin1(R"RX(out/([^\s"\\]+))RX"));
     auto publishMatches = outFile.globalMatch(publish.mid(publishStart));
     while (publishMatches.hasNext()) {
       QString name = publishMatches.next().captured(1);

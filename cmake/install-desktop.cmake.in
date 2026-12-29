@@ -1,0 +1,21 @@
+# Generate the installed launcher. User-local bin directories are not always
+# on a desktop session's PATH, so a non-system install uses an absolute path.
+file(READ "@CMAKE_SOURCE_DIR@/packaging/zledger.desktop" _zledger_desktop)
+if(NOT CMAKE_INSTALL_PREFIX MATCHES "^/usr(/|$)")
+  set(_zledger_exe "${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_BINDIR@/zledger")
+  if(IS_ABSOLUTE "@CMAKE_INSTALL_BINDIR@")
+    set(_zledger_exe "@CMAKE_INSTALL_BINDIR@/zledger")
+  endif()
+  # Percent signs are field codes in desktop Exec entries.
+  string(REPLACE "%" "%%" _zledger_exe "${_zledger_exe}")
+  string(REPLACE "Exec=zledger" "Exec=\"${_zledger_exe}\"" _zledger_desktop "${_zledger_desktop}")
+endif()
+set(_zledger_dest "@CMAKE_INSTALL_DATADIR@/applications")
+if(NOT IS_ABSOLUTE "@CMAKE_INSTALL_DATADIR@")
+  set(_zledger_dest "${CMAKE_INSTALL_PREFIX}/${_zledger_dest}")
+endif()
+set(_zledger_file "$ENV{DESTDIR}${_zledger_dest}/zledger.desktop")
+file(MAKE_DIRECTORY "$ENV{DESTDIR}${_zledger_dest}")
+file(WRITE "${_zledger_file}" "${_zledger_desktop}")
+file(CHMOD "${_zledger_file}"
+     PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)

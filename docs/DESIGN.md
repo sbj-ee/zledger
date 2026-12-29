@@ -52,6 +52,11 @@ sign-in and setup dialogs. A table delegate draws negative amounts in red ink
 and positive amounts in black ink. Muted blue (bank) and muted green
 (brokerage) appear only as accents: header bands and side stripes.
 
+The application icon (`assets/icons/zledger.svg`) is a blue cloth-bound ledger
+with cream pages, black and red ink entries, and a red ribbon bookmark.
+Simplified pixel-aligned versions are used at 16, 24, and 32 pixels. The
+README wordmark is in `assets/logo/`, with its lettering stored as outlines.
+
 ## Stack
 
 The z-app family stack: C++20, Qt 6 Widgets, CMake + Ninja, Qt Test run by

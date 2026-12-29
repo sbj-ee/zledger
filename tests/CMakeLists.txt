@@ -20,3 +20,12 @@ zledger_test(tst_ui Qt6::Widgets)
 target_include_directories(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app)
 target_sources(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app/MainWindow.cpp ${CMAKE_SOURCE_DIR}/app/MainWindow.hpp)
 target_sources(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app/Theme.cpp ${CMAKE_SOURCE_DIR}/app/Theme.hpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.cpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.hpp)
+
+set(ZLEDGER_TEST_ICONS "")
+foreach(size 16 24 32 48 64 128 256 512)
+  list(APPEND ZLEDGER_TEST_ICONS "${CMAKE_SOURCE_DIR}/assets/icons/zledger-${size}.png")
+endforeach()
+qt_add_resources(tst_ui zledger_test_icons
+  BASE "${CMAKE_SOURCE_DIR}/assets"
+  PREFIX "/zledger"
+  FILES ${ZLEDGER_TEST_ICONS})

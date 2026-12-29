@@ -30,6 +30,8 @@ All notable changes to zledger are documented here. The format follows
   the password re-encrypts the file.
 - User-set account order with Move Up and Move Down toolbar actions.
 - MIT License.
+- Ledger A-themed bound-ledger logo and application icon, with simplified
+  small sizes, Linux desktop integration, and a macOS bundle icon.
 - Design document: docs/DESIGN.md.
 
 ### Decided

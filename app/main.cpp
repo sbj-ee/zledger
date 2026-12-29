@@ -5,6 +5,8 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QGuiApplication>
+#include <QIcon>
 #include <QMessageBox>
 
 #include "version.hpp"
@@ -16,6 +18,11 @@ int main(int argc, char *argv[]) {
   QCoreApplication::setApplicationName(QStringLiteral("zledger"));
   QCoreApplication::setApplicationVersion(QLatin1String(kVersionString));
   QCoreApplication::setOrganizationDomain(QStringLiteral("example.com"));
+  QGuiApplication::setDesktopFileName(QStringLiteral("zledger"));
+  QIcon appIcon;
+  for (const int size : {16, 24, 32, 48, 64, 128, 256, 512})
+    appIcon.addFile(QStringLiteral(":/zledger/icons/zledger-%1.png").arg(size), QSize(size, size));
+  QApplication::setWindowIcon(appIcon);
 
   QCommandLineParser parser;
   parser.setApplicationDescription(QStringLiteral("zledger — a simple personal ledger"));

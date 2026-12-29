@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/zledger-logo-dark.svg">
+    <img src="assets/logo/zledger-logo.svg" alt="zledger — personal bookkeeping" width="420">
+  </picture>
+</p>
+
 # zledger
 
 **0.1.0** — scaffold, not released.
@@ -64,6 +71,19 @@ Sanitizer build:
 cmake -B build-san -G Ninja -DCMAKE_BUILD_TYPE=Debug -DZLEDGER_SANITIZE=ON
 cmake --build build-san && ctest --test-dir build-san --output-on-failure
 ```
+
+## Installing on Linux
+
+To install for your user without administrator privileges:
+
+```sh
+cmake --install build --prefix "$HOME/.local"
+```
+
+This installs the application, its desktop launcher, and its icons. The
+prebuilt icon files are included in the repository; after changing the SVG
+artwork, run `python3 scripts/generate-icons.py` (requires `rsvg-convert`) to
+regenerate the PNG and macOS ICNS files.
 
 ## Version bumps
 

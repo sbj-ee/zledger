@@ -16,7 +16,17 @@ set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Simple personal ledger for bank and broke
 
 if(UNIX AND NOT APPLE)
   install(TARGETS zledger RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-  install(FILES ${CMAKE_SOURCE_DIR}/packaging/zledger.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+  configure_file("${CMAKE_SOURCE_DIR}/cmake/install-desktop.cmake.in"
+                 "${CMAKE_BINARY_DIR}/install-desktop.cmake" @ONLY)
+  install(SCRIPT "${CMAKE_BINARY_DIR}/install-desktop.cmake")
+  foreach(size 16 24 32 48 64 128 256 512)
+    install(FILES "${CMAKE_SOURCE_DIR}/assets/icons/zledger-${size}.png"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps"
+            RENAME zledger.png)
+  endforeach()
+  install(FILES "${CMAKE_SOURCE_DIR}/assets/icons/zledger.svg"
+          DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
+          RENAME zledger.svg)
   install(FILES ${CMAKE_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/zledger RENAME copyright)
   set(CPACK_GENERATOR "DEB")
   set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")

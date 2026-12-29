@@ -6,6 +6,9 @@
 #include "Theme.hpp"
 
 #include <QAction>
+#include <QApplication>
+#include <QIcon>
+#include <QImage>
 #include <QLabel>
 #include <QListWidget>
 #include <QStackedWidget>
@@ -146,6 +149,24 @@ private slots:
     QVERIFY(down->isEnabled());
     down->trigger();
     QCOMPARE(w.summaryTable()->item(0, 0)->text(), QStringLiteral("Account A"));
+  }
+  void applicationIconHasAllSizes() {
+    QIcon icon;
+    const QList<int> sizes = {16, 24, 32, 48, 64, 128, 256, 512};
+    for (const int size : sizes) {
+      const QString path = QStringLiteral(":/zledger/icons/zledger-%1.png").arg(size);
+      const QImage image(path);
+      QVERIFY2(!image.isNull(), qPrintable(path));
+      QCOMPARE(image.size(), QSize(size, size));
+      QVERIFY(image.hasAlphaChannel());
+      icon.addFile(path, QSize(size, size));
+    }
+    QApplication::setWindowIcon(icon);
+    QCOMPARE(QApplication::windowIcon().availableSizes().size(), sizes.size());
+    QWidget window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(!window.windowIcon().isNull());
   }
 };
 

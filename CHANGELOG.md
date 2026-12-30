@@ -4,6 +4,23 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.2] — 2026-12-30
+
+### Added
+
+- **Account > Back Up Now** shows a confirmation with the backup file name,
+  folder and local time, and an **Open Folder** button, plus a brief status-bar
+  message.
+- The status bar permanently shows the time of the last successful backup,
+  updated after manual and automatic backups. Automatic backup failures appear
+  there as a non-modal warning.
+
+### Fixed
+
+- Failed manual backups explain the cause, such as a missing or unwritable
+  folder, a full disk, a folder refused because it holds the live ledger, or an
+  encryption failure.
+
 ## [0.6.1] — 2026-12-30
 
 ### Fixed

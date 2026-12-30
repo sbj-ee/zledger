@@ -34,6 +34,8 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QFileInfo>
+#include <QPointer>
 #include <QPushButton>
 #include <QItemSelectionModel>
 #include <QScrollBar>
@@ -268,6 +270,35 @@ private:
 
 } // namespace
 
+namespace {
+class BackupStatusLabel : public QLabel {
+public:
+  explicit BackupStatusLabel(QWidget *parent) : QLabel(parent) {
+    setTextFormat(Qt::PlainText);
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+  }
+  QSize sizeHint() const override {
+    const QMargins m = contentsMargins();
+    return QSize(fontMetrics().horizontalAdvance(text()) + m.left() + m.right() + 2,
+                 fontMetrics().height() + m.top() + m.bottom() + 2);
+  }
+  QSize minimumSizeHint() const override {
+    const QSize s = sizeHint();
+    return QSize(qMin(s.width(), theme::scaled(120)), s.height());
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override {
+    QPainter painter(this);
+    const QRect area = contentsRect();
+    painter.setPen(property("backupWarning").toBool() ? QColor("#9b2c2c")
+                                                      : palette().color(QPalette::WindowText));
+    painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
+                     fontMetrics().elidedText(text(), Qt::ElideRight, area.width()));
+  }
+};
+} // namespace
+
 MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
     : QMainWindow(parent), m_db(db), m_quotes(quotes) {
   theme::apply(this);
@@ -473,6 +504,18 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   centralLayout->addWidget(splitter, 1);
   setCentralWidget(central);
 
+  m_backupWarning = new BackupStatusLabel(this);
+  m_backupWarning->setObjectName(QStringLiteral("backupFailureStatus"));
+  m_backupWarning->setProperty("backupWarning", true);
+  m_backupWarning->setText(QStringLiteral("Last backup failed — see Account > Settings > Backup"));
+  statusBar()->addPermanentWidget(m_backupWarning);
+  m_backupWarning->hide();
+
+  m_lastBackup = new BackupStatusLabel(this);
+  m_lastBackup->setObjectName(QStringLiteral("lastBackupStatus"));
+  statusBar()->addPermanentWidget(m_lastBackup);
+  updateBackupStatus();
+
   m_idleCountdown = new QLabel(this);
   m_idleCountdown->setObjectName(QStringLiteral("idleLockCountdown"));
   m_idleCountdown->setContentsMargins(theme::scaled(8), 0, theme::scaled(8), 0);
@@ -495,8 +538,10 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
 
   // Mark the quote line stale if a trading session ends while the window is open.
   auto *quoteClock = new QTimer(this);
+  quoteClock->setObjectName(QStringLiteral("statusRefreshTimer"));
   quoteClock->setInterval(60 * 1000);
   connect(quoteClock, &QTimer::timeout, this, &MainWindow::updateQuoteStatus);
+  connect(quoteClock, &QTimer::timeout, this, &MainWindow::updateBackupStatus);
   quoteClock->start();
 
   connect(m_sidebar, &QListWidget::currentRowChanged, this, [this](int row) {
@@ -634,8 +679,13 @@ void MainWindow::showSettings() {
   }
   auto *backupError = new QLabel(backup);
   backupError->setObjectName(QStringLiteral("backupSettingsError"));
+  backupError->setTextFormat(Qt::PlainText);
   backupError->setWordWrap(true);
   backupError->hide();
+  if (m_backups && !m_backups->automaticFailure().isEmpty()) {
+    backupError->setText(QStringLiteral("Last automatic backup failed: %1").arg(m_backups->automaticFailure()));
+    backupError->show();
+  }
   backupForm->addRow(backupError);
   layout->addWidget(backup);
   connect(choose, &QPushButton::clicked, dialog, [dialog, folderEdit] {
@@ -712,15 +762,98 @@ void MainWindow::showSettings() {
   dialog->adjustSize();
 }
 
-void MainWindow::backUpNow() {
-  if (!m_db.isEncrypted() || !m_db.isOpen())
+void MainWindow::setBackupScheduler(BackupScheduler *b) {
+  disconnect(m_backupConnection);
+  disconnect(m_backupDestroyed);
+  m_backups = b;
+  if (b) {
+    m_backupConnection = connect(b, &BackupScheduler::backupFinished, this, [this](bool ok, const QString &) {
+      updateBackupStatus();
+      if (m_manualBackup)
+        return;
+      if (ok) {
+        const QDateTime last = Backup::lastBackupUtc(m_db);
+        const QDateTime when = last.isValid() ? last.toLocalTime() : QDateTime::currentDateTime();
+        statusBar()->showMessage(QStringLiteral("Automatic backup saved %1").arg(when.toString(QStringLiteral("h:mm AP"))),
+                                 5000);
+      }
+    });
+    m_backupDestroyed = connect(b, &QObject::destroyed, this, [this] { m_backups = nullptr; });
+  }
+  updateBackupStatus();
+}
+
+void MainWindow::updateBackupStatus() {
+  if (!m_lastBackup || !m_backupWarning)
     return;
+  const QDateTime last = Backup::lastBackupUtc(m_db);
+  QString value = QStringLiteral("never");
+  QString tip = QStringLiteral("No backup has been made yet.");
+  if (last.isValid()) {
+    const qint64 seconds = last.secsTo(QDateTime::currentDateTimeUtc());
+    const qint64 minutes = seconds / 60;
+    const qint64 hours = minutes / 60;
+    const qint64 days = hours / 24;
+    if (minutes < 1)
+      value = QStringLiteral("just now");
+    else if (minutes < 60)
+      value = minutes == 1 ? QStringLiteral("1 minute ago") : QStringLiteral("%1 minutes ago").arg(minutes);
+    else if (hours < 24)
+      value = hours == 1 ? QStringLiteral("1 hour ago") : QStringLiteral("%1 hours ago").arg(hours);
+    else if (days < 7)
+      value = days == 1 ? QStringLiteral("1 day ago") : QStringLiteral("%1 days ago").arg(days);
+    else
+      value = last.toLocalTime().toString(QStringLiteral("MMM d, yyyy"));
+    tip = QStringLiteral("Last successful backup: %1")
+              .arg(last.toLocalTime().toString(QStringLiteral("MMM d, yyyy h:mm AP")));
+  }
+  m_lastBackup->setContentsMargins(theme::scaled(8), 0, theme::scaled(8), 0);
+  m_backupWarning->setContentsMargins(theme::scaled(8), 0, theme::scaled(8), 0);
+  m_lastBackup->setText(QStringLiteral("Last backup: %1").arg(value));
+  m_lastBackup->setToolTip(tip);
+  m_lastBackup->updateGeometry();
+
+  const QString failure = m_backups ? m_backups->automaticFailure() : QString();
+  m_backupWarning->setToolTip(failure.isEmpty() ? QString() : backupToolTip(failure));
+  m_backupWarning->setVisible(!failure.isEmpty());
+  m_backupWarning->updateGeometry();
+}
+
+void MainWindow::backUpNow() {
   QString path, error;
-  const bool ok = m_backups ? m_backups->backUpNow(&path, &error) : BackupScheduler(m_db).backUpNow(&path, &error);
-  if (ok)
-    statusBar()->showMessage(QStringLiteral("Backed up to %1").arg(path), 8000);
-  else
-    QMessageBox::warning(this, QStringLiteral("Back Up Now"), QStringLiteral("The backup could not be written.\n%1").arg(error));
+  bool ok = false;
+  if (!m_db.isEncrypted() || !m_db.isOpen()) {
+    error = QStringLiteral("The ledger is not open. Sign in and try again.");
+  } else {
+    m_manualBackup = true;
+    ok = m_backups ? m_backups->backUpNow(&path, &error) : BackupScheduler(m_db).backUpNow(&path, &error);
+    m_manualBackup = false;
+  }
+  updateBackupStatus();
+
+  // Show the result above Settings when the backup was started there.
+  QWidget *parent = this;
+  if (auto *settings = findChild<QDialog *>(QStringLiteral("settingsDialog")); settings && settings->isVisible())
+    parent = settings;
+
+  if (ok) {
+    QDateTime written = Backup::fileNameTime(QFileInfo(path).fileName());
+    if (!written.isValid())
+      written = Backup::lastBackupUtc(m_db).toLocalTime();
+    const QString message = QStringLiteral("Backup saved %1").arg(written.toLocalTime().toString(QStringLiteral("h:mm AP")));
+    statusBar()->showMessage(message, 5000);
+    QPointer<QDialog> dialog = makeBackupSavedDialog(parent, path, written, m_backupFolderOpener);
+    QPointer<MainWindow> guard(this);
+    dialog->exec();
+    delete dialog.data();
+    if (guard)
+      statusBar()->showMessage(message, 5000);
+  } else {
+    statusBar()->showMessage(QStringLiteral("Backup failed"), 5000);
+    QPointer<QDialog> dialog = makeBackupFailedDialog(parent, error);
+    dialog->exec();
+    delete dialog.data();
+  }
 }
 
 void MainWindow::restoreFromBackup() {
@@ -745,6 +878,8 @@ void MainWindow::restoreFromBackup() {
 }
 
 MainWindow::~MainWindow() {
+  disconnect(m_backupConnection);
+  disconnect(m_backupDestroyed);
   m_fetchQueue.clear();
   if (m_fetchThread) {
     disconnect(m_fetchThread, nullptr, this, nullptr);
@@ -1044,6 +1179,7 @@ void MainWindow::refresh() {
   m_loading = false;
   updateMoveActions();
   updateEditActions();
+  updateBackupStatus();
 }
 
 void MainWindow::changeFontSize(int size) {

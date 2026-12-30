@@ -8,6 +8,9 @@
 #include <QHash>
 #include <QMainWindow>
 #include <QStringList>
+#include <QUrl>
+
+#include <functional>
 
 class QAction;
 class QLabel;
@@ -50,7 +53,9 @@ public:
   void showSettings();
   void backUpNow();
   void restoreFromBackup();
-  void setBackupScheduler(BackupScheduler *b) { m_backups = b; }
+  void setBackupScheduler(BackupScheduler *b);
+  // Tests replace this so that Open Folder never launches a file manager.
+  void setBackupFolderOpener(std::function<bool(const QUrl &)> opener) { m_backupFolderOpener = std::move(opener); }
 
   void newAccount();
   void editAccount();
@@ -113,6 +118,7 @@ private:
   void warnIfBeforeOpening(qint64 accountId, QDate date);
   void changeFontSize(int size);
   void updateQuoteStatus();
+  void updateBackupStatus();
 
   QHash<qint64, RegisterView> m_registerViews;
   qint64 m_activeRegister = 0;
@@ -147,6 +153,12 @@ private:
   QWidget *m_idleNotice = nullptr;
   QLabel *m_idleNoticeLabel = nullptr;
   BackupScheduler *m_backups = nullptr;
+  QMetaObject::Connection m_backupConnection;
+  QMetaObject::Connection m_backupDestroyed;
+  QLabel *m_lastBackup = nullptr;
+  QLabel *m_backupWarning = nullptr;
+  bool m_manualBackup = false;
+  std::function<bool(const QUrl &)> m_backupFolderOpener;
 };
 
 } // namespace zledger

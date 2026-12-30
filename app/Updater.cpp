@@ -849,7 +849,7 @@ void Updater::runLinuxInstaller(const linuxupdate::Command &command, InstallDone
       output->remove(0, output->size() - kMaxInstallOutput);
   };
   connect(process, &QProcess::readyReadStandardOutput, this, collect);
-  connect(process, &QProcess::finished, this, [process, collect, output, done](int code, QProcess::ExitStatus status) {
+  connect(process, &QProcess::finished, this, [collect, output, done](int code, QProcess::ExitStatus status) {
     collect();
     linuxupdate::Result result;
     result.exitCode = code;

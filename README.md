@@ -151,14 +151,16 @@ update-signing key, it refuses to install the download and says so.
 On Linux (Debian and Ubuntu, including COSMIC, GNOME, and KDE), zledger copies
 the verified package into a private temporary folder and checks its SHA256 again.
 It then installs that copy with `pkexec /usr/bin/apt-get install -y`; your
-desktop shows a **polkit** prompt asking for administrator authorization. If
-`pkexec` is on `PATH` and installation succeeds, choose **Restart Now** to
+desktop shows a **polkit** prompt asking for administrator authorization. When
+installation succeeds, choose **Restart Now** to
 close the ledger safely and start the new version, or **Later** to keep working
 until you restart. If `pkexec` is missing, you cancel or fail authorization, or
 the installation fails, zledger shows the manual command
 `sudo apt install ./zledger_<version>_amd64.deb` and the saved package's full
 path, with buttons to copy either one or open the folder. Run that command from
-the package's folder. On macOS it
+the package's folder.
+
+On macOS it
 opens the disk image so zledger.app can be dragged to Applications. There is no
 build for Intel Macs; on macOS x86_64 the updater says that the release has no
 build for macOS x86_64.

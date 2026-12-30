@@ -112,12 +112,25 @@ SummaryQuoteStatus summaryQuoteStatus(const Summary &summary, QuoteService &quot
   QStringList older;
   QStringList unpriced;
   QSet<QString> seen;
+  QSet<QString> seenManual;
+  QStringList manual;
 
   for (const AccountValue &account : summary.accounts) {
     if (account.account.type != AccountType::Brokerage)
       continue;
     out.visible = true;
     for (const HoldingValue &h : account.holdings) {
+      // Manual-price holdings are not quotes: they never set the time, never
+      // count as stale, and are mentioned separately.
+      if (h.position.manual || h.price.manual) {
+        const QString key = h.position.securityId > 0 ? QStringLiteral("#%1").arg(h.position.securityId)
+                                                      : h.position.label();
+        if (!seenManual.contains(key)) {
+          seenManual.insert(key);
+          manual << h.position.label();
+        }
+        continue;
+      }
       const QString symbol = h.position.symbol;
       if (seen.contains(symbol))
         continue;
@@ -145,6 +158,9 @@ SummaryQuoteStatus summaryQuoteStatus(const Summary &summary, QuoteService &quot
       out.stale = true;
       reasons << QStringLiteral("The newest quote is more than one trading session old.");
     }
+  } else if (!manual.isEmpty() && failures.isEmpty() && unpriced.isEmpty()) {
+    out.text = QStringLiteral("Manual prices only");
+    reasons << QStringLiteral("Every open holding is priced by hand.");
   } else {
     // Brokerage accounts exist, but no holding has a market quote yet.
     out.text = QStringLiteral("No quotes yet");
@@ -166,6 +182,11 @@ SummaryQuoteStatus summaryQuoteStatus(const Summary &summary, QuoteService &quot
 
   if (out.stale)
     out.text += QStringLiteral(" — stale");
+  if (!manual.isEmpty())
+    reasons << QStringLiteral("%1 manual %2 priced by hand, not included: %3")
+                   .arg(manual.size())
+                   .arg(manual.size() == 1 ? QStringLiteral("holding") : QStringLiteral("holdings"),
+                        manual.join(QStringLiteral(", ")));
   if (reasons.isEmpty())
     reasons << QStringLiteral("Time of the newest market price for open holdings. Each brokerage account shows the price and time for each symbol.");
 

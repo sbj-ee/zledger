@@ -13,6 +13,8 @@ class QComboBox;
 class QDateEdit;
 class QLabel;
 class QLineEdit;
+class QPushButton;
+class QTableWidget;
 class QTimer;
 
 namespace zledger {
@@ -122,6 +124,7 @@ private:
   QComboBox *m_type = nullptr;
   QLineEdit *m_description = nullptr;
   QLineEdit *m_symbol = nullptr;
+  QLineEdit *m_name = nullptr; // holding name; required when the symbol is blank
   QTimer *m_symbolTimer = nullptr;
   QLineEdit *m_shares = nullptr;
   QLineEdit *m_price = nullptr;
@@ -131,6 +134,43 @@ private:
   QLineEdit *m_cash = nullptr;
   QLineEdit *m_notes = nullptr;
   QLabel *m_error = nullptr;
+};
+
+// Holding editor (0.7.0): name, optional ticker, manual price and its date.
+class HoldingDialog : public QDialog {
+  Q_OBJECT
+public:
+  explicit HoldingDialog(Security security, QWidget *parent = nullptr);
+  Security security() const { return m_security; }
+  // Validates the fields into the security. Returns an error message or empty.
+  QString collect(Security *out) const;
+
+private:
+  void updateManualState();
+  Security m_security;
+  QLineEdit *m_name = nullptr;
+  QLineEdit *m_ticker = nullptr;
+  QCheckBox *m_manual = nullptr;
+  QLineEdit *m_price = nullptr;
+  QDateEdit *m_asOf = nullptr;
+  QLabel *m_error = nullptr;
+};
+
+// Lists the open holdings of one brokerage account; Edit opens HoldingDialog.
+class HoldingsDialog : public QDialog {
+  Q_OBJECT
+public:
+  HoldingsDialog(Database &db, qint64 accountId, QWidget *parent = nullptr);
+  bool changed() const { return m_changed; }
+  void editSelected();
+
+private:
+  void reload();
+  Database &m_db;
+  qint64 m_accountId = 0;
+  bool m_changed = false;
+  QTableWidget *m_table = nullptr;
+  QPushButton *m_edit = nullptr;
 };
 
 } // namespace zledger

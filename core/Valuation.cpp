@@ -1,6 +1,7 @@
 #include "Valuation.hpp"
 
 #include <QHash>
+#include <QTimeZone>
 
 // 128-bit integers prevent overflow in intermediate fixed-point calculations.
 // GCC and Clang support this extension; declare the alias once without warning.
@@ -45,13 +46,22 @@ QVector<Position> positions(const QVector<BrokerageEntry> &entries) {
   QHash<QString, Position> bySymbol;
   QStringList order;
   for (const auto &e : entries) {
-    if (e.symbol.isEmpty())
+    if (e.symbol.isEmpty() && e.securityId == 0)
       continue;
-    if (!bySymbol.contains(e.symbol)) {
-      bySymbol.insert(e.symbol, Position{e.symbol, 0, 0, std::nullopt});
-      order << e.symbol;
+    // Key by holding id when known, so name-only holdings stay distinct.
+    const QString key = e.securityId > 0 ? QStringLiteral("#%1").arg(e.securityId) : e.symbol;
+    if (!bySymbol.contains(key)) {
+      Position fresh;
+      fresh.symbol = e.symbol;
+      fresh.securityId = e.securityId;
+      fresh.name = e.holdingName;
+      fresh.manual = e.holdingManual;
+      fresh.manualPrice = e.holdingManualPrice;
+      fresh.manualPriceAsOf = e.holdingManualPriceAsOf;
+      bySymbol.insert(key, fresh);
+      order << key;
     }
-    Position &p = bySymbol[e.symbol];
+    Position &p = bySymbol[key];
     if (addsShares(e.type)) {
       if (e.type == QLatin1String("buy") && !p.earliestBuyPrice && e.shares > 0) {
         // cost per share = cost basis / shares
@@ -120,7 +130,23 @@ AccountValue Valuator::valueAccount(const Account &a, const QDateTime &now) {
   for (const Position &p : positions(entries)) {
     HoldingValue h;
     h.position = p;
-    h.price = m_quotes.currentPrice(p.symbol, now, p.earliestBuyPrice);
+    if (p.manual) {
+      // Priced by hand: never look at quotes, and never mark it stale.
+      h.price.manual = true;
+      h.price.manualAsOf = p.manualPriceAsOf;
+      if (p.manualPrice && *p.manualPrice > 0) {
+        h.price.source = ResolvedPrice::Source::Manual;
+        h.price.price = *p.manualPrice;
+        h.price.asOf = p.manualPriceAsOf.isValid()
+                           ? QDateTime(p.manualPriceAsOf, QTime(0, 0), QTimeZone::utc())
+                           : QDateTime();
+      } else if (p.earliestBuyPrice && *p.earliestBuyPrice > 0) {
+        h.price.source = ResolvedPrice::Source::CostBasis;
+        h.price.price = *p.earliestBuyPrice;
+      }
+    } else {
+      h.price = m_quotes.currentPrice(p.symbol, now, p.earliestBuyPrice);
+    }
     if (h.price.hasPrice()) {
       h.marketValue = marketValueCents(p.shares, h.price.price);
       v.value += h.marketValue;

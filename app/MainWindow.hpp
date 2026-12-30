@@ -65,6 +65,7 @@ public:
   void deleteEntry();
   void reconcileAccount();
   void showReconcileHistory();
+  void editHoldings();
 
   // Fetches quotes for symbols on a worker thread. Results are stored on the
   // UI thread through the quote cache. Failures keep the cached price.
@@ -118,6 +119,7 @@ private:
   void warnIfBeforeOpening(qint64 accountId, QDate date);
   void changeFontSize(int size);
   void updateQuoteStatus();
+  void finishRefreshSummary();
   void updateBackupStatus();
 
   QHash<qint64, RegisterView> m_registerViews;
@@ -141,6 +143,7 @@ private:
   QAction *m_deleteEntry = nullptr;
   QAction *m_reconcile = nullptr;
   QAction *m_reconcileHistory = nullptr;
+  QAction *m_holdings = nullptr;
   QAction *m_oldestEntry = nullptr;
   QAction *m_newestEntry = nullptr;
   Summary m_summarySnapshot;
@@ -159,6 +162,10 @@ private:
   QLabel *m_backupWarning = nullptr;
   bool m_manualBackup = false;
   std::function<bool(const QUrl &)> m_backupFolderOpener;
+  bool m_refreshSummaryPending = false;
+  int m_refreshUpdated = 0;
+  int m_refreshFailed = 0;
+  QStringList m_refreshErrors;
 };
 
 } // namespace zledger

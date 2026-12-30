@@ -2,6 +2,12 @@
 
 #include "EntryRules.hpp"
 #include "Theme.hpp"
+#include "Valuation.hpp"
+
+#include <QAbstractItemView>
+#include <QHBoxLayout>
+#include <QMessageBox>
+#include <QSet>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -12,6 +18,8 @@
 #include <QTimer>
 #include <QLabel>
 #include <QLineEdit>
+#include <QHeaderView>
+#include <QTableWidget>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -337,6 +345,10 @@ BrokerageEntryDialog::BrokerageEntryDialog(qint64 accountId, bool adding, SaveFn
   m_description->setObjectName(QStringLiteral("entryDescription"));
   m_symbol = new QLineEdit(this);
   m_symbol->setObjectName(QStringLiteral("entrySymbol"));
+  m_symbol->setToolTip(QStringLiteral("Optional. Leave blank for a fund or bond without a ticker, and enter its name."));
+  m_name = new QLineEdit(this);
+  m_name->setObjectName(QStringLiteral("entryHoldingName"));
+  m_name->setToolTip(QStringLiteral("Name of the holding. Required when there is no symbol. A holding without a symbol is priced by hand."));
   m_symbolTimer = new QTimer(this);
   m_symbolTimer->setSingleShot(true);
   m_symbolTimer->setInterval(350);
@@ -374,6 +386,7 @@ BrokerageEntryDialog::BrokerageEntryDialog(qint64 accountId, bool adding, SaveFn
   form->addRow(QStringLiteral("Type:"), m_type);
   form->addRow(QStringLiteral("Description:"), m_description);
   form->addRow(QStringLiteral("Symbol:"), m_symbol);
+  form->addRow(QStringLiteral("Holding name:"), m_name);
   form->addRow(QStringLiteral("Shares:"), m_shares);
   form->addRow(QStringLiteral("Price:"), m_price);
   form->addRow(m_costLabel, m_cost);
@@ -448,6 +461,7 @@ void BrokerageEntryDialog::setEntry(const BrokerageEntry &entry) {
     m_type->setCurrentIndex(index);
   m_description->setText(entry.description);
   m_symbol->setText(entry.symbol);
+  m_name->setText(entry.holdingName == entry.symbol ? QString() : entry.holdingName);
   m_shares->setText(entry.shares == 0 ? QString() : formatSharesE6(entry.shares));
   m_price->setText(entry.pricePerShare ? formatPriceE4(*entry.pricePerShare) : QString());
   m_cost->setText(centsText(entry.costBasis));
@@ -477,11 +491,18 @@ bool BrokerageEntryDialog::collect(BrokerageEntry *entry, QString *error) {
   const bool needsShares = entry->type == QLatin1String("buy") || entry->type == QLatin1String("sell") ||
                            entry->type == QLatin1String("reinvest") || entry->type == QLatin1String("split") ||
                            entry->type == QLatin1String("transfer_in") || entry->type == QLatin1String("transfer_out");
-  if (needsShares && entry->symbol.isEmpty()) {
-    *error = QStringLiteral("Enter a symbol.");
+  entry->holdingName = m_name->text().trimmed();
+  if (needsShares && entry->symbol.isEmpty() && entry->holdingName.isEmpty()) {
+    *error = QStringLiteral("Enter a symbol, or a holding name if there is no ticker.");
     m_symbol->setFocus();
     return false;
   }
+  // Keep the existing holding when neither the symbol nor the name changed,
+  // so editing an entry never moves it to another holding.
+  const bool sameSymbol = entry->symbol == m_entry.symbol;
+  const bool sameName = entry->holdingName.isEmpty() || entry->holdingName == m_entry.holdingName ||
+                        (m_entry.holdingName == m_entry.symbol && entry->holdingName.isEmpty());
+  entry->securityId = (m_entry.securityId > 0 && sameSymbol && sameName) ? m_entry.securityId : 0;
   message = validateShares(m_shares->text(), &entry->shares, needsShares);
   if (!message.isEmpty()) {
     *error = message;
@@ -554,6 +575,7 @@ void BrokerageEntryDialog::resetForNext() {
   m_type->setCurrentIndex(0);
   m_description->clear();
   m_symbol->clear();
+  m_name->clear();
   m_shares->clear();
   m_price->clear();
   m_cost->clear();
@@ -570,6 +592,189 @@ void BrokerageEntryDialog::keyPressEvent(QKeyEvent *event) {
     return;
   }
   QDialog::keyPressEvent(event);
+}
+
+
+HoldingDialog::HoldingDialog(Security security, QWidget *parent) : QDialog(parent), m_security(std::move(security)) {
+  theme::apply(this);
+  setObjectName(QStringLiteral("holdingDialog"));
+  setWindowTitle(QStringLiteral("Edit Holding"));
+  setModal(true);
+  setMinimumWidth(440);
+  auto *layout = new QVBoxLayout(this);
+  auto *form = new QFormLayout;
+  m_name = new QLineEdit(m_security.name, this);
+  m_name->setObjectName(QStringLiteral("holdingName"));
+  m_ticker = new QLineEdit(m_security.ticker, this);
+  m_ticker->setObjectName(QStringLiteral("holdingTicker"));
+  m_ticker->setToolTip(QStringLiteral("Optional. A holding without a ticker is priced by hand."));
+  m_manual = new QCheckBox(QStringLiteral("Manual price (skip quote updates)"), this);
+  m_manual->setObjectName(QStringLiteral("holdingManual"));
+  m_manual->setChecked(m_security.isManual());
+  m_price = new QLineEdit(this);
+  m_price->setObjectName(QStringLiteral("holdingManualPrice"));
+  if (m_security.manualPriceValue)
+    m_price->setText(formatPriceE4(*m_security.manualPriceValue));
+  m_price->setToolTip(QStringLiteral("Price per share, entered by hand."));
+  m_asOf = new QDateEdit(m_security.manualPriceAsOf.isValid() ? m_security.manualPriceAsOf : QDate::currentDate(), this);
+  m_asOf->setObjectName(QStringLiteral("holdingManualAsOf"));
+  m_asOf->setCalendarPopup(true);
+  m_asOf->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+  form->addRow(QStringLiteral("Name:"), m_name);
+  form->addRow(QStringLiteral("Symbol:"), m_ticker);
+  form->addRow(QString(), m_manual);
+  form->addRow(QStringLiteral("Manual price per share:"), m_price);
+  form->addRow(QStringLiteral("Price as of:"), m_asOf);
+  layout->addLayout(form);
+  m_error = errorLabel(this);
+  layout->addWidget(m_error);
+  auto *box = buttons(this, QStringLiteral("Save"), true);
+  layout->addWidget(box);
+  connect(box, &QDialogButtonBox::accepted, this, [this] {
+    Security out;
+    const QString error = collect(&out);
+    if (!error.isEmpty()) {
+      setErrorText(m_error, error);
+      return;
+    }
+    m_security = out;
+    accept();
+  });
+  connect(box, &QDialogButtonBox::rejected, this, &QDialog::reject);
+  connect(m_ticker, &QLineEdit::textChanged, this, &HoldingDialog::updateManualState);
+  connect(m_manual, &QCheckBox::toggled, this, &HoldingDialog::updateManualState);
+  updateManualState();
+  m_name->setFocus();
+}
+
+void HoldingDialog::updateManualState() {
+  const bool noTicker = m_ticker->text().trimmed().isEmpty();
+  if (noTicker)
+    m_manual->setChecked(true);
+  m_manual->setEnabled(!noTicker);
+  m_manual->setToolTip(noTicker ? QStringLiteral("A holding without a ticker is always priced by hand.")
+                                : QStringLiteral("Skip quote updates for this holding and use the price entered here."));
+  const bool manual = m_manual->isChecked();
+  m_price->setEnabled(manual);
+  m_asOf->setEnabled(manual);
+}
+
+QString HoldingDialog::collect(Security *out) const {
+  *out = m_security;
+  out->name = m_name->text().trimmed();
+  out->ticker = normalizeSymbol(m_ticker->text());
+  out->manualPrice = m_manual->isChecked() || out->ticker.isEmpty();
+  if (out->ticker.isEmpty() && out->name.isEmpty())
+    return QStringLiteral("Enter a name for a holding without a ticker.");
+  if (out->manualPrice) {
+    const QString text = m_price->text().trimmed();
+    if (text.isEmpty()) {
+      out->manualPriceValue.reset();
+    } else {
+      const auto price = parsePriceE4(text);
+      if (!price || *price <= 0)
+        return QStringLiteral("Enter the manual price per share, for example 12.34.");
+      const bool priceChanged = !m_security.manualPriceValue || *m_security.manualPriceValue != *price;
+      out->manualPriceValue = *price;
+      out->manualPriceAsOf = m_asOf->date();
+      if (!out->manualPriceAsOf.isValid())
+        return QStringLiteral("Enter the date of the manual price.");
+      Q_UNUSED(priceChanged);
+    }
+  }
+  return {};
+}
+
+HoldingsDialog::HoldingsDialog(Database &db, qint64 accountId, QWidget *parent)
+    : QDialog(parent), m_db(db), m_accountId(accountId) {
+  theme::apply(this);
+  setObjectName(QStringLiteral("holdingsDialog"));
+  setWindowTitle(QStringLiteral("Holdings"));
+  setModal(true);
+  resize(640, 360);
+  auto *layout = new QVBoxLayout(this);
+  m_table = new QTableWidget(0, 4, this);
+  m_table->setObjectName(QStringLiteral("holdingsTable"));
+  m_table->setHorizontalHeaderLabels({QStringLiteral("Holding"), QStringLiteral("Name"), QStringLiteral("Price"),
+                                      QStringLiteral("Pricing")});
+  m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+  m_table->setSelectionMode(QAbstractItemView::SingleSelection);
+  m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  m_table->verticalHeader()->hide();
+  m_table->horizontalHeader()->setStretchLastSection(true);
+  layout->addWidget(m_table);
+  auto *row = new QHBoxLayout;
+  m_edit = new QPushButton(QStringLiteral("&Edit Holding…"), this);
+  m_edit->setObjectName(QStringLiteral("editHoldingButton"));
+  auto *close = new QPushButton(QStringLiteral("Close"), this);
+  row->addWidget(m_edit);
+  row->addStretch();
+  row->addWidget(close);
+  layout->addLayout(row);
+  connect(m_edit, &QPushButton::clicked, this, &HoldingsDialog::editSelected);
+  connect(m_table, &QTableWidget::cellDoubleClicked, this, [this](int, int) { editSelected(); });
+  connect(close, &QPushButton::clicked, this, &QDialog::accept);
+  reload();
+}
+
+void HoldingsDialog::reload() {
+  const qint64 previous = m_table->currentRow() >= 0 && m_table->item(m_table->currentRow(), 0)
+                              ? m_table->item(m_table->currentRow(), 0)->data(Qt::UserRole).toLongLong()
+                              : 0;
+  m_table->setRowCount(0);
+  const auto account = m_db.account(m_accountId);
+  if (!account)
+    return;
+  QSet<qint64> seen;
+  for (const BrokerageEntry &e : entriesFromOpening(*account, m_db.brokerageEntries(m_accountId))) {
+    if (e.securityId <= 0 || seen.contains(e.securityId))
+      continue;
+    seen.insert(e.securityId);
+    const auto s = m_db.security(e.securityId);
+    if (!s)
+      continue;
+    const int r = m_table->rowCount();
+    m_table->insertRow(r);
+    auto *label = new QTableWidgetItem(s->label());
+    label->setData(Qt::UserRole, s->id);
+    m_table->setItem(r, 0, label);
+    m_table->setItem(r, 1, new QTableWidgetItem(s->name));
+    QString price;
+    if (s->isManual())
+      price = s->manualPriceValue ? formatPriceE4(*s->manualPriceValue) : QStringLiteral("—");
+    m_table->setItem(r, 2, new QTableWidgetItem(price));
+    QString pricing = QStringLiteral("Quote updates");
+    if (s->isManual()) {
+      pricing = QStringLiteral("Manual");
+      if (s->manualPriceAsOf.isValid())
+        pricing += QStringLiteral(", as of %1").arg(s->manualPriceAsOf.toString(Qt::ISODate));
+    }
+    m_table->setItem(r, 3, new QTableWidgetItem(pricing));
+    if (s->id == previous)
+      m_table->selectRow(r);
+  }
+  if (m_table->currentRow() < 0 && m_table->rowCount() > 0)
+    m_table->selectRow(0);
+  m_table->resizeColumnsToContents();
+  m_edit->setEnabled(m_table->rowCount() > 0);
+}
+
+void HoldingsDialog::editSelected() {
+  const int r = m_table->currentRow();
+  if (r < 0 || !m_table->item(r, 0))
+    return;
+  const auto s = m_db.security(m_table->item(r, 0)->data(Qt::UserRole).toLongLong());
+  if (!s)
+    return;
+  HoldingDialog dialog(*s, this);
+  if (dialog.exec() != QDialog::Accepted)
+    return;
+  if (!m_db.updateSecurity(dialog.security())) {
+    QMessageBox::warning(this, QStringLiteral("Edit Holding"), m_db.lastError());
+    return;
+  }
+  m_changed = true;
+  reload();
 }
 
 } // namespace zledger

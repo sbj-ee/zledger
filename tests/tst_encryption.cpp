@@ -311,7 +311,7 @@ private slots:
     {
       Database db;
       QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
-      QCOMPARE(db.schemaVersion(), 3);
+      QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
       QCOMPARE(readAll(backup), original);
       QCOMPARE(db.account(bank)->openingDate, QDate(2026, 2, 3));
       QCOMPARE(db.account(broker)->openingDate, QDate(2026, 4, 5));
@@ -328,7 +328,7 @@ private slots:
     {
       Database db;
       QVERIFY(db.unlockEncrypted(path, kPassword));
-      QCOMPARE(db.schemaVersion(), 3);
+      QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
       QCOMPARE(db.account(bank)->openingDate, QDate(2026, 2, 3));
       QCOMPARE(db.account(empty)->openingDate, QDate(2026, 1, 10));
       QCOMPARE(readAll(backup), original);
@@ -345,7 +345,7 @@ private slots:
     {
       Database db;
       QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
-      QCOMPARE(db.schemaVersion(), 3);
+      QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
       QCOMPARE(db.account(bank)->openingDate, QDate(2026, 2, 3));
       QCOMPARE(db.account(empty)->openingDate, QDate(2026, 1, 10));
       QCOMPARE(db.bankEntries(bank).size(), 2);
@@ -405,7 +405,7 @@ private slots:
     {
       Database db;
       QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
-      QCOMPARE(db.schemaVersion(), 3);
+      QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
       QCOMPARE(readAll(backup), original);
       const auto rows = db.bankEntries(bank);
       QCOMPARE(rows.size(), 2);
@@ -420,7 +420,7 @@ private slots:
     {
       Database db;
       QVERIFY(db.unlockEncrypted(path, kPassword));
-      QCOMPARE(db.schemaVersion(), 3);
+      QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
       QCOMPARE(db.reconcileHistory(bank).size(), 1);
       QCOMPARE(readAll(backup), original);
       QCOMPARE(QDir(dir.path()).entryList({QStringLiteral("*.bak")}, QDir::Files).size(), 1);

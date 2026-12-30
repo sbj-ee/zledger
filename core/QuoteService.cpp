@@ -35,13 +35,42 @@ QStringList QuoteService::heldSymbols() {
     if (a.type != AccountType::Brokerage)
       continue;
     for (const Position &p : positions(entriesFromOpening(a, m_db.brokerageEntries(a.id)))) {
-      if (!p.symbol.isEmpty())
-        symbols.insert(p.symbol);
+      if (p.manual || p.symbol.isEmpty())
+        continue;
+      symbols.insert(p.symbol);
     }
   }
   QStringList out(symbols.begin(), symbols.end());
   out.sort();
   return out;
+}
+
+int QuoteService::manualHoldingCount() {
+  QSet<QString> ids;
+  for (const Account &a : m_db.accounts()) {
+    if (a.type != AccountType::Brokerage)
+      continue;
+    for (const Position &p : positions(entriesFromOpening(a, m_db.brokerageEntries(a.id)))) {
+      if (p.manual)
+        ids.insert(p.securityId > 0 ? QStringLiteral("#%1").arg(p.securityId) : p.symbol);
+    }
+  }
+  return static_cast<int>(ids.size());
+}
+
+bool QuoteService::isManualTicker(const QString &ticker) {
+  const QString t = ticker.trimmed().toUpper();
+  if (t.isEmpty())
+    return false;
+  const auto s = m_db.securityByTicker(t);
+  return s && s->isManual();
+}
+
+QString QuoteService::refreshSummaryText(int updated, int manualSkipped, int failed) {
+  QString text = QStringLiteral("Quotes refreshed: %1 updated, %2 manual (skipped)").arg(updated).arg(manualSkipped);
+  if (failed > 0)
+    text += QStringLiteral(", %1 failed").arg(failed);
+  return text;
 }
 
 bool QuoteService::storeQuote(const Quote &q, const QDateTime &fetchedAt) {
@@ -162,6 +191,10 @@ RefreshReport QuoteService::refresh(const QStringList &symbols, const QDateTime 
   const QDate today = now.toUTC().date();
 
   for (const QString &symbol : symbols) {
+    if (isManualTicker(symbol)) {
+      ++report.manualSkipped;
+      continue;
+    }
     QString error;
     if (const auto q = m_provider.fetchQuote(symbol, &error)) {
       if (storeQuote(*q, now)) {
@@ -197,6 +230,8 @@ RefreshReport QuoteService::refresh(const QStringList &symbols, const QDateTime 
       peers << held;
   }
   for (const QString &symbol : symbols) {
+    if (isManualTicker(symbol))
+      continue;
     const auto windows = findGaps(symbol, peers);
     int fetched = 0;
     for (const auto &w : windows) {

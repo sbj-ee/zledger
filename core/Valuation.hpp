@@ -10,6 +10,14 @@ struct Position {
   SharesE6 shares = 0;
   Cents costBasis = 0;                  // remaining cost of the open shares
   std::optional<PriceE4> earliestBuyPrice; // cost per share of the first buy
+  qint64 securityId = 0;   // holding id (schema 4); 0 for legacy rows
+  QString name;            // holding name
+  bool manual = false;     // priced by hand; quote updates skip it
+  std::optional<PriceE4> manualPrice;
+  QDate manualPriceAsOf;
+
+  // Ticker, or the name when the holding has no ticker.
+  QString label() const { return symbol.isEmpty() ? name : symbol; }
 };
 
 struct HoldingValue {

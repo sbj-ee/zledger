@@ -341,6 +341,10 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   m_reconcile->setObjectName(QStringLiteral("reconcileAction"));
   connect(m_reconcile, &QAction::triggered, this, &MainWindow::reconcileAccount);
   m_reconcileHistory = accountMenu->addAction(QStringLiteral("Reconcile &History…"));
+  m_holdings = accountMenu->addAction(QStringLiteral("&Holdings…"));
+  m_holdings->setObjectName(QStringLiteral("holdingsAction"));
+  m_holdings->setToolTip(QStringLiteral("Edit holdings: names, tickers, and manual prices."));
+  connect(m_holdings, &QAction::triggered, this, &MainWindow::editHoldings);
   m_reconcileHistory->setObjectName(QStringLiteral("reconcileHistoryAction"));
   connect(m_reconcileHistory, &QAction::triggered, this, &MainWindow::showReconcileHistory);
 
@@ -454,7 +458,13 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   connect(summaryAction, &QAction::triggered, this, &MainWindow::showSummary);
   auto *refreshAction = toolbar->addAction(QStringLiteral("Refresh Quotes"));
   connect(refreshAction, &QAction::triggered, this, [this] {
+    m_refreshSummaryPending = true;
+    m_refreshUpdated = 0;
+    m_refreshFailed = 0;
+    m_refreshErrors.clear();
     fetchSymbolsAsync(m_quotes.heldSymbols());
+    if (!m_fetchRunning && m_fetchQueue.isEmpty())
+      finishRefreshSummary();
   });
   m_moveUp = toolbar->addAction(QStringLiteral("Move Up"));
   m_moveUp->setObjectName(QStringLiteral("moveUpAction"));
@@ -1039,7 +1049,7 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
       t->item(i, 0)->setData(kEntryIdRole, e.id);
       t->setItem(i, 1, ro(e.type));
       t->setItem(i, 2, ro(e.description));
-      t->setItem(i, 3, ro(e.symbol));
+      t->setItem(i, 3, ro(e.symbol.isEmpty() ? e.holdingName : e.symbol));
       t->setItem(i, 4, ro(formatSharesE6(e.shares), Qt::AlignRight | Qt::AlignVCenter));
       t->setItem(i, 5, ro(e.pricePerShare ? formatPriceE4(*e.pricePerShare) : QString(),
                           Qt::AlignRight | Qt::AlignVCenter));
@@ -1075,7 +1085,24 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
         const QString failure = m_quotes.refreshFailure(h.position.symbol);
         const bool stale = quoteOlderThanOneSession(h.price, now) || !failure.isEmpty();
         QString freshness;
-        if (h.price.source == ResolvedPrice::Source::CostBasis)
+        if (h.position.manual) {
+          const QString asOf = h.position.manualPriceAsOf.isValid()
+                                   ? h.position.manualPriceAsOf.toString(Qt::ISODate)
+                                   : QString();
+          if (h.price.source == ResolvedPrice::Source::Manual) {
+            freshness = asOf.isEmpty() ? QStringLiteral("manual") : QStringLiteral("manual, as of %1").arg(asOf);
+            holdingTips << (asOf.isEmpty() ? QStringLiteral("%1: price entered by hand.").arg(h.position.label())
+                                          : QStringLiteral("%1: price entered by hand on %2.").arg(h.position.label(), asOf));
+          } else if (h.price.source == ResolvedPrice::Source::CostBasis) {
+            freshness = QStringLiteral("manual, no price yet (at cost)");
+            holdingTips << QStringLiteral("%1: manual holding with no manual price yet; valued at its cost per share.")
+                               .arg(h.position.label());
+          } else {
+            freshness = QStringLiteral("manual, no price yet");
+            holdingTips << QStringLiteral("%1: manual holding with no price yet. Use Account > Holdings to enter one.")
+                               .arg(h.position.label());
+          }
+        } else if (h.price.source == ResolvedPrice::Source::CostBasis)
           freshness = QStringLiteral("cost basis, stale");
         else if (!h.price.hasPrice())
           freshness = QStringLiteral("no quote");
@@ -1083,8 +1110,10 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
           freshness = QStringLiteral("as of %1, %2")
                           .arg(priceTimeText(h.price), stale ? QStringLiteral("stale") : QStringLiteral("fresh"));
         lines << QStringLiteral("%1: %2 shares at %3 = %4 — %5")
-                     .arg(h.position.symbol, formatSharesE6(h.position.shares), price,
+                     .arg(h.position.label(), formatSharesE6(h.position.shares), price,
                           h.price.hasPrice() ? formatCents(h.marketValue) : QStringLiteral("—"), freshness);
+        if (h.position.manual)
+          continue;
         if (!failure.isEmpty())
           holdingTips << QStringLiteral("%1: the last refresh failed: %2. The last known price is carried forward.")
                              .arg(h.position.symbol, failure);
@@ -1285,6 +1314,7 @@ void MainWindow::updateEditActions() {
   const bool bank = account && account->type == AccountType::Bank;
   m_reconcile->setEnabled(bank);
   m_reconcileHistory->setEnabled(bank);
+  m_holdings->setEnabled(onAccount && !bank);
 }
 
 void MainWindow::saveRegisterView() {
@@ -1757,6 +1787,27 @@ void MainWindow::reconcileAccount() {
   }
 }
 
+void MainWindow::editHoldings() {
+  const qint64 id = selectedAccount();
+  const auto account = m_db.account(id);
+  if (!account || account->type != AccountType::Brokerage)
+    return;
+  HoldingsDialog dialog(m_db, id, this);
+  dialog.exec();
+  if (dialog.changed()) {
+    refresh();
+    showAccount(id);
+  }
+}
+
+void MainWindow::finishRefreshSummary() {
+  m_refreshSummaryPending = false;
+  QString text = QuoteService::refreshSummaryText(m_refreshUpdated, m_quotes.manualHoldingCount(), m_refreshFailed);
+  if (!m_refreshErrors.isEmpty())
+    text += QStringLiteral(" (%1)").arg(m_refreshErrors.join(QStringLiteral(", ")));
+  statusBar()->showMessage(text, 15000);
+}
+
 void MainWindow::showReconcileHistory() {
   const qint64 id = selectedAccount();
   const auto account = m_db.account(id);
@@ -1776,6 +1827,8 @@ void MainWindow::showReconcileHistory() {
 void MainWindow::fetchSymbolsAsync(const QStringList &symbols) {
   for (const QString &symbol : symbols) {
     const QString normalized = normalizeSymbol(symbol);
+    if (m_quotes.isManualTicker(normalized))
+      continue; // manual-price holdings are never requested
     if (!normalized.isEmpty() && !m_fetchQueue.contains(normalized))
       m_fetchQueue << normalized;
   }
@@ -1800,15 +1853,30 @@ void MainWindow::prefetchSymbol(const QString &symbol) {
 void MainWindow::startNextFetch() {
   if (m_fetchRunning || m_fetchQueue.isEmpty())
     return;
+  while (!m_fetchQueue.isEmpty() && m_quotes.isManualTicker(m_fetchQueue.first()))
+    m_fetchQueue.removeFirst();
+  if (m_fetchQueue.isEmpty()) {
+    if (m_refreshSummaryPending)
+      finishRefreshSummary();
+    emit quoteFetchFinished();
+    return;
+  }
   const QString symbol = m_fetchQueue.takeFirst();
   m_fetchRunning = true;
   auto *thread = new QuoteFetchThread(m_quotes.provider(), symbol, this);
   m_fetchThread = thread;
   connect(thread, &QThread::finished, this, [this, thread] {
     if (thread->quote) {
-      if (!m_quotes.storeQuote(*thread->quote, QDateTime::currentDateTimeUtc()))
+      if (m_quotes.storeQuote(*thread->quote, QDateTime::currentDateTimeUtc())) {
+        ++m_refreshUpdated;
+      } else {
+        ++m_refreshFailed;
+        m_refreshErrors << thread->symbol();
         m_quotes.recordRefreshFailure(thread->symbol(), QStringLiteral("the quote could not be stored"));
+      }
     } else {
+      ++m_refreshFailed;
+      m_refreshErrors << thread->symbol();
       m_quotes.recordRefreshFailure(thread->symbol(), thread->error);
     }
     if (m_fetchThread == thread)
@@ -1816,8 +1884,11 @@ void MainWindow::startNextFetch() {
     thread->deleteLater();
     m_fetchRunning = false;
     refresh();
-    if (m_fetchQueue.isEmpty())
+    if (m_fetchQueue.isEmpty()) {
+      if (m_refreshSummaryPending)
+        finishRefreshSummary();
       emit quoteFetchFinished();
+    }
     else
       startNextFetch();
   });

@@ -12,8 +12,11 @@ struct ResolvedPrice {
     CachedQuote,   // last stored quote (offline or refresh not due)
     HistoryClose,  // last stored daily close on or before the date
     CostBasis,     // no price ever stored: earliest buy's cost per share
-    None           // nothing known at all
+    None,          // nothing known at all
+    Manual         // price entered by hand for a manual-price holding
   };
+  bool manual = false;   // the holding is priced by hand (even if no manual price yet)
+  QDate manualAsOf;      // as-of date of the manual price
   Source source = Source::None;
   PriceE4 price = 0;
   QDateTime asOf;  // timestamp (quote) or date (close) the price is from
@@ -25,6 +28,7 @@ struct ResolvedPrice {
 struct RefreshReport {
   int quotesUpdated = 0;
   int quotesFailed = 0;
+  int manualSkipped = 0; // manual-price holdings left alone
   int historyRowsStored = 0;
   int gapWindowsFetched = 0;
   QStringList errors;
@@ -48,8 +52,15 @@ public:
   int refreshIntervalMinutes();
   void setRefreshIntervalMinutes(int minutes);
 
-  // Symbols held in any brokerage account (net shares != 0).
+  // Tickers held in any brokerage account (net shares != 0), excluding
+  // manual-price holdings, which quote updates never request.
   QStringList heldSymbols();
+  // Number of distinct open manual-price holdings (by holding id).
+  int manualHoldingCount();
+  // True when the ticker belongs to a manual-price holding.
+  bool isManualTicker(const QString &ticker);
+  // "N updated, M manual (skipped)", plus failures when there are any.
+  static QString refreshSummaryText(int updated, int manualSkipped, int failed);
 
   // Refresh latest quotes and daily history (incremental + gap backfill) for
   // the given symbols. Failures leave the cached data untouched.

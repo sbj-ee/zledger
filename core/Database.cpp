@@ -309,6 +309,56 @@ bool Database::migrate() {
       }
     }
   }
+  if (version < 4) {
+    // Schema 4: holdings become rows of their own, keyed by id, so a holding
+    // can have no ticker and can be priced by hand.
+    const char *const kSchemaV4[] = {
+        "CREATE TABLE IF NOT EXISTS securities ("
+        "  id INTEGER PRIMARY KEY,"
+        "  ticker TEXT,"
+        "  name TEXT NOT NULL DEFAULT '',"
+        "  price_mode TEXT NOT NULL DEFAULT 'auto' CHECK (price_mode IN ('auto', 'manual')),"
+        "  manual_price_e4 INTEGER CHECK (manual_price_e4 IS NULL OR manual_price_e4 > 0),"
+        "  manual_price_as_of TEXT)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS securities_ticker ON securities(ticker) WHERE ticker IS NOT NULL",
+    };
+    for (const char *sql : kSchemaV4) {
+      if (!exec(QString::fromLatin1(sql))) {
+        m_db.rollback();
+        return false;
+      }
+    }
+    bool hasColumn = false;
+    {
+      QSqlQuery info(m_db);
+      if (!info.exec(QStringLiteral("PRAGMA table_info(brokerage_entries)"))) {
+        setError(info.lastError().text());
+        m_db.rollback();
+        return false;
+      }
+      while (info.next())
+        if (info.value(1).toString() == QLatin1String("security_id"))
+          hasColumn = true;
+    }
+    if (!hasColumn &&
+        !exec(QStringLiteral("ALTER TABLE brokerage_entries ADD COLUMN security_id INTEGER REFERENCES securities(id)"))) {
+      m_db.rollback();
+      return false;
+    }
+    // One automatic holding per distinct symbol already used. Existing
+    // holdings keep their symbol as both ticker and name.
+    if (!exec(QStringLiteral(
+            "INSERT OR IGNORE INTO securities (ticker, name, price_mode) "
+            "SELECT DISTINCT symbol, symbol, 'auto' FROM brokerage_entries WHERE symbol <> '' ORDER BY symbol")) ||
+        !exec(QStringLiteral(
+            "UPDATE brokerage_entries SET security_id = "
+            "(SELECT s.id FROM securities s WHERE s.ticker = brokerage_entries.symbol) "
+            "WHERE symbol <> '' AND security_id IS NULL")) ||
+        !exec(QStringLiteral("CREATE INDEX IF NOT EXISTS brokerage_entries_security ON brokerage_entries(security_id)"))) {
+      m_db.rollback();
+      return false;
+    }
+  }
   if (!exec(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion)) || !m_db.commit()) {
     setError(m_db.lastError().text());
     m_db.rollback();
@@ -477,9 +527,11 @@ QVector<BrokerageEntry> Database::brokerageEntries(qint64 accountId) {
   QVector<BrokerageEntry> out;
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
-      "SELECT id, account_id, entry_date, type, description, symbol, shares_e6, cost_basis_cents, "
-      "notes, price_e4, fees_cents, cash_amount_cents FROM brokerage_entries "
-      "WHERE account_id = ? ORDER BY entry_date, id"));
+      "SELECT b.id, b.account_id, b.entry_date, b.type, b.description, b.symbol, b.shares_e6, b.cost_basis_cents, "
+      "b.notes, b.price_e4, b.fees_cents, b.cash_amount_cents, b.security_id, s.name, s.price_mode, "
+      "s.manual_price_e4, s.manual_price_as_of, s.ticker FROM brokerage_entries b "
+      "LEFT JOIN securities s ON s.id = b.security_id "
+      "WHERE b.account_id = ? ORDER BY b.entry_date, b.id"));
   q.addBindValue(accountId);
   if (!q.exec()) {
     setError(q.lastError().text());
@@ -501,17 +553,80 @@ QVector<BrokerageEntry> Database::brokerageEntries(qint64 accountId) {
     e.fees = q.value(10).toLongLong();
     if (!q.value(11).isNull())
       e.cashAmount = q.value(11).toLongLong();
+    e.securityId = q.value(12).toLongLong();
+    e.holdingName = q.value(13).toString();
+    if (e.securityId > 0) {
+      const QString ticker = q.value(17).toString();
+      e.holdingManual = q.value(14).toString() == QLatin1String("manual") || ticker.isEmpty();
+      if (!q.value(15).isNull() && q.value(15).toLongLong() > 0)
+        e.holdingManualPrice = q.value(15).toLongLong();
+      e.holdingManualPriceAsOf = QDate::fromString(q.value(16).toString(), Qt::ISODate);
+    }
     out.append(e);
   }
   return out;
 }
 
+// Finds or creates the holding for an entry. An explicit securityId wins
+// (name-only holdings are chosen by id). Otherwise a ticker maps to its
+// holding, created as automatic if new. Otherwise a name maps to the
+// name-only holding with that name, created as manual if new.
+std::optional<qint64> Database::resolveSecurity(const BrokerageEntry &e) {
+  if (e.securityId > 0) {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT id FROM securities WHERE id = ?"));
+    q.addBindValue(e.securityId);
+    if (q.exec() && q.next())
+      return e.securityId;
+    setError(QStringLiteral("The holding no longer exists."));
+    return std::nullopt;
+  }
+  const QString ticker = e.symbol.trimmed().toUpper();
+  const QString name = e.holdingName.trimmed();
+  if (ticker.isEmpty() && name.isEmpty())
+    return 0;
+  QSqlQuery q(m_db);
+  if (!ticker.isEmpty()) {
+    q.prepare(QStringLiteral("SELECT id FROM securities WHERE ticker = ?"));
+    q.addBindValue(ticker);
+  } else {
+    q.prepare(QStringLiteral("SELECT id FROM securities WHERE ticker IS NULL AND name = ? ORDER BY id LIMIT 1"));
+    q.addBindValue(name);
+  }
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return std::nullopt;
+  }
+  if (q.next())
+    return q.value(0).toLongLong();
+  q.finish();
+  QSqlQuery ins(m_db);
+  ins.prepare(QStringLiteral("INSERT INTO securities (ticker, name, price_mode) VALUES (?, ?, ?)"));
+  if (!ticker.isEmpty()) {
+    ins.addBindValue(ticker);
+    ins.addBindValue(name.isEmpty() ? ticker : name);
+    ins.addBindValue(QStringLiteral("auto"));
+  } else {
+    ins.addBindValue(QVariant(QMetaType(QMetaType::QString)));
+    ins.addBindValue(name);
+    ins.addBindValue(QStringLiteral("manual"));
+  }
+  if (!ins.exec()) {
+    setError(ins.lastError().text());
+    return std::nullopt;
+  }
+  return ins.lastInsertId().toLongLong();
+}
+
 std::optional<qint64> Database::addBrokerageEntry(const BrokerageEntry &e) {
+  const auto securityId = resolveSecurity(e);
+  if (!securityId)
+    return std::nullopt;
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
       "INSERT INTO brokerage_entries (account_id, entry_date, type, description, symbol, shares_e6, "
-      "cost_basis_cents, notes, price_e4, fees_cents, cash_amount_cents) "
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+      "cost_basis_cents, notes, price_e4, fees_cents, cash_amount_cents, security_id) "
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
   q.addBindValue(e.accountId);
   q.addBindValue(e.date.toString(Qt::ISODate));
   q.addBindValue(QVariant(e.type.isNull() ? QStringLiteral("") : e.type));
@@ -523,6 +638,7 @@ std::optional<qint64> Database::addBrokerageEntry(const BrokerageEntry &e) {
   q.addBindValue(e.pricePerShare ? QVariant(*e.pricePerShare) : QVariant(QMetaType(QMetaType::LongLong)));
   q.addBindValue(e.fees);
   q.addBindValue(e.cashAmount ? QVariant(*e.cashAmount) : QVariant(QMetaType(QMetaType::LongLong)));
+  q.addBindValue(*securityId > 0 ? QVariant(*securityId) : QVariant(QMetaType(QMetaType::LongLong)));
   if (!q.exec()) {
     setError(q.lastError().text());
     return std::nullopt;
@@ -689,10 +805,13 @@ bool Database::setBankEntryFlags(qint64 id, bool cleared, bool reconciled) {
 }
 
 bool Database::updateBrokerageEntry(const BrokerageEntry &e) {
+  const auto securityId = resolveSecurity(e);
+  if (!securityId)
+    return false;
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
       "UPDATE brokerage_entries SET entry_date = ?, type = ?, description = ?, symbol = ?, shares_e6 = ?, "
-      "cost_basis_cents = ?, notes = ?, price_e4 = ?, fees_cents = ?, cash_amount_cents = ? "
+      "cost_basis_cents = ?, notes = ?, price_e4 = ?, fees_cents = ?, cash_amount_cents = ?, security_id = ? "
       "WHERE id = ? AND account_id = ?"));
   q.addBindValue(e.date.toString(Qt::ISODate));
   q.addBindValue(textOrEmpty(e.type));
@@ -704,6 +823,7 @@ bool Database::updateBrokerageEntry(const BrokerageEntry &e) {
   q.addBindValue(e.pricePerShare ? QVariant(*e.pricePerShare) : QVariant(QMetaType(QMetaType::LongLong)));
   q.addBindValue(e.fees);
   q.addBindValue(e.cashAmount ? QVariant(*e.cashAmount) : QVariant(QMetaType(QMetaType::LongLong)));
+  q.addBindValue(*securityId > 0 ? QVariant(*securityId) : QVariant(QMetaType(QMetaType::LongLong)));
   q.addBindValue(e.id);
   q.addBindValue(e.accountId);
   if (!q.exec()) {
@@ -859,6 +979,119 @@ bool Database::finishReconcile(qint64 accountId, QDate statementDate, Cents endi
   if (!m_db.commit()) {
     setError(m_db.lastError().text());
     m_db.rollback();
+    return false;
+  }
+  persistChange();
+  return true;
+}
+
+
+namespace {
+Security readSecurity(const QSqlQuery &q) {
+  Security s;
+  s.id = q.value(0).toLongLong();
+  s.ticker = q.value(1).toString();
+  s.name = q.value(2).toString();
+  s.manualPrice = q.value(3).toString() == QLatin1String("manual") || s.ticker.isEmpty();
+  if (!q.value(4).isNull() && q.value(4).toLongLong() > 0)
+    s.manualPriceValue = q.value(4).toLongLong();
+  s.manualPriceAsOf = QDate::fromString(q.value(5).toString(), Qt::ISODate);
+  return s;
+}
+
+constexpr const char *kSecuritySelect =
+    "SELECT id, ticker, name, price_mode, manual_price_e4, manual_price_as_of FROM securities ";
+} // namespace
+
+QVector<Security> Database::securities() {
+  QVector<Security> out;
+  QSqlQuery q(m_db);
+  if (!q.exec(QString::fromLatin1(kSecuritySelect) + QStringLiteral("ORDER BY COALESCE(ticker, name), id"))) {
+    setError(q.lastError().text());
+    return out;
+  }
+  while (q.next())
+    out.append(readSecurity(q));
+  return out;
+}
+
+std::optional<Security> Database::security(qint64 id) {
+  QSqlQuery q(m_db);
+  q.prepare(QString::fromLatin1(kSecuritySelect) + QStringLiteral("WHERE id = ?"));
+  q.addBindValue(id);
+  if (q.exec() && q.next())
+    return readSecurity(q);
+  return std::nullopt;
+}
+
+std::optional<Security> Database::securityByTicker(const QString &ticker) {
+  QSqlQuery q(m_db);
+  q.prepare(QString::fromLatin1(kSecuritySelect) + QStringLiteral("WHERE ticker = ?"));
+  q.addBindValue(ticker.trimmed().toUpper());
+  if (q.exec() && q.next())
+    return readSecurity(q);
+  return std::nullopt;
+}
+
+bool Database::updateSecurity(const Security &in) {
+  Security s = in;
+  s.ticker = s.ticker.trimmed().toUpper();
+  s.name = s.name.trimmed();
+  if (s.ticker.isEmpty() && s.name.isEmpty()) {
+    setError(QStringLiteral("Enter a name for a holding without a ticker."));
+    return false;
+  }
+  if (s.ticker.isEmpty())
+    s.manualPrice = true;
+  if (s.name.isEmpty())
+    s.name = s.ticker;
+  if (s.manualPriceValue && *s.manualPriceValue <= 0) {
+    setError(QStringLiteral("Enter a manual price greater than zero."));
+    return false;
+  }
+  if (!s.ticker.isEmpty()) {
+    const auto other = securityByTicker(s.ticker);
+    if (other && other->id != s.id) {
+      setError(QStringLiteral("Another holding already uses the ticker %1.").arg(s.ticker));
+      return false;
+    }
+  }
+  if (!m_db.transaction()) {
+    setError(m_db.lastError().text());
+    return false;
+  }
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("UPDATE securities SET ticker = ?, name = ?, price_mode = ?, manual_price_e4 = ?, "
+                           "manual_price_as_of = ? WHERE id = ?"));
+  q.addBindValue(s.ticker.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(s.ticker));
+  q.addBindValue(s.name);
+  q.addBindValue(s.manualPrice ? QStringLiteral("manual") : QStringLiteral("auto"));
+  q.addBindValue(s.manualPriceValue ? QVariant(*s.manualPriceValue) : QVariant(QMetaType(QMetaType::LongLong)));
+  q.addBindValue(s.manualPriceAsOf.isValid() ? QVariant(s.manualPriceAsOf.toString(Qt::ISODate))
+                                            : QVariant(QMetaType(QMetaType::QString)));
+  q.addBindValue(s.id);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    m_db.rollback();
+    return false;
+  }
+  if (q.numRowsAffected() == 0) {
+    setError(QStringLiteral("The holding no longer exists."));
+    m_db.rollback();
+    return false;
+  }
+  // Keep the register's symbol column in step with the holding's ticker.
+  QSqlQuery u(m_db);
+  u.prepare(QStringLiteral("UPDATE brokerage_entries SET symbol = ? WHERE security_id = ?"));
+  u.addBindValue(s.ticker.isEmpty() ? QStringLiteral("") : s.ticker);
+  u.addBindValue(s.id);
+  if (!u.exec()) {
+    setError(u.lastError().text());
+    m_db.rollback();
+    return false;
+  }
+  if (!m_db.commit()) {
+    setError(m_db.lastError().text());
     return false;
   }
   persistChange();

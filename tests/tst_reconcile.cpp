@@ -160,7 +160,7 @@ private slots:
   void finishMarksTickedEntriesAndRecordsHistory() {
     Database db;
     QVERIFY(db.open(QStringLiteral(":memory:")));
-    QCOMPARE(db.schemaVersion(), 3);
+    QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
     const auto id = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2026, 12, 31)});
     const qint64 deposit = addBank(db, id, QDate(2027, 1, 2), 25000, true);
     const qint64 check = addBank(db, id, QDate(2027, 1, 5), -4000, true);

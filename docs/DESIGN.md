@@ -408,6 +408,39 @@ and whether that holding is fresh or stale by the same rule. Carrying forward
 prices is unchanged: a missing quote never values a holding at zero. Unit tests
 cover carry-forward, the cost-basis fallback and gap backfill.
 
+### Manual-price holdings (schema 4)
+
+Brokerage holdings previously existed only as symbols on `brokerage_entries`,
+where an empty symbol means no security (for example, a fee). Schema 4 adds a
+`securities` table so each holding has a stable id even without a ticker:
+
+- `id` INTEGER primary key.
+- `ticker` TEXT, nullable, unique when present.
+- `name` TEXT.
+- `price_mode` TEXT, `auto` or `manual`, default `auto`.
+- `manual_price_e4` INTEGER, nullable, price per share in ten-thousandths of a
+  dollar, as for quotes.
+- `manual_price_as_of` TEXT, nullable ISO date.
+
+`brokerage_entries.security_id` refers to this table. The migration creates one
+automatic security per existing distinct symbol and links the entries to it.
+Positions are grouped by security id. Entry symbols still mirror the ticker;
+the register and holdings list show the name when there is no ticker. A new
+name-only entry joins the name-only security with the same name, or creates
+one. Like tickers, securities are shared across accounts.
+
+A security without a ticker is always manual. Quote refresh, preview fetches
+and background fetches never request manual securities or record failures for
+them. Manual prices value shares times price per share, rounded to cents.
+Without a manual price, a manual holding uses its earliest buy's cost per share
+and is marked "manual, no price yet (at cost)"; if no cost is known, it is
+marked incomplete.
+
+The Summary "Quotes as of" line ignores manual holdings and lists them in its
+tooltip. When every open holding is manual, it reads "Manual prices only".
+The encrypted pre-upgrade copy of a schema 3 ledger is
+`<ledger>.pre-schema-3.bak`.
+
 ## Authentication
 
 The whole app is gated from day one (Stephen's requirement).

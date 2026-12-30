@@ -20,7 +20,7 @@ namespace zledger {
 // authenticated ciphertext on disk. open(":memory:") is for transient use.
 class Database {
 public:
-  static constexpr int kSchemaVersion = 3;
+  static constexpr int kSchemaVersion = 4;
 
   Database();
   ~Database();
@@ -105,12 +105,22 @@ public:
   bool updateBrokerageEntry(const BrokerageEntry &e);
   bool deleteBrokerageEntry(qint64 id);
 
+  // Holdings (schema 4), ordered by label.
+  QVector<Security> securities();
+  std::optional<Security> security(qint64 id);
+  std::optional<Security> securityByTicker(const QString &ticker);
+  // Updates ticker, name, price mode, manual price and its as-of date.
+  // A holding without a ticker is always manual. Refuses a ticker already
+  // used by another holding.
+  bool updateSecurity(const Security &s);
+
   // Settings (key/value)
   QString setting(const QString &key, const QString &fallback = QString());
   bool setSetting(const QString &key, const QString &value);
 
 private:
   bool migrate();
+  std::optional<qint64> resolveSecurity(const BrokerageEntry &e);
   bool exec(const QString &sql);
   bool openConnection();
   void closeConnection();

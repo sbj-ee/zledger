@@ -4,6 +4,21 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] — 2026-12-30
+
+### Added
+
+- **Account > Holdings…** sets a brokerage holding to **Manual price (skip
+  quote updates)**. Enter a price per share and the date it applies to. The
+  holdings list marks manual prices and shows that date.
+- Brokerage holdings can have only a name, for bonds and retirement funds
+  without a known ticker. Such holdings are always priced by hand.
+- Refresh Quotes reports how many quotes were updated, how many manual holdings
+  were skipped, and any failures. The Summary "Quotes as of" line considers
+  only holdings that use market quotes.
+- Ledger schema 4 stores holdings separately. Existing holdings keep automatic
+  quote updates.
+
 ## [0.6.2] — 2026-12-30
 
 ### Added

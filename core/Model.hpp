@@ -61,6 +61,29 @@ struct BrokerageEntry {
   std::optional<PriceE4> pricePerShare; // proposal
   Cents fees = 0;                       // proposal
   std::optional<Cents> cashAmount;      // proposal
+  // Schema 4: the holding (security) this entry belongs to, keyed by id.
+  // 0 when the entry has no holding (for example a fee without a symbol).
+  qint64 securityId = 0;
+  QString holdingName; // the holding's name; shown when it has no ticker
+  bool holdingManual = false;
+  std::optional<PriceE4> holdingManualPrice;
+  QDate holdingManualPriceAsOf;
+};
+
+// A brokerage holding (schema 4). Identified by id, never by ticker: the
+// ticker is optional, and a holding without one is always priced by hand.
+struct Security {
+  qint64 id = 0;
+  QString ticker; // empty = no ticker
+  QString name;
+  bool manualPrice = false;             // skip quote updates; price entered by hand
+  std::optional<PriceE4> manualPriceValue; // price per share, 1e-4
+  QDate manualPriceAsOf;                // date the manual price was entered for
+
+  bool hasTicker() const { return !ticker.isEmpty(); }
+  // Ticker, or the name when the holding has no ticker.
+  QString label() const { return ticker.isEmpty() ? name : ticker; }
+  bool isManual() const { return manualPrice || ticker.isEmpty(); }
 };
 
 // One finished bank reconcile (schema 3).

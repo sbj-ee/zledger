@@ -5,6 +5,7 @@
 #include "Theme.hpp"
 #include "Valuation.hpp"
 
+#include <QHash>
 #include <QMainWindow>
 #include <QStringList>
 
@@ -67,6 +68,9 @@ public:
   void prefetchSymbol(const QString &symbol);
   bool quoteFetchRunning() const { return m_fetchRunning; }
 
+protected:
+  void showEvent(QShowEvent *event) override;
+
 signals:
   void lockRequested();
   void stayUnlockedRequested();
@@ -75,6 +79,25 @@ signals:
   void ledgerRestored();
 
 private:
+  // Session-only register position, keyed by account. Never written to disk.
+  struct RegisterView {
+    enum class Mode { Newest, Oldest, Entry, Restore };
+    Mode mode = Mode::Newest;
+    bool pending = true;
+    int vertical = 0;
+    int horizontal = 0;
+    qint64 entryId = 0; // current entry, or the entry to reveal
+    int column = 0;
+    bool opening = false; // current row is the opening balance
+    bool selected = false;
+    bool atBottom = false;
+  };
+  void saveRegisterView();
+  void applyRegisterView();
+  void scheduleRegisterView();
+  void revealEntry(qint64 accountId, qint64 entryId);
+  void jumpRegister(bool newest);
+
   void moveSelected(int direction);
   void editAccountById(qint64 id);
   void deleteAccountById(qint64 id);
@@ -90,6 +113,10 @@ private:
   void warnIfBeforeOpening(qint64 accountId, QDate date);
   void changeFontSize(int size);
   void updateQuoteStatus();
+
+  QHash<qint64, RegisterView> m_registerViews;
+  qint64 m_activeRegister = 0;
+  quint64 m_registerGeneration = 0;
 
   Database &m_db;
   QuoteService &m_quotes;

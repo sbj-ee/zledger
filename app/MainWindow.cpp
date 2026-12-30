@@ -35,6 +35,9 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QItemSelectionModel>
+#include <QScrollBar>
+#include <QShowEvent>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -184,6 +187,44 @@ void addOpeningRow(QTableWidget *t, const Account &a, const QVector<QDate> &date
                          : QStringLiteral("Opening cash balance. Cash and holdings are calculated from this date onward."));
   }
   t->setProperty("openingRow", openingRow);
+}
+
+int registerRow(QTableWidget *t, qint64 entryId) {
+  for (int row = 0; row < t->rowCount(); ++row) {
+    const auto *item = t->item(row, 0);
+    if (item && entryId != 0 && item->data(kEntryIdRole).toLongLong() == entryId)
+      return row;
+  }
+  return -1;
+}
+
+void selectRegisterRow(QTableWidget *t, int row, int column = 0, bool selected = true) {
+  if (row < 0 || row >= t->rowCount()) {
+    t->selectionModel()->clear();
+    return;
+  }
+  const QModelIndex index = t->model()->index(row, qBound(0, column, t->columnCount() - 1));
+  t->selectionModel()->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
+  if (selected)
+    t->selectionModel()->select(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+  else
+    t->selectionModel()->clearSelection();
+}
+
+// Change only the vertical position; the horizontal position is handled separately.
+void scrollRegisterTo(QTableWidget *t, int row, QAbstractItemView::ScrollHint hint) {
+  const int horizontal = t->horizontalScrollBar()->value();
+  t->scrollTo(t->model()->index(row, 0), hint);
+  t->horizontalScrollBar()->setValue(horizontal);
+}
+
+void showRegisterBalance(QTableWidget *t, int row) {
+  const int vertical = t->verticalScrollBar()->value();
+  const QModelIndex balance = t->model()->index(row, t->columnCount() - 1);
+  const QRect rect = t->visualRect(balance);
+  if (rect.isEmpty() || rect.left() < 0 || rect.right() >= t->viewport()->width())
+    t->scrollTo(balance, QAbstractItemView::EnsureVisible);
+  t->verticalScrollBar()->setValue(vertical);
 }
 
 QVector<Cents> brokerageRunningCash(const Account &a, const QVector<BrokerageEntry> &entries) {
@@ -338,6 +379,18 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   addZoom(QStringLiteral("Reset Font Size"), QStringLiteral("fontSizeReset"),
           {QKeySequence(QStringLiteral("Ctrl+0"))},
           [this] { changeFontSize(static_cast<int>(theme::FontSize::Medium)); });
+
+  viewMenu->addSeparator();
+  auto *oldest = viewMenu->addAction(QStringLiteral("&Oldest Entry"));
+  oldest->setObjectName(QStringLiteral("oldestEntryAction"));
+  oldest->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Home));
+  oldest->setShortcutContext(Qt::WindowShortcut);
+  connect(oldest, &QAction::triggered, this, [this] { jumpRegister(false); });
+  auto *newest = viewMenu->addAction(QStringLiteral("&Newest Entry"));
+  newest->setObjectName(QStringLiteral("newestEntryAction"));
+  newest->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_End));
+  newest->setShortcutContext(Qt::WindowShortcut);
+  connect(newest, &QAction::triggered, this, [this] { jumpRegister(true); });
 
   auto *helpMenu = menuBar()->addMenu(QStringLiteral("&Help"));
   auto *checkUpdates = helpMenu->addAction(QStringLiteral("&Check for Updates…"));
@@ -674,6 +727,9 @@ void MainWindow::restoreFromBackup() {
       QMessageBox::warning(this, QStringLiteral("Restore from Backup"), message);
   }
   if (restored) {
+    m_activeRegister = 0;
+    m_registerViews.clear();
+    ++m_registerGeneration;
     emit ledgerRestored();
     refresh();
     showSummary();
@@ -915,6 +971,7 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
 }
 
 void MainWindow::refresh() {
+  saveRegisterView();
   const qint64 previous = m_sidebar->currentItem() ? m_sidebar->currentItem()->data(Qt::UserRole).toLongLong() : 0;
   m_loading = true;
   while (m_pages->count() > 0) {
@@ -1084,7 +1141,113 @@ void MainWindow::updateEditActions() {
   m_reconcileHistory->setEnabled(bank);
 }
 
+void MainWindow::saveRegisterView() {
+  if (m_activeRegister == 0)
+    return;
+  QTableWidget *t = currentEntryTable();
+  auto it = m_registerViews.find(m_activeRegister);
+  if (t && it != m_registerViews.end() && !it->pending) {
+    RegisterView &v = *it;
+    v.mode = RegisterView::Mode::Restore;
+    v.vertical = t->verticalScrollBar()->value();
+    v.horizontal = t->horizontalScrollBar()->value();
+    v.atBottom = v.vertical > 0 && v.vertical == t->verticalScrollBar()->maximum();
+    v.entryId = 0;
+    v.opening = false;
+    v.selected = false;
+    v.column = qMax(0, t->currentColumn());
+    const int row = t->currentRow();
+    if (row >= 0 && t->item(row, 0)) {
+      const auto *item = t->item(row, 0);
+      v.entryId = item->data(kEntryIdRole).toLongLong();
+      v.opening = item->data(theme::kOpeningRole).toBool();
+      v.selected = t->selectionModel()->isRowSelected(row, QModelIndex());
+    }
+  }
+  m_activeRegister = 0;
+  ++m_registerGeneration;
+}
+
+void MainWindow::applyRegisterView() {
+  QTableWidget *t = currentEntryTable();
+  if (!t || m_activeRegister == 0 || !m_registerViews.contains(m_activeRegister))
+    return;
+  const RegisterView v = m_registerViews.value(m_activeRegister);
+  if (t->rowCount() == 0)
+    return;
+  t->doItemsLayout();
+  const int opening = t->property("openingRow").toInt();
+
+  if (v.mode == RegisterView::Mode::Newest) {
+    const int row = t->rowCount() - 1; // newest counted entry, or the opening balance
+    selectRegisterRow(t, row);
+    t->scrollToBottom();
+    showRegisterBalance(t, row);
+  } else if (v.mode == RegisterView::Mode::Oldest) {
+    const int row = opening + 1 < t->rowCount() ? opening + 1 : opening;
+    selectRegisterRow(t, row);
+    scrollRegisterTo(t, opening, QAbstractItemView::PositionAtTop);
+  } else {
+    int row = v.opening ? opening : registerRow(t, v.entryId);
+    if (v.mode == RegisterView::Mode::Entry) {
+      if (row < 0)
+        return;
+      selectRegisterRow(t, row);
+      scrollRegisterTo(t, row, QAbstractItemView::EnsureVisible);
+    } else {
+      selectRegisterRow(t, row, v.column, v.selected);
+      t->verticalScrollBar()->setValue(v.atBottom ? t->verticalScrollBar()->maximum() : v.vertical);
+      t->horizontalScrollBar()->setValue(v.horizontal);
+    }
+  }
+  updateEditActions();
+}
+
+void MainWindow::scheduleRegisterView() {
+  QTableWidget *t = currentEntryTable();
+  if (!t || m_activeRegister == 0)
+    return;
+  const quint64 generation = ++m_registerGeneration;
+  QTimer::singleShot(0, this, [this, t, generation] {
+    if (generation != m_registerGeneration || currentEntryTable() != t || !isVisible())
+      return;
+    applyRegisterView();
+    m_registerViews[m_activeRegister].pending = false;
+  });
+}
+
+void MainWindow::showEvent(QShowEvent *event) {
+  QMainWindow::showEvent(event);
+  if (m_activeRegister != 0 && m_registerViews.value(m_activeRegister).pending)
+    scheduleRegisterView();
+}
+
+void MainWindow::revealEntry(qint64 accountId, qint64 entryId) {
+  saveRegisterView();
+  RegisterView v = m_registerViews.value(accountId);
+  v.mode = RegisterView::Mode::Entry;
+  v.pending = true;
+  v.entryId = entryId;
+  v.opening = false;
+  v.selected = true;
+  v.column = 0;
+  m_registerViews.insert(accountId, v);
+  showAccount(accountId);
+}
+
+void MainWindow::jumpRegister(bool newest) {
+  QTableWidget *t = currentEntryTable();
+  if (!t || m_activeRegister == 0)
+    return;
+  RegisterView &v = m_registerViews[m_activeRegister];
+  v.mode = newest ? RegisterView::Mode::Newest : RegisterView::Mode::Oldest;
+  v.pending = true;
+  applyRegisterView();
+  scheduleRegisterView();
+}
+
 void MainWindow::showSummary() {
+  saveRegisterView();
   m_pages->setCurrentIndex(0);
   updateMoveActions();
   updateEditActions();
@@ -1097,7 +1260,24 @@ void MainWindow::showAccount(qint64 accountId) {
       m_sidebar->blockSignals(true);
       m_sidebar->setCurrentRow(i);
       m_sidebar->blockSignals(false);
+      if (m_activeRegister == accountId && m_pages->currentIndex() == i) {
+        updateMoveActions();
+        updateEditActions();
+        return;
+      }
+      saveRegisterView();
       m_pages->setCurrentIndex(i);
+      if (accountId != 0) {
+        m_activeRegister = accountId;
+        if (!m_registerViews.contains(accountId))
+          m_registerViews.insert(accountId, RegisterView{});
+        else
+          m_registerViews[accountId].pending = true;
+        if (auto *pageLayout = m_pages->widget(i)->layout())
+          pageLayout->activate();
+        applyRegisterView();
+        scheduleRegisterView();
+      }
       updateMoveActions();
       updateEditActions();
       setWindowTitle(QStringLiteral("zledger %1 — %2")
@@ -1200,6 +1380,9 @@ void MainWindow::deleteAccountById(qint64 id) {
     QMessageBox::warning(this, QStringLiteral("zledger"), m_db.lastError());
     return;
   }
+  if (m_activeRegister == id)
+    m_activeRegister = 0;
+  m_registerViews.remove(id);
   refresh();
   showSummary();
 }
@@ -1239,7 +1422,7 @@ void MainWindow::newEntry() {
       entry.id = *saved;
       refresh();
       warnIfBeforeOpening(entry.accountId, entry.date);
-      showAccount(entry.accountId);
+      revealEntry(entry.accountId, entry.id);
       return true;
     }, this);
     dialog.setOpeningDate(account->openingDate);
@@ -1255,7 +1438,7 @@ void MainWindow::newEntry() {
       entry.id = *saved;
       refresh();
       warnIfBeforeOpening(entry.accountId, entry.date);
-      showAccount(entry.accountId);
+      revealEntry(entry.accountId, entry.id);
       return true;
     }, this);
     dialog.setOpeningDate(account->openingDate);
@@ -1307,6 +1490,7 @@ void MainWindow::editEntry() {
     if (found && found->reconciled && !confirmReconciledChange(this, QStringLiteral("Edit")))
       return;
   }
+  bool saved = false;
   if (account->type == AccountType::Bank) {
     BankEntry found;
     bool ok = false;
@@ -1318,13 +1502,14 @@ void MainWindow::editEntry() {
     }
     if (!ok)
       return;
-    BankEntryDialog dialog(accountId, false, [this](BankEntry &entry, QString *error) {
+    BankEntryDialog dialog(accountId, false, [this, &saved](BankEntry &entry, QString *error) {
       if (!m_db.updateBankEntry(entry)) {
         if (error)
           *error = m_db.lastError();
         return false;
       }
       warnIfBeforeOpening(entry.accountId, entry.date);
+      saved = true;
       return true;
     }, this);
     dialog.setOpeningDate(account->openingDate);
@@ -1343,13 +1528,14 @@ void MainWindow::editEntry() {
     }
     if (!ok)
       return;
-    BrokerageEntryDialog dialog(accountId, false, [this](BrokerageEntry &entry, QString *error) {
+    BrokerageEntryDialog dialog(accountId, false, [this, &saved](BrokerageEntry &entry, QString *error) {
       if (!m_db.updateBrokerageEntry(entry)) {
         if (error)
           *error = m_db.lastError();
         return false;
       }
       warnIfBeforeOpening(entry.accountId, entry.date);
+      saved = true;
       return true;
     }, this);
     dialog.setEntry(found);
@@ -1363,6 +1549,8 @@ void MainWindow::editEntry() {
   }
   refresh();
   showAccount(accountId);
+  if (saved)
+    revealEntry(accountId, entryId);
 }
 
 void MainWindow::deleteEntry() {

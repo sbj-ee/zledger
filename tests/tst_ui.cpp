@@ -51,6 +51,11 @@
 #include <QElapsedTimer>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QFileInfo>
+#include <QUrl>
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 using namespace zledger;
 
@@ -1707,7 +1712,15 @@ private slots:
     QCOMPARE(backupNow->text(), QStringLiteral("&Back Up Now"));
     QCOMPARE(restore->text(), QStringLiteral("&Restore from Backup…"));
 
+    // Close the confirmation automatically so the test does not block.
+    QTimer closeConfirmation;
+    connect(&closeConfirmation, &QTimer::timeout, &w, [&] {
+      if (auto *dialog = w.findChild<QDialog *>(QStringLiteral("backupSavedDialog")))
+        dialog->accept();
+    });
+    closeConfirmation.start(10);
     backupNow->trigger();
+    closeConfirmation.stop();
     QCOMPARE(scheduler.backupsWritten(), 1);
     const QString folder = scheduler.folder();
     QVERIFY(folder.startsWith(dir.path() + QLatin1Char('/')));
@@ -1748,6 +1761,376 @@ private slots:
       QTest::qWait(20);
     }
     theme::setFontSize(original);
+  }
+
+  void backupFeedbackSuccess() {
+    QTemporaryDir dir;
+    Database db;
+    db.attachEncryptedPath(dir.filePath("ledger.sqlite"));
+    AuthManager auth(db);
+    const QString password = QStringLiteral("synthetic ui password");
+    QVERIFY(auth.setUp(password));
+    QCOMPARE(auth.signIn(password, QString(), 1000), SignInResult::Ok);
+    db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 250000, 0, QDate(2026, 12, 31)});
+    const theme::FontSize original = theme::fontSize();
+    theme::setFontSize(theme::FontSize::Medium);
+
+    QString folder = dir.filePath("backups");
+    const QString screenFolder = qEnvironmentVariable("ZLEDGER_BACKUP_SCREENSHOT_FOLDER");
+    if (!screenFolder.isEmpty())
+      folder = screenFolder;
+    QVERIFY(db.setSetting(QLatin1String(Backup::kFolderSetting), folder));
+
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    BackupScheduler scheduler(db);
+    const QDateTime now = QDateTime::fromSecsSinceEpoch(QDateTime::currentSecsSinceEpoch());
+    scheduler.setClockForTests([now] { return now; });
+    MainWindow w(db, quotes);
+    w.setBackupScheduler(&scheduler);
+    QList<QUrl> opened;
+    w.setBackupFolderOpener([&](const QUrl &url) {
+      opened.append(url);
+      return true;
+    });
+    w.resize(1200, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+    auto *status = w.findChild<QLabel *>(QStringLiteral("lastBackupStatus"));
+    QVERIFY(status);
+    QCOMPARE(status->text(), QStringLiteral("Last backup: never"));
+
+    int seen = 0;
+    QString title, file, shownFolder, tip, time, initialStatus;
+    bool modal = false, hasOpen = false, okDefault = false;
+    QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
+    QTimer closer;
+    connect(&closer, &QTimer::timeout, &w, [&] {
+      auto *dialog = w.findChild<QDialog *>(QStringLiteral("backupSavedDialog"));
+      if (!dialog || !dialog->isVisible())
+        return;
+      closer.stop();
+      ++seen;
+      title = dialog->windowTitle();
+      modal = dialog->isModal();
+      file = dialog->findChild<QLabel *>(QStringLiteral("backupSavedFile"))->text();
+      auto *folderLabel = dialog->findChild<QLabel *>(QStringLiteral("backupSavedFolder"));
+      shownFolder = folderLabel->text();
+      tip = folderLabel->toolTip();
+      time = dialog->findChild<QLabel *>(QStringLiteral("backupSavedTime"))->text();
+      initialStatus = w.statusBar()->currentMessage();
+      auto *open = dialog->findChild<QPushButton *>(QStringLiteral("backupOpenFolder"));
+      auto *ok = dialog->findChild<QPushButton *>(QStringLiteral("backupSavedOk"));
+      hasOpen = open != nullptr;
+      okDefault = ok && ok->isDefault();
+      if (!shots.isEmpty()) {
+        QDir().mkpath(shots);
+        dialog->grab().save(shots + QStringLiteral("/backup-success.png"));
+      }
+      if (open)
+        open->click();
+      if (ok)
+        ok->click();
+      else
+        dialog->reject();
+    });
+    closer.start(10);
+    auto *action = w.findChild<QAction *>(QStringLiteral("backUpNowAction"));
+    QVERIFY(action);
+    action->trigger();
+    closer.stop();
+
+    QCOMPARE(seen, 1);
+    QCOMPARE(title, QStringLiteral("Backup Saved"));
+    QVERIFY(modal);
+    QVERIFY(hasOpen);
+    QVERIFY(okDefault);
+    const QStringList files = QDir(folder).entryList(QDir::Files);
+    QCOMPARE(files.size(), 1);
+    QCOMPARE(file, files.first());
+    const QString expectedFolder = QDir::toNativeSeparators(QDir::cleanPath(QFileInfo(folder).absoluteFilePath()));
+    QCOMPARE(shownFolder, expectedFolder);
+    QCOMPARE(tip, expectedFolder);
+    QCOMPARE(time, now.toLocalTime().toString(QStringLiteral("MMM d, yyyy h:mm AP")));
+    QCOMPARE(opened.size(), 1);
+    QCOMPARE(opened.first(), QUrl::fromLocalFile(QDir::cleanPath(QFileInfo(folder).absoluteFilePath())));
+    QVERIFY(QFileInfo(opened.first().toLocalFile()).isDir());
+    const QString message = QStringLiteral("Backup saved %1").arg(now.toLocalTime().toString(QStringLiteral("h:mm AP")));
+    QCOMPARE(initialStatus, message);
+    QCOMPARE(w.statusBar()->currentMessage(), message);
+    QCOMPARE(status->text(), QStringLiteral("Last backup: just now"));
+
+    w.setIdleCountdown(5 * 60 * 1000);
+    auto *idle = w.findChild<QLabel *>(QStringLiteral("idleLockCountdown"));
+    QVERIFY(idle && idle->isVisible());
+    for (const auto size : {theme::FontSize::Small, theme::FontSize::Medium, theme::FontSize::Large}) {
+      theme::setFontSize(size);
+      w.refresh();
+      QTest::qWait(20);
+      QVERIFY(status->isVisible());
+      QVERIFY(idle->isVisible());
+      QVERIFY(status->height() >= status->fontMetrics().height());
+      QVERIFY(w.statusBar()->rect().contains(status->geometry()));
+      QVERIFY(w.statusBar()->rect().contains(idle->geometry()));
+      QVERIFY(!status->geometry().intersects(idle->geometry()));
+    }
+    theme::setFontSize(theme::FontSize::Medium);
+    w.refresh();
+    QTest::qWait(20);
+    if (!shots.isEmpty()) {
+      w.statusBar()->clearMessage();
+      QApplication::processEvents();
+      const QImage full = w.grab().toImage();
+      QVERIFY(w.statusBar()->grab().save(shots + QStringLiteral("/backup-status-bar.png")));
+      QVERIFY(full.save(shots + QStringLiteral("/backup-status-window.png")));
+    }
+
+    // A long folder is elided in the middle; the tooltip keeps the whole path.
+    QString longFolder = dir.filePath("long");
+    for (int i = 0; i < 8; ++i)
+      longFolder += QStringLiteral("/segment-of-a-long-folder-%1").arg(i);
+    QVERIFY(QDir().mkpath(longFolder));
+    int longOpens = 0;
+    QString longFull;
+    bool openerWorks = true;
+    QDialog *longDialog = makeBackupSavedDialog(&w, longFolder + QStringLiteral("/sample.zledger-backup"), now,
+                                                [&](const QUrl &url) {
+                                                  ++longOpens;
+                                                  openerWorks = url == QUrl::fromLocalFile(longFolder);
+                                                  return false;
+                                                });
+    longDialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(longDialog));
+    QTest::qWait(20);
+    auto *longLabel = longDialog->findChild<QLabel *>(QStringLiteral("backupSavedFolder"));
+    QVERIFY(longLabel);
+    longFull = QDir::toNativeSeparators(QDir::cleanPath(longFolder));
+    const QString elided = longLabel->text();
+    const QString longTip = longLabel->toolTip();
+    longDialog->findChild<QPushButton *>(QStringLiteral("backupOpenFolder"))->click();
+    const bool openErrorShown = longDialog->findChild<QLabel *>(QStringLiteral("backupOpenFolderError"))->isVisible();
+    delete longDialog;
+    QVERIFY(elided != longFull);
+    QVERIFY(elided.contains(QChar(0x2026)) || elided.contains(QStringLiteral("...")));
+    QCOMPARE(longTip, longFull);
+    QCOMPARE(longOpens, 1);
+    QVERIFY(openerWorks);
+    QVERIFY(openErrorShown);
+    theme::setFontSize(original);
+  }
+
+  void backupFeedbackFailures_data() {
+    QTest::addColumn<QString>("kind");
+    QTest::newRow("read-only") << QStringLiteral("readonly");
+    QTest::newRow("missing") << QStringLiteral("missing");
+    QTest::newRow("not-a-folder") << QStringLiteral("file");
+    QTest::newRow("live-ledger") << QStringLiteral("live");
+    QTest::newRow("write-error") << QStringLiteral("transaction");
+  }
+
+  void backupFeedbackFailures() {
+    QFETCH(QString, kind);
+    QTemporaryDir dir;
+    const QString liveDir = dir.filePath("live");
+    QVERIFY(QDir().mkpath(liveDir));
+    Database db;
+    db.attachEncryptedPath(liveDir + QStringLiteral("/ledger.sqlite"));
+    AuthManager auth(db);
+    const QString password = QStringLiteral("synthetic ui password");
+    QVERIFY(auth.setUp(password));
+    QCOMPARE(auth.signIn(password, QString(), 1000), SignInResult::Ok);
+
+    const QString readOnly = dir.filePath("read-only-backups");
+    QVERIFY(QDir().mkpath(readOnly));
+    struct RestorePermissions {
+      QString path;
+      ~RestorePermissions() {
+        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+      }
+    } restore{readOnly};
+
+    QString folder = readOnly;
+    QString expected;
+    if (kind == QLatin1String("readonly") || kind == QLatin1String("missing")) {
+#ifdef Q_OS_UNIX
+      if (geteuid() == 0)
+        QSKIP("Root can write to read-only folders.");
+#endif
+      QVERIFY(QFile::setPermissions(readOnly, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+      expected = QStringLiteral("not writable");
+      if (kind == QLatin1String("missing")) {
+        folder = readOnly + QStringLiteral("/missing");
+        expected = QStringLiteral("folder is missing");
+      }
+    } else if (kind == QLatin1String("file")) {
+      folder = dir.filePath("not-a-folder");
+      QFile f(folder);
+      QVERIFY(f.open(QIODevice::WriteOnly));
+      f.close();
+      expected = QStringLiteral("not a folder");
+    } else if (kind == QLatin1String("live")) {
+      folder = liveDir;
+      expected = QStringLiteral("cannot be the folder that holds the live ledger");
+    } else {
+      expected = QStringLiteral("Cannot back up while a database transaction is open.");
+    }
+    QVERIFY(db.setSetting(QLatin1String(Backup::kFolderSetting), folder));
+
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    BackupScheduler scheduler(db);
+    MainWindow w(db, quotes);
+    w.setBackupScheduler(&scheduler);
+    int opens = 0;
+    w.setBackupFolderOpener([&](const QUrl &) {
+      ++opens;
+      return true;
+    });
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    if (kind == QLatin1String("transaction"))
+      QVERIFY(db.db().transaction());
+
+    int seen = 0;
+    QString title, text;
+    bool modal = false;
+    const theme::FontSize original = theme::fontSize();
+    theme::setFontSize(theme::FontSize::Medium);
+    QTimer closer;
+    connect(&closer, &QTimer::timeout, &w, [&] {
+      auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      if (!box)
+        return;
+      closer.stop();
+      ++seen;
+      title = box->windowTitle();
+      text = box->text() + QLatin1Char('\n') + box->informativeText();
+      modal = box->isModal();
+      const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
+      if (!shots.isEmpty() && kind == QLatin1String("readonly")) {
+        QDir().mkpath(shots);
+        box->grab().save(shots + QStringLiteral("/backup-error.png"));
+      }
+      box->accept();
+    });
+    closer.start(10);
+    w.findChild<QAction *>(QStringLiteral("backUpNowAction"))->trigger();
+    closer.stop();
+    if (kind == QLatin1String("transaction"))
+      db.db().rollback();
+    theme::setFontSize(original);
+
+    QCOMPARE(seen, 1);
+    QCOMPARE(title, QStringLiteral("Backup Failed"));
+    QVERIFY(modal);
+    QVERIFY2(text.contains(expected), qPrintable(text));
+    QVERIFY(!text.contains(password));
+    QCOMPARE(opens, 0);
+    QCOMPARE(scheduler.backupsWritten(), 0);
+    QCOMPARE(w.findChild<QLabel *>(QStringLiteral("lastBackupStatus"))->text(), QStringLiteral("Last backup: never"));
+
+    // Encryption failures are reported with the same plain error dialog.
+    QDialog *encryption = makeBackupFailedDialog(&w, QStringLiteral("Could not encrypt the backup. No backup was saved."));
+    auto *box = qobject_cast<QMessageBox *>(encryption);
+    QVERIFY(box);
+    QVERIFY(box->informativeText().contains(QStringLiteral("Could not encrypt the backup.")));
+    delete encryption;
+  }
+
+  void backupStatusFollowsAutomaticBackups() {
+    QTemporaryDir dir;
+    Database db;
+    db.attachEncryptedPath(dir.filePath("ledger.sqlite"));
+    AuthManager auth(db);
+    const QString password = QStringLiteral("synthetic ui password");
+    QVERIFY(auth.setUp(password));
+    QCOMPARE(auth.signIn(password, QString(), 1000), SignInResult::Ok);
+    const QString folder = dir.filePath("backups");
+    QVERIFY(db.setSetting(QLatin1String(Backup::kFolderSetting), folder));
+
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    BackupScheduler scheduler(db);
+    QDateTime clock = QDateTime::currentDateTimeUtc();
+    scheduler.setClockForTests([&] { return clock; });
+    MainWindow w(db, quotes);
+    w.setBackupScheduler(&scheduler);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    auto *status = w.findChild<QLabel *>(QStringLiteral("lastBackupStatus"));
+    auto *warning = w.findChild<QLabel *>(QStringLiteral("backupFailureStatus"));
+    QVERIFY(status && warning);
+    QCOMPARE(status->text(), QStringLiteral("Last backup: never"));
+    QVERIFY(!warning->isVisible());
+
+    int dialogs = 0;
+    QTimer watcher;
+    connect(&watcher, &QTimer::timeout, &w, [&] {
+      for (QWidget *top : QApplication::topLevelWidgets()) {
+        if (auto *dialog = qobject_cast<QDialog *>(top); dialog && dialog->isVisible()) {
+          ++dialogs;
+          dialog->reject();
+        }
+      }
+    });
+    watcher.start(10);
+
+    // Daily backup.
+    QVERIFY(scheduler.runDailyIfDue());
+    QCOMPARE(status->text(), QStringLiteral("Last backup: just now"));
+    QVERIFY(w.statusBar()->currentMessage().startsWith(QStringLiteral("Automatic backup saved ")));
+    QVERIFY(status->toolTip().contains(
+        Backup::lastBackupUtc(db).toLocalTime().toString(QStringLiteral("MMM d, yyyy h:mm AP"))));
+
+    // Relative time is refreshed by the periodic timer.
+    QVERIFY(db.setSetting(QLatin1String(Backup::kLastBackupSetting),
+                          QDateTime::currentDateTimeUtc().addSecs(-3 * 60 * 60).toString(Qt::ISODate)));
+    auto *timer = w.findChild<QTimer *>(QStringLiteral("statusRefreshTimer"));
+    QVERIFY(timer);
+    QCOMPARE(timer->interval(), 60 * 1000);
+    QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+    QCOMPARE(status->text(), QStringLiteral("Last backup: 3 hours ago"));
+
+    // Backup before close or lock.
+    QVERIFY(db.setSetting(QStringLiteral("idle_lock_minutes"), QStringLiteral("30")));
+    QVERIFY(scheduler.backupBeforeClose());
+    QCOMPARE(status->text(), QStringLiteral("Last backup: just now"));
+    QCOMPARE(scheduler.backupsWritten(), 2);
+
+    // Automatic failure: a quiet warning that remains until a backup succeeds.
+    const QString blocked = dir.filePath("blocked");
+    QFile f(blocked);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.close();
+    QVERIFY(db.setSetting(QLatin1String(Backup::kFolderSetting), blocked));
+    clock = QDateTime::currentDateTimeUtc().addDays(2);
+    QVERIFY(!scheduler.runDailyIfDue());
+    QVERIFY(warning->isVisible());
+    QCOMPARE(warning->text(), QStringLiteral("Last backup failed — see Account > Settings > Backup"));
+    QVERIFY(warning->toolTip().contains(QStringLiteral("not a folder")));
+    QCOMPARE(status->text(), QStringLiteral("Last backup: just now"));
+
+    // The warning survives a new window, as after locking.
+    {
+      MainWindow next(db, quotes);
+      next.setBackupScheduler(&scheduler);
+      next.show();
+      QVERIFY(next.findChild<QLabel *>(QStringLiteral("backupFailureStatus"))->isVisible());
+      QCOMPARE(next.findChild<QLabel *>(QStringLiteral("lastBackupStatus"))->text(), QStringLiteral("Last backup: just now"));
+    }
+
+    // Repeated failure does not open dialogs.
+    QVERIFY(!scheduler.backupBeforeClose());
+    QVERIFY(warning->isVisible());
+
+    QVERIFY(db.setSetting(QLatin1String(Backup::kFolderSetting), folder));
+    clock = QDateTime::currentDateTimeUtc();
+    QVERIFY(scheduler.backupBeforeClose());
+    QVERIFY(!warning->isVisible());
+    QCOMPARE(status->text(), QStringLiteral("Last backup: just now"));
+    QTest::qWait(30);
+    QCOMPARE(dialogs, 0);
   }
 
   void restoreConfirmationShowsSummaryAndWarning() {

@@ -144,6 +144,8 @@ public:
   bool backupBeforeClose();
   void start();
   int backupsWritten() const { return m_written; }
+  // Last automatic backup failure, kept across locking until a backup succeeds.
+  QString automaticFailure() const { return m_automaticFailure; }
 
 signals:
   void backupFinished(bool ok, const QString &message);
@@ -155,6 +157,9 @@ private:
   QString m_home;
   int m_written = 0;
   class QTimer *m_timer = nullptr;
+  bool m_automatic = false;
+  QString m_automaticFailure;
+  bool runAutomatic();
 };
 
 } // namespace zledger

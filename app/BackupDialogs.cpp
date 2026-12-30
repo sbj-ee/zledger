@@ -3,6 +3,12 @@
 #include "Money.hpp"
 #include "Theme.hpp"
 
+#include <QDesktopServices>
+#include <QDir>
+#include <QEvent>
+#include <QFileInfo>
+#include <QMessageBox>
+#include <QResizeEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -164,5 +170,136 @@ bool runRestoreDialog(QWidget *parent, Database &db, QString *message) {
   }
   return result.ok;
 }
+
+namespace {
+
+class FolderLabel : public QLabel {
+public:
+  FolderLabel(const QString &folder, QWidget *parent) : QLabel(parent), m_full(folder) {
+    setTextFormat(Qt::PlainText);
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    updateText();
+  }
+  QSize sizeHint() const override {
+    const int width = fontMetrics().horizontalAdvance(m_full) + 4;
+    return QSize(qMin(width, theme::scaled(460)), fontMetrics().height() + 4);
+  }
+  QSize minimumSizeHint() const override {
+    return QSize(qMin(sizeHint().width(), theme::scaled(240)), fontMetrics().height() + 4);
+  }
+
+protected:
+  void resizeEvent(QResizeEvent *event) override {
+    QLabel::resizeEvent(event);
+    updateText();
+  }
+  void changeEvent(QEvent *event) override {
+    QLabel::changeEvent(event);
+    if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange)
+      updateText();
+  }
+
+private:
+  void updateText() {
+    const int available = width() > 0 && isVisible() ? contentsRect().width() : sizeHint().width();
+    setText(fontMetrics().elidedText(m_full, Qt::ElideMiddle, qMax(0, available)));
+  }
+  QString m_full;
+};
+
+} // namespace
+
+QString backupToolTip(const QString &text) {
+  if (!Qt::mightBeRichText(text))
+    return text;
+  return QStringLiteral("<qt>") + text.toHtmlEscaped() + QStringLiteral("</qt>");
+}
+
+QDialog *makeBackupSavedDialog(QWidget *parent, const QString &path, const QDateTime &written,
+                               BackupFolderOpener opener) {
+  auto *dialog = new QDialog(parent);
+  dialog->setObjectName(QStringLiteral("backupSavedDialog"));
+  dialog->setWindowTitle(QStringLiteral("Backup Saved"));
+  dialog->setWindowModality(Qt::ApplicationModal);
+  theme::apply(dialog);
+  auto *layout = new QVBoxLayout(dialog);
+  auto *intro = new QLabel(QStringLiteral("Your encrypted backup was saved."), dialog);
+  layout->addWidget(intro);
+
+  const QFileInfo info(path);
+  const QString folder = QDir::toNativeSeparators(QDir::cleanPath(info.absolutePath()));
+  auto *form = new QFormLayout;
+  auto addRow = [&](const QString &label, const QString &value, const char *name) {
+    auto *v = new QLabel(value, dialog);
+    v->setObjectName(QLatin1String(name));
+    v->setTextFormat(Qt::PlainText);
+    v->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    form->addRow(label, v);
+    return v;
+  };
+  addRow(QStringLiteral("File:"), info.fileName(), "backupSavedFile");
+  auto *folderLabel = new FolderLabel(folder, dialog);
+  folderLabel->setObjectName(QStringLiteral("backupSavedFolder"));
+  folderLabel->setToolTip(backupToolTip(folder));
+  folderLabel->setAccessibleName(folder);
+  form->addRow(QStringLiteral("Folder:"), folderLabel);
+  addRow(QStringLiteral("Time:"), localText(written), "backupSavedTime");
+  layout->addLayout(form);
+
+  auto *openError = new QLabel(dialog);
+  openError->setObjectName(QStringLiteral("backupOpenFolderError"));
+  openError->setTextFormat(Qt::PlainText);
+  openError->setWordWrap(true);
+  openError->hide();
+  layout->addWidget(openError);
+
+  auto *buttons = new QDialogButtonBox(dialog);
+  auto *openButton = buttons->addButton(QStringLiteral("Open Folder"), QDialogButtonBox::ActionRole);
+  openButton->setObjectName(QStringLiteral("backupOpenFolder"));
+  openButton->setAutoDefault(false);
+  auto *ok = buttons->addButton(QDialogButtonBox::Ok);
+  ok->setObjectName(QStringLiteral("backupSavedOk"));
+  ok->setDefault(true);
+  layout->addWidget(buttons);
+  QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+  QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+
+  if (!opener)
+    opener = [](const QUrl &url) { return QDesktopServices::openUrl(url); };
+  const QString absoluteFolder = QDir::cleanPath(info.absolutePath());
+  QObject::connect(openButton, &QPushButton::clicked, dialog,
+                   [dialog, openError, absoluteFolder, opener] {
+                     const bool opened = QFileInfo(absoluteFolder).isDir() &&
+                                         opener(QUrl::fromLocalFile(absoluteFolder));
+                     if (opened) {
+                       openError->hide();
+                     } else {
+                       openError->setText(QStringLiteral("Could not open the backup folder. "
+                                                         "Check that the folder is still available."));
+                       openError->show();
+                       dialog->adjustSize();
+                     }
+                   });
+  dialog->setMinimumWidth(theme::scaled(440));
+  dialog->adjustSize();
+  ok->setFocus();
+  return dialog;
+}
+
+QDialog *makeBackupFailedDialog(QWidget *parent, const QString &error) {
+  auto *box = new QMessageBox(QMessageBox::Warning, QStringLiteral("Backup Failed"),
+                              QStringLiteral("The backup could not be saved."), QMessageBox::Ok, parent);
+  box->setObjectName(QStringLiteral("backupFailedDialog"));
+  box->setTextFormat(Qt::PlainText);
+  box->setInformativeText((error.trimmed().isEmpty() ? QStringLiteral("Unknown error.") : error) +
+                          QStringLiteral("\n\nYou can check the backup folder in Account > Settings > Backup."));
+  theme::apply(box);
+  // Informative text is shown in a separate label; keep any details as plain text.
+  for (QLabel *label : box->findChildren<QLabel *>())
+    label->setTextFormat(Qt::PlainText);
+  box->setDefaultButton(QMessageBox::Ok);
+  return box;
+}
+
 
 } // namespace zledger

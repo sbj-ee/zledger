@@ -20,7 +20,9 @@
 #include <QtEndian>
 #include <sodium.h>
 
+#include <cerrno>
 #include <cstring>
+#include <QStorageInfo>
 
 #include "version.hpp"
 
@@ -60,18 +62,26 @@ void append16(QByteArray &b, quint16 v) {
   b.append(buf, 2);
 }
 
-bool atomicWrite(const QString &path, const QByteArray &data, QString *error) {
+bool atomicWrite(const QString &path, const QByteArray &data, QString *error, QFileDevice::FileError *fileError = nullptr,
+                 int *osError = nullptr) {
   QSaveFile f(path);
   f.setDirectWriteFallback(false);
-  if (!f.open(QIODevice::WriteOnly)) {
+  auto fail = [&](int code) {
     if (error)
       *error = f.errorString();
+    if (fileError)
+      *fileError = f.error();
+    if (osError)
+      *osError = code;
     return false;
-  }
+  };
+  errno = 0;
+  if (!f.open(QIODevice::WriteOnly))
+    return fail(errno);
   if (!f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) || f.write(data) != data.size() ||
       !f.commit()) {
-    if (error)
-      *error = f.errorString();
+    const int code = errno;
+    fail(code);
     f.cancelWriting();
     return false;
   }
@@ -238,7 +248,7 @@ bool Backup::makeBackupBytes(Database &db, const QDateTime &createdUtc, const QS
   sodium_memzero(key.data(), static_cast<size_t>(key.size()));
   if (initRc != 0 || rc != 0) {
     out.clear();
-    return fail(QStringLiteral("Could not encrypt the backup."));
+    return fail(QStringLiteral("Could not encrypt the backup. No backup was saved."));
   }
   return true;
 }
@@ -253,8 +263,19 @@ bool Backup::writeBackup(Database &db, const QString &folder, const QDateTime &n
   const QString problem = folderProblem(folder, db.encryptedPath());
   if (!problem.isEmpty())
     return fail(problem);
-  if (!QDir().mkpath(folder))
-    return fail(QStringLiteral("Cannot create the backup folder %1.").arg(folder));
+  if (QFileInfo::exists(folder) && !QFileInfo(folder).isDir())
+    return fail(QStringLiteral("The backup location %1 is not a folder. Choose another folder in Account > Settings > Backup.")
+                    .arg(folder));
+  errno = 0;
+  if (!QDir().mkpath(folder)) {
+    const int code = errno;
+    if (code == ENOSPC || code == EDQUOT)
+      return fail(QStringLiteral("Cannot create the backup folder %1 because the disk is full. Free some space or choose another folder.")
+                      .arg(folder));
+    return fail(QStringLiteral("Cannot create the backup folder %1. The folder is missing and could not be created. "
+                               "Check that the drive is connected and that you have permission to write there.")
+                    .arg(folder));
+  }
   const QString again = folderProblem(folder, db.encryptedPath());
   if (!again.isEmpty())
     return fail(again);
@@ -267,8 +288,31 @@ bool Backup::writeBackup(Database &db, const QString &folder, const QDateTime &n
   QString path = QDir(folder).filePath(base + QLatin1String(kSuffix));
   for (int n = 2; QFileInfo::exists(path) || QFileInfo(path).isSymLink(); ++n)
     path = QDir(folder).filePath(QStringLiteral("%1-%2%3").arg(base).arg(n).arg(QLatin1String(kSuffix)));
-  if (!atomicWrite(path, bytes, error))
-    return false;
+  QString writeError;
+  QFileDevice::FileError writeCode = QFileDevice::NoError;
+  int osCode = 0;
+  if (!atomicWrite(path, bytes, &writeError, &writeCode, &osCode)) {
+    const QFileInfo info(folder);
+    QString message;
+    if (writeCode == QFileDevice::PermissionsError) {
+      message = QStringLiteral("The backup folder %1 is not writable. Choose another folder or change its permissions.").arg(folder);
+    } else if (writeCode == QFileDevice::ResourceError || osCode == ENOSPC || osCode == EDQUOT) {
+      message = QStringLiteral("The backup could not be saved because the disk is full. Free some space or choose another backup folder.");
+    } else if (!info.exists() || !info.isDir()) {
+      message = QStringLiteral("The backup folder %1 is missing. Check that the drive is connected or choose another folder.").arg(folder);
+    } else if (!info.isWritable()) {
+      message = QStringLiteral("The backup folder %1 is not writable. Choose another folder or change its permissions.").arg(folder);
+    } else {
+      const QStorageInfo storage(folder);
+      if (storage.isValid() && storage.bytesAvailable() >= 0 && storage.bytesAvailable() < bytes.size())
+        message = QStringLiteral("The backup could not be saved because the disk is full. Free some space or choose another backup folder.");
+      else
+        message = QStringLiteral("Could not write the backup to %1. Check that there is free disk space and that the drive is connected.").arg(folder);
+    }
+    if (!writeError.isEmpty())
+      message += QStringLiteral("\nDetails: %1").arg(writeError);
+    return fail(message);
+  }
   if (writtenPath)
     *writtenPath = path;
   prune(folder, nowLocal);
@@ -634,9 +678,18 @@ QString BackupScheduler::folder(QString *note) const {
 }
 
 bool BackupScheduler::backUpNow(QString *writtenPath, QString *error) {
-  QString path;
-  const bool ok = Backup::writeBackup(m_db, folder(), now(), QLatin1String(kVersionString), &path, error);
+  QString path, failure;
+  const bool ok = Backup::writeBackup(m_db, folder(), now(), QLatin1String(kVersionString), &path, &failure);
+  if (!ok) {
+    if (failure.isEmpty())
+      failure = QStringLiteral("Unknown error.");
+    if (error)
+      *error = failure;
+    if (m_automatic)
+      m_automaticFailure = failure;
+  }
   if (ok) {
+    m_automaticFailure.clear();
     ++m_written;
     m_db.setSetting(QLatin1String(Backup::kLastBackupSetting), now().toUTC().toString(Qt::ISODate));
     // Record what was backed up, so close and lock can skip when nothing changed.
@@ -645,7 +698,14 @@ bool BackupScheduler::backUpNow(QString *writtenPath, QString *error) {
       *writtenPath = path;
   }
   emit backupFinished(ok, ok ? QStringLiteral("Backed up to %1").arg(path)
-                             : QStringLiteral("Backup failed: %1").arg(error ? *error : QString()));
+                             : QStringLiteral("Backup failed: %1").arg(failure));
+  return ok;
+}
+
+bool BackupScheduler::runAutomatic() {
+  m_automatic = true;
+  const bool ok = backUpNow();
+  m_automatic = false;
   return ok;
 }
 
@@ -654,7 +714,7 @@ bool BackupScheduler::runDailyIfDue() {
     return false;
   if (!Backup::dailyBackupDue(m_db, now()))
     return false;
-  return backUpNow();
+  return runAutomatic();
 }
 
 bool BackupScheduler::backupBeforeClose() {
@@ -662,7 +722,7 @@ bool BackupScheduler::backupBeforeClose() {
     return false;
   if (!Backup::changedSinceLastBackup(m_db))
     return false;
-  return backUpNow();
+  return runAutomatic();
 }
 
 void BackupScheduler::start() {

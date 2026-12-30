@@ -1,4 +1,6 @@
 #include "Database.hpp"
+#include "QuoteFreshness.hpp"
+#include "Valuation.hpp"
 #include "FakeQuoteProvider.hpp"
 #include "MainWindow.hpp"
 #include "AuthDialogs.hpp"
@@ -2841,6 +2843,462 @@ private slots:
     QTest::keyClick(t, Qt::Key_End, Qt::ControlModifier);
     scrolltest::settle();
     QCOMPARE(t->currentRow(), 300);
+  }
+
+
+  void manualHoldingsSchema3To4() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("ledger.sqlite"));
+    const QString password = QStringLiteral("synthetic test password");
+    auto readAll = [](const QString &p) {
+      QFile f(p);
+      return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+    qint64 first = 0, second = 0, buyId = 0;
+    {
+      Database db;
+      db.attachEncryptedPath(path);
+      AuthManager auth(db);
+      QVERIFY(auth.setUp(password));
+      QCOMPARE(auth.signIn(password, QString(), 1000), SignInResult::Ok);
+      first = *db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 100000, 0, QDate(2000, 1, 1)});
+      second = *db.addAccount({0, QStringLiteral("Sample Pension"), AccountType::Brokerage, 50000, 1, QDate(2000, 1, 1)});
+      BrokerageEntry e;
+      e.accountId = first;
+      e.date = QDate(2026, 3, 2);
+      e.type = QStringLiteral("buy");
+      e.description = QStringLiteral("Example purchase");
+      e.symbol = QStringLiteral("ACME");
+      e.shares = 2 * kSharesScale;
+      e.costBasis = 20001;
+      e.notes = QStringLiteral("synthetic note");
+      buyId = *db.addBrokerageEntry(e);
+      e.accountId = second;
+      QVERIFY(db.addBrokerageEntry(e));
+      e.symbol = QStringLiteral("BETA");
+      QVERIFY(db.addBrokerageEntry(e));
+      BrokerageEntry fee;
+      fee.accountId = first;
+      fee.date = QDate(2026, 3, 3);
+      fee.type = QStringLiteral("fee");
+      fee.costBasis = 125;
+      QVERIFY(db.addBrokerageEntry(fee));
+      const auto now = QDateTime::currentDateTimeUtc();
+      FakeQuoteProvider fake;
+      QuoteService quotes(db, fake);
+      QVERIFY(quotes.storeQuote(Quote{QStringLiteral("ACME"), 1123000, now}, now));
+
+      QSqlQuery q(db.db());
+      QVERIFY(q.exec(QStringLiteral("DROP INDEX brokerage_entries_security")));
+      QVERIFY(q.exec(QStringLiteral("ALTER TABLE brokerage_entries DROP COLUMN security_id")));
+      QVERIFY(q.exec(QStringLiteral("DROP TABLE securities")));
+      QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 3")));
+      q.finish();
+      QCOMPARE(db.schemaVersion(), 3);
+      QVERIFY(db.save(true));
+      db.close();
+    }
+    const QByteArray original = readAll(path);
+    const QString backup = path + QStringLiteral(".pre-schema-3.bak");
+    QVERIFY(!QFile::exists(backup));
+    {
+      Database db;
+      QVERIFY2(db.unlockEncrypted(path, password), qPrintable(db.lastError()));
+      QCOMPARE(db.schemaVersion(), 4);
+      QCOMPARE(readAll(backup), original);
+      QVERIFY(!readAll(backup).contains("SQLite format 3"));
+      QVERIFY(!readAll(backup).contains("ACME"));
+      const auto all = db.securities();
+      QCOMPARE(all.size(), 2);
+      for (const auto &s : all) {
+        QVERIFY(!s.manualPrice);
+        QVERIFY(!s.isManual());
+        QCOMPARE(s.name, s.ticker);
+        QVERIFY(!s.manualPriceValue);
+        QVERIFY(!s.manualPriceAsOf.isValid());
+      }
+      const auto a = db.brokerageEntries(first);
+      const auto b = db.brokerageEntries(second);
+      QCOMPARE(a.size(), 2);
+      QCOMPARE(b.size(), 2);
+      QCOMPARE(a[0].id, buyId);
+      QCOMPARE(a[0].symbol, QStringLiteral("ACME"));
+      QCOMPARE(a[0].shares, 2 * kSharesScale);
+      QCOMPARE(a[0].costBasis, 20001);
+      QCOMPARE(a[0].notes, QStringLiteral("synthetic note"));
+      QCOMPARE(a[0].description, QStringLiteral("Example purchase"));
+      QVERIFY(a[0].securityId > 0);
+      QCOMPARE(a[0].securityId, b[0].securityId);
+      QVERIFY(b[0].securityId != b[1].securityId);
+      QCOMPARE(a[1].type, QStringLiteral("fee"));
+      QCOMPARE(a[1].securityId, 0);
+      QCOMPARE(a[1].costBasis, 125);
+      FakeQuoteProvider fake;
+      QuoteService quotes(db, fake);
+      QCOMPARE(quotes.currentPrice(QStringLiteral("ACME"), QDateTime::currentDateTimeUtc()).price, 1123000);
+      QCOMPARE(quotes.heldSymbols(), QStringList({QStringLiteral("ACME"), QStringLiteral("BETA")}));
+
+      // A name-only holding created after the upgrade survives reopening.
+      BrokerageEntry n;
+      n.accountId = second;
+      n.date = QDate(2026, 3, 4);
+      n.type = QStringLiteral("buy");
+      n.holdingName = QStringLiteral("Pension bond fund");
+      n.shares = kSharesScale;
+      n.costBasis = 1000;
+      QVERIFY(db.addBrokerageEntry(n));
+      db.close();
+    }
+    {
+      Database db;
+      QVERIFY(db.unlockEncrypted(path, password));
+      QCOMPARE(db.securities().size(), 3);
+      QCOMPARE(db.securities().last().name, QStringLiteral("Pension bond fund"));
+      QVERIFY(db.securities().last().isManual());
+      QCOMPARE(readAll(backup), original);
+    }
+  }
+
+  void manualHoldingsNameOnly() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const qint64 id = *db.addAccount({0, QStringLiteral("Sample Pension"), AccountType::Brokerage, 100000, 0, QDate(2000, 1, 1)});
+    CountingProvider provider;
+    QuoteService quotes(db, provider);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+
+    bool done = false;
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog)
+        return;
+      dialog->findChild<QLineEdit *>(QStringLiteral("entryHoldingName"))->setText(QStringLiteral("Pension bond fund"));
+      dialog->findChild<QLineEdit *>(QStringLiteral("entryShares"))->setText(QStringLiteral("3"));
+      dialog->findChild<QLineEdit *>(QStringLiteral("entryCost"))->setText(QStringLiteral("30.00"));
+      QTest::keyClick(dialog->findChild<QLineEdit *>(QStringLiteral("entryShares")), Qt::Key_Return);
+      dialog->reject();
+      done = true;
+    });
+    w.newEntry();
+    QVERIFY(done);
+    QCOMPARE(db.brokerageEntries(id).size(), 1);
+    const BrokerageEntry created = db.brokerageEntries(id).first();
+    QVERIFY(created.symbol.isEmpty());
+    QCOMPARE(created.holdingName, QStringLiteral("Pension bond fund"));
+    QVERIFY(created.securityId > 0);
+
+    QSqlQuery q(db.db());
+    QVERIFY(q.exec(QStringLiteral("SELECT ticker, price_mode FROM securities")));
+    QVERIFY(q.next());
+    QVERIFY(q.value(0).isNull());
+    QCOMPARE(q.value(1).toString(), QStringLiteral("manual"));
+    q.finish();
+
+    Security s = *db.security(created.securityId);
+    s.manualPrice = false;
+    QVERIFY(db.updateSecurity(s));
+    QVERIFY(db.security(s.id)->isManual());
+
+    HoldingDialog editor(*db.security(s.id));
+    auto *check = editor.findChild<QCheckBox *>(QStringLiteral("holdingManual"));
+    auto *ticker = editor.findChild<QLineEdit *>(QStringLiteral("holdingTicker"));
+    QVERIFY(check->isChecked());
+    QVERIFY(!check->isEnabled());
+    QVERIFY(!check->toolTip().isEmpty());
+    ticker->setText(QStringLiteral("sample"));
+    QVERIFY(check->isEnabled());
+    ticker->clear();
+    QVERIFY(check->isChecked());
+    QVERIFY(!check->isEnabled());
+
+    // A second name-only holding is distinct; selling part of the first uses its own id.
+    BrokerageEntry other = created;
+    other.id = 0;
+    other.securityId = 0;
+    other.holdingName = QStringLiteral("Sample retirement fund");
+    QVERIFY(db.addBrokerageEntry(other));
+    BrokerageEntry sell = created;
+    sell.id = 0;
+    sell.type = QStringLiteral("sell");
+    sell.shares = kSharesScale;
+    sell.costBasis = 1000;
+    QVERIFY(db.addBrokerageEntry(sell));
+    Valuator v(db, quotes);
+    const auto value = v.valueAccount(*db.account(id), QDateTime::currentDateTimeUtc());
+    QCOMPARE(value.holdings.size(), 2);
+    QCOMPARE(db.securities().size(), 2);
+    QCOMPARE(value.holdings[0].position.securityId, created.securityId);
+    QCOMPARE(value.holdings[0].position.shares, 2 * kSharesScale);
+    QCOMPARE(value.holdings[1].position.label(), QStringLiteral("Sample retirement fund"));
+
+    w.refresh();
+    w.showAccount(id);
+    auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("brokerageEntries"));
+    QVERIFY(table);
+    bool found = false;
+    for (int r = 0; r < table->rowCount(); ++r)
+      if (table->item(r, 3) && table->item(r, 3)->text() == QStringLiteral("Pension bond fund"))
+        found = true;
+    QVERIFY(found);
+    QVERIFY(provider.requests().isEmpty());
+  }
+
+  void manualHoldingsRefreshAndTotals() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const qint64 id = *db.addAccount({0, QStringLiteral("Sample Brokerage"), AccountType::Brokerage, 100000, 0, QDate(2000, 1, 1)});
+    auto buy = [&](const QString &symbol, const QString &name, SharesE6 shares, Cents cost) {
+      BrokerageEntry e;
+      e.accountId = id;
+      e.date = QDate(2026, 3, 2);
+      e.type = QStringLiteral("buy");
+      e.symbol = symbol;
+      e.holdingName = name;
+      e.shares = shares;
+      e.costBasis = cost;
+      return db.addBrokerageEntry(e).has_value();
+    };
+    QVERIFY(buy("ACME", "", 1500000, 1500));
+    QVERIFY(buy("BOND", "Sample bond", 3 * kSharesScale, 3000));
+    QVERIFY(buy("", "Pension bond fund", 2500000, 2500));
+    QVERIFY(buy("MISS", "", kSharesScale, 100));
+
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    CountingProvider provider;
+    provider.fake.setQuote("ACME", 101100, now); // $10.11
+    // The provider would also answer for the manual ticker, which must still not be asked.
+    provider.fake.setQuote("BOND", 990000, now);
+    QuoteService quotes(db, provider);
+    QVERIFY(quotes.storeQuote(Quote{"BOND", 500000, now}, now));
+
+    Valuator v(db, quotes);
+    qint64 bondId = db.securityByTicker("BOND")->id;
+    qint64 pensionId = 0;
+    for (const auto &s : db.securities())
+      if (!s.hasTicker())
+        pensionId = s.id;
+    QVERIFY(pensionId > 0);
+
+    auto setManual = [&](qint64 sid, const QString &price, QDate date) {
+      HoldingDialog d(*db.security(sid));
+      d.findChild<QCheckBox *>("holdingManual")->setChecked(true);
+      d.findChild<QLineEdit *>("holdingManualPrice")->setText(price);
+      d.findChild<QDateEdit *>("holdingManualAsOf")->setDate(date);
+      Security out;
+      if (!d.collect(&out).isEmpty())
+        return false;
+      return db.updateSecurity(out);
+    };
+    QVERIFY(setManual(bondId, "12.34", QDate(2026, 2, 10)));
+    QVERIFY(setManual(pensionId, "11.11", QDate(2026, 1, 5)));
+
+    HoldingDialog bad(*db.security(bondId));
+    Security ignored;
+    for (const QString &text : {QStringLiteral("abc"), QStringLiteral("0"), QStringLiteral("-1.00")}) {
+      bad.findChild<QLineEdit *>("holdingManualPrice")->setText(text);
+      QVERIFY2(!bad.collect(&ignored).isEmpty(), qPrintable(text));
+    }
+
+    QCOMPARE(quotes.heldSymbols(), QStringList({"ACME", "MISS"}));
+    QCOMPARE(quotes.manualHoldingCount(), 2);
+    const RefreshReport report = quotes.refresh({"ACME", "BOND", "MISS"}, now);
+    QCOMPARE(report.quotesUpdated, 1);
+    QCOMPARE(report.manualSkipped, 1);
+    QCOMPARE(report.quotesFailed, 1);
+    QCOMPARE(provider.requests(), QStringList({"ACME", "MISS"}));
+    for (const auto &h : provider.fake.historyRequests())
+      QVERIFY(h.symbol != QStringLiteral("BOND"));
+    QCOMPARE(report.errors.size(), 1);
+    QVERIFY(report.errors.first().startsWith(QStringLiteral("MISS:")));
+    QVERIFY(quotes.refreshFailure("BOND").isEmpty());
+    QCOMPARE(quotes.currentPrice("BOND", now).price, 500000);
+
+    const Summary sum = v.summary(now);
+    const AccountValue &a = sum.accounts.first();
+    QCOMPARE(a.holdings.size(), 4);
+    // 1.5 * 10.11 = 15.165 -> $15.17; 3 * 12.34 = $37.02; 2.5 * 11.11 = 27.775 -> $27.78.
+    QCOMPARE(a.holdings[0].marketValue, 1517);
+    QCOMPARE(a.holdings[1].marketValue, 3702);
+    QCOMPARE(a.holdings[2].marketValue, 2778);
+    QCOMPARE(a.holdings[3].marketValue, 100); // missing quote carried at cost
+    QCOMPARE(a.cash, 100000 - 1500 - 3000 - 2500 - 100);
+    QCOMPARE(sum.total, 92900 + 1517 + 3702 + 2778 + 100);
+    QCOMPARE(a.holdings[1].price.source, ResolvedPrice::Source::Manual);
+    QCOMPARE(a.holdings[1].price.price, 123400);
+    QCOMPARE(a.holdings[1].price.manualAsOf, QDate(2026, 2, 10));
+    QCOMPARE(a.holdings[2].price.manualAsOf, QDate(2026, 1, 5));
+
+    const SummaryQuoteStatus status = summaryQuoteStatus(sum, quotes, now);
+    QCOMPARE(status.text, QStringLiteral("Quotes as of %1 — stale").arg(now.toLocalTime().toString("yyyy-MM-dd HH:mm")));
+    QVERIFY(status.toolTip.contains("MISS"));
+    QVERIFY(status.toolTip.contains("2 manual holdings"));
+    // Remove the real failure: manual holdings alone must not mark the line stale.
+    provider.fake.setQuote("MISS", 20000, now);
+    QCOMPARE(quotes.refresh({"MISS"}, now).quotesUpdated, 1);
+    const SummaryQuoteStatus fresh = summaryQuoteStatus(v.summary(now), quotes, now);
+    QVERIFY(!fresh.stale);
+    QCOMPARE(fresh.text, QStringLiteral("Quotes as of %1").arg(now.toLocalTime().toString("yyyy-MM-dd HH:mm")));
+
+    // Switching back to automatic updates resumes quote requests.
+    Security bond = *db.security(bondId);
+    bond.manualPrice = false;
+    QVERIFY(db.updateSecurity(bond));
+    QCOMPARE(quotes.heldSymbols(), QStringList({"ACME", "BOND", "MISS"}));
+    bond.ticker = QStringLiteral("acme");
+    QVERIFY(!db.updateSecurity(bond));
+    QCOMPARE(db.security(bondId)->ticker, QStringLiteral("BOND"));
+  }
+
+  void manualHoldingsUiMarkersAndSummary() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const qint64 id = *db.addAccount({0, QStringLiteral("Sample Retirement"), AccountType::Brokerage, 200000, 0, QDate(2000, 1, 1)});
+    auto buy = [&](const QString &symbol, const QString &name, Cents cost) {
+      BrokerageEntry e;
+      e.accountId = id;
+      e.date = QDate(2026, 3, 2);
+      e.type = QStringLiteral("buy");
+      e.symbol = symbol;
+      e.holdingName = name;
+      e.shares = 2 * kSharesScale;
+      e.costBasis = cost;
+      return db.addBrokerageEntry(e).value_or(0);
+    };
+    const qint64 priced = buy("", "Pension bond fund", 2000);
+    QVERIFY(priced);
+    QVERIFY(buy("", "Sample stable fund", 3000));
+    QVERIFY(buy("", "Sample reserve fund", 0));
+
+    CountingProvider provider;
+    QuoteService quotes(db, provider);
+    struct ResetFont {
+      ~ResetFont() { theme::setFontSize(theme::FontSize::Medium); }
+    } reset;
+    theme::setFontSize(theme::FontSize::Medium);
+    MainWindow w(db, quotes);
+    w.resize(1400, 800);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+
+    // Edit through Account > Holdings, saving with the dialog's Save button.
+    bool edited = false;
+    QTimer::singleShot(0, &w, [&] {
+      auto *list = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!list)
+        return;
+      auto *table = list->findChild<QTableWidget *>("holdingsTable");
+      if (!table) {
+        list->reject();
+        return;
+      }
+      table->selectRow(0);
+      QTimer::singleShot(0, list, [&] {
+        auto *editor = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!editor || editor == list) {
+          list->reject();
+          return;
+        }
+        editor->findChild<QLineEdit *>("holdingManualPrice")->setText("10.25");
+        editor->findChild<QDateEdit *>("holdingManualAsOf")->setDate(QDate(2026, 3, 5));
+        for (auto *button : editor->findChildren<QPushButton *>())
+          if (button->text() == QStringLiteral("Save")) {
+            button->click();
+            edited = true;
+            break;
+          }
+        if (editor->isVisible())
+          editor->reject();
+        list->accept();
+      });
+      list->findChild<QPushButton *>("editHoldingButton")->click();
+    });
+    w.editHoldings();
+    QVERIFY(edited);
+    const auto entries = db.brokerageEntries(id);
+    QCOMPARE(db.security(entries[0].securityId)->manualPriceValue.value_or(0), 102500);
+    QCOMPARE(entries[0].holdingManualPriceAsOf, QDate(2026, 3, 5));
+
+    auto holdingsText = [&]() {
+      auto *label = w.pages()->currentWidget()->findChild<QLabel *>(QStringLiteral("holdingsSummary"));
+      return label ? label->text() : QString();
+    };
+    QString text = holdingsText();
+    QVERIFY2(text.contains(QStringLiteral("Pension bond fund: 2 shares at 10.25 = $20.50 — manual, as of 2026-03-05")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("manual, no price yet (at cost)")), qPrintable(text));
+    QVERIFY2(text.contains(QStringLiteral("price missing = — — manual, no price yet")), qPrintable(text));
+    auto *label = w.pages()->currentWidget()->findChild<QLabel *>(QStringLiteral("holdingsSummary"));
+    QVERIFY(label->toolTip().contains(QStringLiteral("2026-03-05")));
+    // A fully unpriced holding is flagged incomplete; give it a price so the summary can be checked cleanly.
+    Security reserve = *db.security(entries[2].securityId);
+    reserve.manualPriceValue = 50000;
+    reserve.manualPriceAsOf = QDate(2026, 3, 6);
+    QVERIFY(db.updateSecurity(reserve));
+    w.refresh();
+
+    QAction *refreshAction = nullptr;
+    for (auto *action : w.findChildren<QAction *>())
+      if (action->text() == QStringLiteral("Refresh Quotes"))
+        refreshAction = action;
+    QVERIFY(refreshAction);
+    refreshAction->trigger();
+    QCOMPARE(w.statusBar()->currentMessage(), QStringLiteral("Quotes refreshed: 0 updated, 3 manual (skipped)"));
+
+    w.showSummary();
+    QCOMPARE(w.summaryQuoteLine()->text(), QStringLiteral("Manual prices only"));
+    QVERIFY(!w.summaryQuoteLine()->property("stale").toBool());
+
+    QVERIFY(buy("ACME", "Sample index fund", 4000));
+    QVERIFY(buy("MISS", "", 1000));
+    provider.fake.setQuote("ACME", 250000, QDateTime::currentDateTimeUtc());
+    provider.fake.setQuote("BOND", 100000, QDateTime::currentDateTimeUtc());
+    QVERIFY(buy("BOND", "Sample bond", 2000));
+    Security bond = *db.securityByTicker("BOND");
+    bond.manualPrice = true;
+    bond.manualPriceValue = 100100;
+    bond.manualPriceAsOf = QDate(2026, 3, 1);
+    QVERIFY(db.updateSecurity(bond));
+    QTRY_VERIFY(!w.quoteFetchRunning());
+
+    const int before = provider.requests().size();
+    QSignalSpy spy(&w, &MainWindow::quoteFetchFinished);
+    refreshAction->trigger();
+    QTRY_COMPARE(spy.count(), 1);
+    QCOMPARE(w.statusBar()->currentMessage(),
+             QStringLiteral("Quotes refreshed: 1 updated, 4 manual (skipped), 1 failed (MISS)"));
+    QStringList requested = provider.requests().mid(before);
+    requested.sort();
+    QCOMPARE(requested, QStringList({"ACME", "MISS"}));
+
+    w.prefetchSymbol("BOND");
+    w.fetchSymbolsAsync({"BOND"});
+    QVERIFY(!w.quoteFetchRunning());
+    QVERIFY(!provider.requests().contains(QStringLiteral("BOND")));
+
+    provider.fake.setQuote("MISS", 60000, QDateTime::currentDateTimeUtc());
+    w.showAccount(id);
+    refreshAction->trigger();
+    QTRY_COMPARE(spy.count(), 2);
+    QCOMPARE(w.statusBar()->currentMessage(), QStringLiteral("Quotes refreshed: 2 updated, 4 manual (skipped)"));
+
+    const QString shots = qEnvironmentVariable("ZLEDGER_MANUAL_SCREENSHOT_DIR");
+    if (!shots.isEmpty()) {
+      QDir().mkpath(shots);
+      w.resize(1500, 850);
+      w.showAccount(id);
+      QTest::qWait(50);
+      QVERIFY(w.grab().save(shots + QStringLiteral("/holdings-list.png")));
+      QVERIFY(w.grab().save(shots + QStringLiteral("/refresh-summary.png")));
+      HoldingDialog editor(*db.security(entries[0].securityId), &w);
+      editor.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&editor));
+      QTest::qWait(50);
+      QVERIFY(editor.grab().save(shots + QStringLiteral("/holding-editor.png")));
+      editor.close();
+    }
   }
 
 };

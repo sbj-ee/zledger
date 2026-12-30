@@ -560,7 +560,7 @@ QVector<BrokerageEntry> Database::brokerageEntries(qint64 accountId) {
       e.holdingManual = q.value(14).toString() == QLatin1String("manual") || ticker.isEmpty();
       if (!q.value(15).isNull() && q.value(15).toLongLong() > 0)
         e.holdingManualPrice = q.value(15).toLongLong();
-      e.holdingManualPriceAsOf = QDate::fromString(q.value(17).toString(), Qt::ISODate);
+      e.holdingManualPriceAsOf = QDate::fromString(q.value(16).toString(), Qt::ISODate);
     }
     out.append(e);
   }
@@ -1083,7 +1083,7 @@ bool Database::updateSecurity(const Security &in) {
   // Keep the register's symbol column in step with the holding's ticker.
   QSqlQuery u(m_db);
   u.prepare(QStringLiteral("UPDATE brokerage_entries SET symbol = ? WHERE security_id = ?"));
-  u.addBindValue(s.ticker);
+  u.addBindValue(s.ticker.isEmpty() ? QStringLiteral("") : s.ticker);
   u.addBindValue(s.id);
   if (!u.exec()) {
     setError(u.lastError().text());

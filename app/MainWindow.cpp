@@ -1094,7 +1094,7 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
             holdingTips << (asOf.isEmpty() ? QStringLiteral("%1: price entered by hand.").arg(h.position.label())
                                           : QStringLiteral("%1: price entered by hand on %2.").arg(h.position.label(), asOf));
           } else if (h.price.source == ResolvedPrice::Source::CostBasis) {
-            freshness = QStringLiteral("manual, cost basis (no manual price yet)");
+            freshness = QStringLiteral("manual, no price yet (at cost)");
             holdingTips << QStringLiteral("%1: manual holding with no manual price yet; valued at its cost per share.")
                                .arg(h.position.label());
           } else {
@@ -1853,6 +1853,14 @@ void MainWindow::prefetchSymbol(const QString &symbol) {
 void MainWindow::startNextFetch() {
   if (m_fetchRunning || m_fetchQueue.isEmpty())
     return;
+  while (!m_fetchQueue.isEmpty() && m_quotes.isManualTicker(m_fetchQueue.first()))
+    m_fetchQueue.removeFirst();
+  if (m_fetchQueue.isEmpty()) {
+    if (m_refreshSummaryPending)
+      finishRefreshSummary();
+    emit quoteFetchFinished();
+    return;
+  }
   const QString symbol = m_fetchQueue.takeFirst();
   m_fetchRunning = true;
   auto *thread = new QuoteFetchThread(m_quotes.provider(), symbol, this);

@@ -2005,13 +2005,14 @@ private slots:
     theme::setFontSize(theme::FontSize::Medium);
     QTimer closer;
     connect(&closer, &QTimer::timeout, &w, [&] {
-      auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-      if (!box)
+      auto *box = w.findChild<QDialog *>(QStringLiteral("backupFailedDialog"));
+      if (!box || !box->isVisible())
         return;
       closer.stop();
       ++seen;
       title = box->windowTitle();
-      text = box->text() + QLatin1Char('\n') + box->informativeText();
+      for (QLabel *label : box->findChildren<QLabel *>())
+        text += label->text() + QLatin1Char('\n');
       modal = box->isModal();
       const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
       if (!shots.isEmpty() && kind == QLatin1String("readonly")) {
@@ -2038,9 +2039,9 @@ private slots:
 
     // Encryption failures are reported with the same plain error dialog.
     QDialog *encryption = makeBackupFailedDialog(&w, QStringLiteral("Could not encrypt the backup. No backup was saved."));
-    auto *box = qobject_cast<QMessageBox *>(encryption);
-    QVERIFY(box);
-    QVERIFY(box->informativeText().contains(QStringLiteral("Could not encrypt the backup.")));
+    auto *reason = encryption->findChild<QLabel *>(QStringLiteral("backupFailedReason"));
+    QVERIFY(reason);
+    QVERIFY(reason->text().contains(QStringLiteral("Could not encrypt the backup.")));
     delete encryption;
   }
 

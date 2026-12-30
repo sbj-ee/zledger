@@ -290,19 +290,41 @@ QDialog *makeBackupSavedDialog(QWidget *parent, const QString &path, const QDate
 }
 
 QDialog *makeBackupFailedDialog(QWidget *parent, const QString &error) {
-  auto *box = new QMessageBox(QMessageBox::Warning, QStringLiteral("Backup Failed"),
-                              QStringLiteral("The backup could not be saved."), QMessageBox::Ok, parent);
-  box->setObjectName(QStringLiteral("backupFailedDialog"));
-  box->setTextFormat(Qt::PlainText);
-  box->setInformativeText((error.trimmed().isEmpty() ? QStringLiteral("Unknown error.") : error) +
-                          QStringLiteral("\n\nYou can check the backup folder in Account > Settings > Backup."));
-  theme::apply(box);
-  // Informative text is shown in a separate label; keep any details as plain text.
-  for (QLabel *label : box->findChildren<QLabel *>())
-    label->setTextFormat(Qt::PlainText);
-  box->setDefaultButton(QMessageBox::Ok);
-  return box;
-}
+  // A regular dialog keeps its title on macOS, which hides QMessageBox titles.
+  auto *dialog = new QDialog(parent);
+  dialog->setObjectName(QStringLiteral("backupFailedDialog"));
+  dialog->setWindowTitle(QStringLiteral("Backup Failed"));
+  dialog->setWindowModality(Qt::ApplicationModal);
+  theme::apply(dialog);
+  auto *layout = new QVBoxLayout(dialog);
+  const int margin = theme::scaled(16);
+  layout->setContentsMargins(margin, margin, margin, margin);
+  layout->setSpacing(theme::scaled(10));
 
+  auto addLabel = [&](const QString &text, const char *name) {
+    auto *label = new QLabel(text, dialog);
+    label->setObjectName(QLatin1String(name));
+    label->setTextFormat(Qt::PlainText);
+    label->setWordWrap(true);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(label);
+  };
+  addLabel(QStringLiteral("The backup could not be saved."), "backupFailedHeading");
+  addLabel(error.trimmed().isEmpty() ? QStringLiteral("Unknown error.") : error, "backupFailedReason");
+  addLabel(QStringLiteral("You can check the backup folder in Account > Settings > Backup."), "backupFailedHint");
+
+  auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, dialog);
+  buttons->button(QDialogButtonBox::Ok)->setDefault(true);
+  layout->addWidget(buttons);
+  QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+  QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+  dialog->resize(theme::scaled(480), dialog->sizeHint().height());
+  const int width = theme::scaled(480);
+  int height = 2 * margin + 3 * theme::scaled(10) + buttons->sizeHint().height();
+  for (QLabel *label : dialog->findChildren<QLabel *>())
+    height += label->heightForWidth(width - 2 * margin);
+  dialog->resize(width, height);
+  return dialog;
+}
 
 } // namespace zledger

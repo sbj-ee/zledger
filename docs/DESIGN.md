@@ -30,7 +30,7 @@ Importing entries (CSV or OFX) is not on the roadmap; Stephen decided it is not
 needed.
 
 
-Version 0.6.0. Status of each item: **Spec** is from Stephen's
+Version 0.6.1. Status of each item: **Spec** is from Stephen's
 sketch, **Decided** is a later decision by Stephen, **Proposal** is a
 suggestion (from Chief of Staff or this design) that Stephen has not confirmed.
 
@@ -576,9 +576,15 @@ an unsigned release. The environment requires Stephen's approval and accepts onl
 
 ### Install
 
-- Linux: open the verified `.deb` with the system installer. If that cannot be
-  opened, show `sudo apt install` with the package path. zledger does not run
-  sudo or pkexec itself.
+- Linux: copy the verified `.deb` into a fresh private (0700) directory and
+  recheck its SHA256 against the signed SHA256SUMS. If `pkexec` is on `PATH`,
+  run `pkexec /usr/bin/apt-get install -y <private copy>` asynchronously behind
+  a modal progress dialog. apt may note that it reads the private file as root
+  without its sandbox; this notice is harmless. On success, offer to restart
+  `/usr/bin/zledger` after the normal backup, save, and close of the ledger.
+  If `pkexec` is missing (or exits 126 or 127) or apt fails, show the manual
+  `sudo apt install ./<file>` command and the kept package's path. zledger never
+  opens the `.deb` with a desktop application.
 - macOS: open the verified DMG so zledger.app can be dragged to Applications,
   matching zwriter.
 

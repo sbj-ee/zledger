@@ -11,6 +11,14 @@
 
 #include <sodium.h>
 
+#if !defined(Q_OS_MACOS)
+#include "LinuxUpdate.hpp"
+#include "Updater.hpp"
+#include <QDir>
+#include <QFileInfo>
+#include <QProcess>
+#endif
+
 #include "version.hpp"
 
 using namespace zledger;
@@ -61,5 +69,20 @@ int main(int argc, char *argv[]) {
     return 1;
   }
   db.close();
+#if !defined(Q_OS_MACOS)
+  // Relaunch only after the normal quit path has backed up, saved and closed the ledger.
+  if (Updater::restartPending()) {
+    QStringList args;
+    if (parser.isSet(dbOption))
+      args << QStringLiteral("--database") << QFileInfo(path).absoluteFilePath();
+    const QString binary = linuxupdate::installedBinary();
+    if (!QProcess::startDetached(binary, args, QDir::homePath())) {
+      QMessageBox::warning(nullptr, QStringLiteral("Restart zledger"),
+                           QStringLiteral("zledger was updated, but %1 couldn't be started. Start zledger again "
+                                          "manually.")
+                               .arg(binary));
+    }
+  }
+#endif
   return result;
 }

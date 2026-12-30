@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.6.0** — smart register scrolling.
+**0.6.1** — install Linux updates with polkit.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -145,9 +145,22 @@ Choose **Help > Check for Updates…** to look for a newer zledger release on
 GitHub. The startup check is on by default, matching zwriter, and can be turned
 off with **Help > Check for Updates at Startup**. The updater downloads the
 package for this platform, checks the minisign signature on `SHA256SUMS`, and
-checks the package SHA256 before opening it. If this build has no update-signing
-key, it refuses to install the download and says so. On Linux it opens the
-`.deb` with the system installer, or shows the install command. On macOS it
+checks the package SHA256 before installing or opening it. If this build has no
+update-signing key, it refuses to install the download and says so.
+
+On Linux (Debian and Ubuntu, including COSMIC, GNOME, and KDE), zledger copies
+the verified package into a private temporary folder and checks its SHA256 again.
+It then installs that copy with `pkexec /usr/bin/apt-get install -y`; your
+desktop shows a **polkit** prompt asking for administrator authorization. When
+installation succeeds, choose **Restart Now** to
+close the ledger safely and start the new version, or **Later** to keep working
+until you restart. If `pkexec` is missing, you cancel or fail authorization, or
+the installation fails, zledger shows the manual command
+`sudo apt install ./zledger_<version>_amd64.deb` and the saved package's full
+path, with buttons to copy either one or open the folder. Run that command from
+the package's folder.
+
+On macOS it
 opens the disk image so zledger.app can be dragged to Applications. There is no
 build for Intel Macs; on macOS x86_64 the updater says that the release has no
 build for macOS x86_64.

@@ -4,6 +4,17 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.1] — 2026-12-30
+
+### Fixed
+
+- Linux updates now install the verified `.deb` with `pkexec` and `apt-get`,
+  which shows the desktop's polkit authorization prompt, and then offer to
+  restart zledger. Previously the package was handed to the default application,
+  which could open a software store without installing it. If `pkexec` is
+  unavailable, authorization is canceled or denied, or installation fails,
+  zledger shows the manual install command and the saved package location.
+
 ## [0.6.0] — 2026-12-30
 
 ### Added

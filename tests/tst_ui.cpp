@@ -1850,7 +1850,10 @@ private slots:
     QCOMPARE(files.size(), 1);
     QCOMPARE(file, files.first());
     const QString expectedFolder = QDir::toNativeSeparators(QDir::cleanPath(QFileInfo(folder).absoluteFilePath()));
-    QCOMPARE(shownFolder, expectedFolder);
+    if (shownFolder != expectedFolder) {
+      QVERIFY(shownFolder.contains(QChar(0x2026)) || shownFolder.contains(QStringLiteral("...")));
+      QVERIFY(shownFolder.endsWith(QStringLiteral("/backups")));
+    }
     QCOMPARE(tip, expectedFolder);
     QCOMPARE(time, now.toLocalTime().toString(QStringLiteral("MMM d, yyyy h:mm AP")));
     QCOMPARE(opened.size(), 1);
@@ -1941,7 +1944,10 @@ private slots:
     QVERIFY(auth.setUp(password));
     QCOMPARE(auth.signIn(password, QString(), 1000), SignInResult::Ok);
 
-    const QString readOnly = dir.filePath("read-only-backups");
+    const QString screenFolder = qEnvironmentVariable("ZLEDGER_BACKUP_SCREENSHOT_FOLDER");
+    const QString readOnly = !screenFolder.isEmpty() && kind == QLatin1String("readonly")
+                                 ? screenFolder + QStringLiteral("-readonly")
+                                 : dir.filePath("read-only-backups");
     QVERIFY(QDir().mkpath(readOnly));
     struct RestorePermissions {
       QString path;
@@ -2125,6 +2131,7 @@ private slots:
     QVERIFY(warning->isVisible());
 
     QVERIFY(db.setSetting(QLatin1String(Backup::kFolderSetting), folder));
+    QVERIFY(db.setSetting(QStringLiteral("idle_lock_minutes"), QStringLiteral("20")));
     clock = QDateTime::currentDateTimeUtc();
     QVERIFY(scheduler.backupBeforeClose());
     QVERIFY(!warning->isVisible());

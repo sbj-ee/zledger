@@ -223,6 +223,9 @@ QDialog *makeBackupSavedDialog(QWidget *parent, const QString &path, const QDate
   dialog->setWindowModality(Qt::ApplicationModal);
   theme::apply(dialog);
   auto *layout = new QVBoxLayout(dialog);
+  const int margin = theme::scaled(16);
+  layout->setContentsMargins(margin, margin, margin, margin);
+  layout->setSpacing(theme::scaled(10));
   auto *intro = new QLabel(QStringLiteral("Your encrypted backup was saved."), dialog);
   layout->addWidget(intro);
 

@@ -399,6 +399,12 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   checkUpdates->setObjectName(QStringLiteral("checkForUpdatesAction"));
   m_updater = new Updater(this, this);
   connect(checkUpdates, &QAction::triggered, m_updater, &Updater::checkNow);
+#if !defined(Q_OS_MACOS)
+  connect(m_updater, &Updater::restartRequested, this, [this] {
+    if (close())
+      Updater::setRestartPending(true);
+  });
+#endif
   auto *startupCheck = helpMenu->addAction(QStringLiteral("Check for Updates at Startup"));
   startupCheck->setObjectName(QStringLiteral("checkUpdatesAtStartupAction"));
   startupCheck->setCheckable(true);

@@ -26,6 +26,7 @@ add_library(zledger_core STATIC
   Auth.hpp
   Update.cpp
   Update.hpp
+  LinuxUpdate.hpp
   Minisign.cpp
   Minisign.hpp
   UpdateSigningKey.cpp

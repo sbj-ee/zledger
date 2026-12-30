@@ -3,6 +3,10 @@
 #include "Minisign.hpp"
 #include "Theme.hpp"
 
+#include <QApplication>
+#include <QClipboard>
+#include <QCloseEvent>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -17,8 +21,12 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTextBrowser>
 #include <QTimer>
@@ -26,7 +34,10 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <array>
 #include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
 #include "version.hpp"
@@ -97,8 +108,14 @@ public:
       how->setText(QStringLiteral("This release is missing its signed SHA256SUMS file, so it can't be installed "
                                   "from here."));
     } else {
+#if defined(Q_OS_MACOS)
       how->setText(QStringLiteral("Install downloads %1 and checks its signature and SHA256 before opening it.")
                        .arg(pkg->name.toHtmlEscaped()));
+#else
+      how->setText(QStringLiteral("Install downloads %1 and checks its signature and SHA256, then asks for "
+                                  "administrator authorization to install it.")
+                       .arg(pkg->name.toHtmlEscaped()));
+#endif
     }
     layout->addWidget(how);
 
@@ -268,6 +285,7 @@ void UpdateDownloader::start(const ReleaseInfo &release, const QString &dir) {
     return;
   m_dir = dir;
   m_sumsBytes.clear();
+  m_verifiedSha256.clear();
   if (updateSigningPublicKey().trimmed().isEmpty()) {
     const QString msg = QStringLiteral("This build of zledger has no update-signing key, so it can't verify "
                                        "downloads and won't install them.");
@@ -371,6 +389,7 @@ void UpdateDownloader::onFinished() {
   delete m_file;
   m_file = nullptr;
   m_stage = 0;
+  m_verifiedSha256 = check.expected;
   emit finished(true, packagePath, QString());
 }
 
@@ -381,6 +400,48 @@ Updater::Updater(QWidget *parentWindow, QObject *parent)
   connect(m_checker, &UpdateChecker::finished, this, &Updater::onCheckFinished);
   connect(m_downloader, &UpdateDownloader::finished, this, &Updater::onDownloadFinished);
 }
+
+namespace {
+bool g_restartPending = false;
+constexpr qsizetype kMaxInstallOutput = 128 * 1024;
+} // namespace
+
+Updater::~Updater() {
+  // If the ledger locks during an installation, the main window is destroyed.
+  // Let the package manager finish; never kill it or remove its package midway.
+  delete m_installProgress.data();
+  if (m_installProcess) {
+    QProcess *process = m_installProcess.data();
+    disconnect(process, nullptr, this, nullptr);
+    disconnect(process, nullptr, nullptr, nullptr);
+    const auto dir = m_installDir;
+    if (process->state() != QProcess::NotRunning) {
+      process->setParent(QCoreApplication::instance());
+      connect(process, &QProcess::finished, process, [process, dir] {
+        if (dir)
+          dir->remove();
+        process->deleteLater();
+      });
+      connect(process, &QProcess::errorOccurred, process, [process, dir](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+          if (dir)
+            dir->remove();
+          process->deleteLater();
+        }
+      });
+    } else {
+      delete process;
+    }
+  }
+}
+
+void Updater::setLinuxInstallerForTests(PkexecFinder finder, InstallRunner runner) {
+  m_findPkexec = std::move(finder);
+  m_installRunner = std::move(runner);
+}
+
+bool Updater::restartPending() { return g_restartPending; }
+void Updater::setRestartPending(bool pending) { g_restartPending = pending; }
 
 void Updater::setApiUrl(const QUrl &url) { m_checker->setApiUrl(url); }
 
@@ -523,7 +584,7 @@ void Updater::scheduleStartupCheck(int delayMs) {
 }
 
 void Updater::startCheck(bool manual) {
-  if (m_checker->isRunning())
+  if (m_checker->isRunning() || m_installing)
     return;
   m_manual = manual;
   m_checker->check();
@@ -576,6 +637,8 @@ void Updater::offer() {
 }
 
 void Updater::startDownload() {
+  if (m_installing)
+    return;
   cleanupStaleTempDirs(QDateTime::currentDateTimeUtc(), tempRoot(), m_tmp ? m_tmp->path() : QString());
   m_tmp = std::make_unique<QTemporaryDir>(tempRoot() + QStringLiteral("/zledger-update-XXXXXX"));
   if (!m_tmp->isValid()) {
@@ -598,12 +661,112 @@ void Updater::onDownloadFinished(bool ok, const QString &packagePath, const QStr
   installVerified(packagePath);
 }
 
+namespace {
+
+class InstallProgressDialog : public QDialog {
+public:
+  explicit InstallProgressDialog(QWidget *parent) : QDialog(parent) {
+    theme::apply(this);
+    setObjectName(QStringLiteral("updateInstallProgress"));
+    setWindowTitle(QStringLiteral("Installing Update"));
+    setWindowModality(Qt::ApplicationModal);
+    setWindowFlag(Qt::WindowCloseButtonHint, false);
+    auto *layout = new QVBoxLayout(this);
+    auto *label = new QLabel(QStringLiteral("Installing the update. Authorize the installation if your desktop asks "
+                                            "for your password."), this);
+    label->setWordWrap(true);
+    layout->addWidget(label);
+    auto *bar = new QProgressBar(this);
+    bar->setRange(0, 0);
+    bar->setTextVisible(false);
+    layout->addWidget(bar);
+    setMinimumWidth(theme::scaled(420));
+  }
+  void reject() override {} // The package manager must be allowed to finish.
+
+protected:
+  void closeEvent(QCloseEvent *event) override { event->ignore(); }
+};
+
+QLabel *plainLabel(const QString &text, const QString &name, QWidget *parent) {
+  auto *label = new QLabel(text, parent);
+  label->setObjectName(name);
+  label->setTextFormat(Qt::PlainText);
+  label->setWordWrap(true);
+  label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+  return label;
+}
+
+// Copy into a fresh private directory so the file handed to the package manager
+// is separate from the kept download. Never follow a symlink at the source.
+QString copyToPrivateDirectory(const QString &source, const QString &expected, const QTemporaryDir &dir) {
+  const QString destination = QDir(dir.path()).filePath(QFileInfo(source).fileName());
+  const QByteArray srcName = QFile::encodeName(source);
+  const QByteArray dstName = QFile::encodeName(destination);
+  if (!dir.isValid() || ::chmod(QFile::encodeName(dir.path()).constData(), 0700) != 0)
+    return QStringLiteral("Couldn't create a private folder for the update.");
+  const int in = ::open(srcName.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+  if (in < 0)
+    return QStringLiteral("Couldn't read the verified update package.");
+  struct stat st {};
+  if (::fstat(in, &st) != 0 || !S_ISREG(st.st_mode)) {
+    ::close(in);
+    return QStringLiteral("The update package is not a regular file.");
+  }
+  const int out = ::open(dstName.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (out < 0) {
+    ::close(in);
+    return QStringLiteral("Couldn't create a private copy of the update.");
+  }
+  bool ok = true;
+  std::array<char, 65536> buffer {};
+  for (;;) {
+    const ssize_t n = ::read(in, buffer.data(), buffer.size());
+    if (n < 0) {
+      if (errno == EINTR)
+        continue;
+      ok = false;
+      break;
+    }
+    if (n == 0)
+      break;
+    ssize_t written = 0;
+    while (written < n) {
+      const ssize_t w = ::write(out, buffer.data() + written, static_cast<size_t>(n - written));
+      if (w < 0 && errno == EINTR)
+        continue;
+      if (w <= 0) {
+        ok = false;
+        break;
+      }
+      written += w;
+    }
+    if (!ok)
+      break;
+  }
+  ::close(in);
+  if (::close(out) != 0)
+    ok = false;
+  if (!ok)
+    return QStringLiteral("Couldn't copy the update into a private folder.");
+  const QString actual = sha256OfFile(destination);
+  if (expected.isEmpty() || actual.isEmpty() || actual != expected)
+    return QStringLiteral("The update package no longer matches its signed SHA256 checksum.");
+  return {};
+}
+
+} // namespace
+
 void Updater::installVerified(const QString &packagePath) {
   const QString absolute = QFileInfo(packagePath).absoluteFilePath();
   // The installer or a manual install may need the verified package after
   // zledger quits. On macOS the user is asked to quit and reopen the app.
   keepVerifiedPackage(packagePath);
 #if defined(Q_OS_MACOS)
+  if (m_installRunner) {
+    installLinux(absolute);
+    return;
+  }
   if (!QDesktopServices::openUrl(QUrl::fromLocalFile(absolute))) {
     m_lastMessage = QStringLiteral("The update was verified, but the disk image couldn't be opened. Open %1 and drag "
                                    "zledger.app to Applications.")
@@ -613,21 +776,207 @@ void Updater::installVerified(const QString &packagePath) {
                                    "to Applications, then quit and reopen zledger.")
                         .arg(m_release.tag);
   }
-#else
-  const QString command = QStringLiteral("sudo apt install %1").arg(absolute);
-  if (!QDesktopServices::openUrl(QUrl::fromLocalFile(absolute))) {
-    m_lastMessage = QStringLiteral("zledger %1 was downloaded and verified. Install it with:\n%2")
-                        .arg(m_release.tag, command);
-  } else {
-    m_lastMessage = QStringLiteral("zledger %1 was downloaded and verified, and the package was opened with the "
-                                   "system installer. If it did not install, run:\n%2")
-                        .arg(m_release.tag, command);
-  }
-#endif
   QMessageBox box(QMessageBox::Information, QStringLiteral("Update Ready"), m_lastMessage, QMessageBox::Ok, m_window);
   theme::apply(&box);
   box.exec();
   emit downloadFinished(true, m_lastMessage);
+#else
+  installLinux(absolute);
+#endif
+}
+
+void Updater::installLinux(const QString &packagePath) {
+  m_installPackage = packagePath;
+  const QString pkexec = m_findPkexec ? m_findPkexec() : QStandardPaths::findExecutable(QStringLiteral("pkexec"));
+  if (pkexec.isEmpty()) {
+    m_installing = true;
+    showLinuxFallback(linuxupdate::Status::PkexecMissing, packagePath);
+    return;
+  }
+
+  // Root can read this 0700 directory. apt's unprivileged _apt user cannot, so
+  // apt prints a harmless notice that the download is performed unsandboxed as
+  // root. Keep the directory private rather than widening its permissions.
+  m_installDir = std::make_shared<QTemporaryDir>(tempRoot() + QStringLiteral("/zledger-update-install-XXXXXX"));
+  const QString error = copyToPrivateDirectory(packagePath, m_downloader->verifiedSha256(), *m_installDir);
+  if (!error.isEmpty()) {
+    m_installDir.reset();
+    m_lastMessage = error + QStringLiteral(" Nothing was installed.");
+    QMessageBox box(QMessageBox::Warning, QStringLiteral("Update Not Installed"), m_lastMessage, QMessageBox::Ok,
+                    m_window);
+    box.setObjectName(QStringLiteral("updateInstallError"));
+    theme::apply(&box);
+    box.exec();
+    emit downloadFinished(false, m_lastMessage);
+    return;
+  }
+
+  const QString copy = QDir(m_installDir->path()).filePath(QFileInfo(packagePath).fileName());
+  const linuxupdate::Command command = linuxupdate::installCommand(pkexec, copy);
+  m_installing = true;
+  m_installProgress = new InstallProgressDialog(m_window);
+  m_installProgress->show();
+
+  QPointer<Updater> guard(this);
+  auto completed = std::make_shared<bool>(false);
+  InstallDone done = [guard, completed](const linuxupdate::Result &result) {
+    if (!guard || *completed)
+      return;
+    *completed = true;
+    // Return to the event loop before showing dialogs, so the process signal
+    // handler and the fake runner finish first.
+    QTimer::singleShot(0, guard, [guard, result] {
+      if (guard)
+        guard->finishLinuxInstall(result);
+    });
+  };
+  if (m_installRunner)
+    m_installRunner(command, done);
+  else
+    runLinuxInstaller(command, done);
+}
+
+void Updater::runLinuxInstaller(const linuxupdate::Command &command, InstallDone done) {
+  auto *process = new QProcess(this);
+  m_installProcess = process;
+  process->setProcessChannelMode(QProcess::MergedChannels);
+  process->setProgram(command.program);
+  process->setArguments(command.arguments);
+  auto output = std::make_shared<QByteArray>();
+  const auto collect = [process, output] {
+    output->append(process->readAll());
+    if (output->size() > kMaxInstallOutput)
+      output->remove(0, output->size() - kMaxInstallOutput);
+  };
+  connect(process, &QProcess::readyReadStandardOutput, this, collect);
+  connect(process, &QProcess::finished, this, [process, collect, output, done](int code, QProcess::ExitStatus status) {
+    collect();
+    linuxupdate::Result result;
+    result.exitCode = code;
+    result.crashed = status == QProcess::CrashExit;
+    result.output = QString::fromLocal8Bit(*output);
+    done(result);
+  });
+  connect(process, &QProcess::errorOccurred, this, [process, output, done](QProcess::ProcessError error) {
+    if (error != QProcess::FailedToStart)
+      return;
+    linuxupdate::Result result;
+    result.failedToStart = true;
+    result.output = process->errorString();
+    if (!output->isEmpty())
+      result.output += QLatin1Char('\n') + QString::fromLocal8Bit(*output);
+    done(result);
+  });
+  process->start();
+  process->closeWriteChannel();
+}
+
+void Updater::showLinuxFallback(linuxupdate::Status status, const QString &packagePath,
+                                const linuxupdate::Result &result) {
+  const linuxupdate::Fallback f = linuxupdate::fallback(status, packagePath, result);
+  m_lastMessage = f.text;
+  QPointer<Updater> guard(this);
+  QPointer<QDialog> dialog(new QDialog(m_window));
+  theme::apply(dialog);
+  dialog->setObjectName(QStringLiteral("updateFallbackDialog"));
+  dialog->setWindowTitle(QStringLiteral("Update Not Installed"));
+  dialog->setWindowModality(Qt::ApplicationModal);
+  auto *layout = new QVBoxLayout(dialog);
+
+  QString reason = f.text.section(QStringLiteral("\n\nTo install the verified package"), 0, 0);
+  layout->addWidget(plainLabel(reason, QStringLiteral("updateFallbackReason"), dialog));
+  layout->addWidget(plainLabel(QStringLiteral("To install the verified package, open its folder in a terminal and run:"),
+                               QStringLiteral("updateFallbackInstructions"), dialog));
+  layout->addWidget(plainLabel(f.command, QStringLiteral("updateFallbackCommand"), dialog));
+  layout->addWidget(plainLabel(QStringLiteral("Package file:"), QStringLiteral("updateFallbackFileLabel"), dialog));
+  layout->addWidget(plainLabel(f.path, QStringLiteral("updateFallbackPath"), dialog));
+
+  if (!f.details.isEmpty()) {
+    auto *details = new QPlainTextEdit(f.details, dialog);
+    details->setObjectName(QStringLiteral("updateFallbackDetails"));
+    details->setReadOnly(true);
+    details->hide();
+    auto *toggle = new QPushButton(QStringLiteral("Show &Details"), dialog);
+    toggle->setObjectName(QStringLiteral("updateFallbackShowDetails"));
+    toggle->setCheckable(true);
+    layout->addWidget(toggle);
+    layout->addWidget(details);
+    QDialog *d = dialog;
+    connect(toggle, &QPushButton::toggled, d, [d, details, toggle](bool on) {
+      details->setVisible(on);
+      toggle->setText(on ? QStringLiteral("Hide &Details") : QStringLiteral("Show &Details"));
+      d->adjustSize();
+    });
+  }
+
+  auto *buttons = new QDialogButtonBox(dialog);
+  auto *copyCommand = buttons->addButton(QStringLiteral("Copy &Command"), QDialogButtonBox::ActionRole);
+  copyCommand->setObjectName(QStringLiteral("copyUpdateCommand"));
+  auto *copyPath = buttons->addButton(QStringLiteral("Copy &Path"), QDialogButtonBox::ActionRole);
+  copyPath->setObjectName(QStringLiteral("copyUpdatePath"));
+  auto *openFolder = buttons->addButton(QStringLiteral("&Open Folder"), QDialogButtonBox::ActionRole);
+  openFolder->setObjectName(QStringLiteral("openUpdateFolder"));
+  auto *close = buttons->addButton(QDialogButtonBox::Close);
+  close->setObjectName(QStringLiteral("closeUpdateFallback"));
+  layout->addWidget(buttons);
+
+  connect(copyCommand, &QPushButton::clicked, dialog, [f] { QGuiApplication::clipboard()->setText(f.command); });
+  connect(copyPath, &QPushButton::clicked, dialog, [f] { QGuiApplication::clipboard()->setText(f.path); });
+  QDialog *d = dialog;
+  connect(openFolder, &QPushButton::clicked, dialog, [f, d] {
+    // Reveal only the containing folder, never the package itself.
+    const QFileInfo folder(f.folder);
+    if (folder.isDir() && folder.absoluteFilePath() != f.path &&
+        QDesktopServices::openUrl(QUrl::fromLocalFile(folder.absoluteFilePath())))
+      return;
+    QMessageBox::warning(d, QStringLiteral("Open Folder"),
+                         QStringLiteral("Couldn't open the folder %1.").arg(f.folder));
+  });
+  connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
+  dialog->setMinimumWidth(theme::scaled(560));
+  dialog->exec();
+  delete dialog.data();
+  if (!guard)
+    return;
+  m_installing = false;
+  emit downloadFinished(true, m_lastMessage);
+}
+
+void Updater::finishLinuxInstall(const linuxupdate::Result &result) {
+  delete m_installProgress.data();
+  if (m_installProcess) {
+    m_installProcess->deleteLater();
+    m_installProcess.clear();
+  }
+  m_installDir.reset();
+  const linuxupdate::Status status = linuxupdate::mapResult(result);
+  if (status != linuxupdate::Status::Installed) {
+    showLinuxFallback(status, m_installPackage, result);
+    return;
+  }
+
+  m_lastMessage = QStringLiteral("zledger %1 was installed. Restart zledger to use the new version.").arg(m_release.tag);
+  QPointer<Updater> guard(this);
+  QPointer<QMessageBox> box(new QMessageBox(QMessageBox::Information, QStringLiteral("Update Installed"), m_lastMessage,
+                                           QMessageBox::NoButton, m_window));
+  box->setObjectName(QStringLiteral("updateRestartDialog"));
+  box->setWindowModality(Qt::ApplicationModal);
+  QPushButton *restart = box->addButton(QStringLiteral("Restart Now"), QMessageBox::AcceptRole);
+  restart->setObjectName(QStringLiteral("restartNow"));
+  QPushButton *later = box->addButton(QStringLiteral("Later"), QMessageBox::RejectRole);
+  later->setObjectName(QStringLiteral("restartLater"));
+  box->setDefaultButton(restart);
+  box->setEscapeButton(later);
+  theme::apply(box);
+  box->exec();
+  const bool restartNow = box && box->clickedButton() == restart;
+  delete box.data();
+  if (!guard)
+    return;
+  m_installing = false;
+  emit downloadFinished(true, m_lastMessage);
+  if (guard && restartNow)
+    emit restartRequested();
 }
 
 } // namespace zledger

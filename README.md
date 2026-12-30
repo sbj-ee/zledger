@@ -7,13 +7,13 @@
 
 # zledger
 
-**0.6.2** — clear feedback for backups.
+**0.7.0** — manual-price holdings.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
 bank and brokerage accounts in one encrypted local file and shows a read-only
 summary of every account's value and the grand total. Brokerage values use
-live quotes.
+live quotes, or prices entered by hand.
 
 The visual theme is inspired by Ledger A, the small personal ledger John D.
 Rockefeller began in 1855 while working as a teenage clerk.
@@ -140,9 +140,35 @@ editor is read-only; only Finish sets it.
 selected bank account, with each statement date, ending balance, and the time
 it was finished.
 
-Ledgers from earlier versions are upgraded to schema 3, which adds the
-reconcile history. Before the upgrade, zledger saves an encrypted copy of the
-ledger next to it as `<ledger>.pre-schema-2.bak`.
+
+## Brokerage holdings and manual prices
+
+Brokerage holdings use market quotes by default. For a bond or a fund in a
+retirement account whose ticker you don't know, leave **Symbol** blank in the
+brokerage entry and enter a **Holding name**. A holding without a ticker is
+always priced by hand.
+
+Open a brokerage account and choose **Account > Holdings… > Edit Holding…** to
+change a holding's name or ticker. Check **Manual price (skip quote updates)**
+to enter the price per share and the date of that price. Quote updates then
+skip the holding. The holdings list shows "manual" and the price's date.
+Until a manual price is entered, the holding is valued at its cost per share
+and marked "manual, no price yet (at cost)", or shown as price missing if no
+cost is known. Uncheck the option to return a holding with a ticker to market
+quotes.
+
+Holdings with the same ticker are shared across brokerage accounts, and so are
+this setting and the manual price. Name-only holdings with the same name are
+treated as the same holding.
+
+After **Refresh Quotes**, the status bar reports, for example,
+"Quotes refreshed: 2 updated, 3 manual (skipped)". Failures are listed
+separately.
+
+Ledgers from earlier versions are upgraded to schema 4. Before the upgrade,
+zledger saves an encrypted copy of the ledger next to it as
+`<ledger>.pre-schema-<old version>.bak`. Existing holdings keep automatic quote
+updates.
 
 ## Updates
 

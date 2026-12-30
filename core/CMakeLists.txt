@@ -9,6 +9,8 @@ add_library(zledger_core STATIC
   Backup.cpp
   Backup.hpp
   Database.hpp
+  Reconcile.cpp
+  Reconcile.hpp
   Valuation.cpp
   Valuation.hpp
   QuoteProvider.hpp

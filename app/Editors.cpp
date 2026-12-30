@@ -184,6 +184,9 @@ BankEntryDialog::BankEntryDialog(qint64 accountId, bool adding, SaveFn save, QWi
   m_cleared->setObjectName(QStringLiteral("entryCleared"));
   m_reconciled = new QCheckBox(QStringLiteral("Reconciled"), this);
   m_reconciled->setObjectName(QStringLiteral("entryReconciled"));
+  // Reconciled is set only by finishing a reconcile (Account > Reconcile...).
+  m_reconciled->setEnabled(false);
+  m_reconciled->setToolTip(QStringLiteral("Set only by finishing a reconcile (Account > Reconcile…)."));
   m_notes = new QLineEdit(this);
   m_notes->setObjectName(QStringLiteral("entryNotes"));
   m_transfer = new QLineEdit(this);

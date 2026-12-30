@@ -20,7 +20,7 @@ namespace zledger {
 // authenticated ciphertext on disk. open(":memory:") is for transient use.
 class Database {
 public:
-  static constexpr int kSchemaVersion = 2;
+  static constexpr int kSchemaVersion = 3;
 
   Database();
   ~Database();
@@ -89,6 +89,17 @@ public:
   bool deleteBankEntry(qint64 id);
   // Sets the cleared and reconciled flags independently.
   bool setBankEntryFlags(qint64 id, bool cleared, bool reconciled);
+  // Sets only the cleared flag (reconcile ticks).
+  bool setBankEntryCleared(qint64 id, bool cleared);
+
+  // Reconcile history (schema 3), oldest first.
+  QVector<ReconcileRecord> reconcileHistory(qint64 accountId);
+  // The most recent finished reconcile: latest statement date, then latest id.
+  std::optional<ReconcileRecord> lastReconcile(qint64 accountId);
+  // Marks the given cleared entries of the account reconciled and records the
+  // history row, in one transaction. The caller checks the difference first.
+  bool finishReconcile(qint64 accountId, QDate statementDate, Cents endingBalance,
+                       const QVector<qint64> &entryIds, QDateTime finishedAt = QDateTime());
   QVector<BrokerageEntry> brokerageEntries(qint64 accountId);
   std::optional<qint64> addBrokerageEntry(const BrokerageEntry &e);
   bool updateBrokerageEntry(const BrokerageEntry &e);

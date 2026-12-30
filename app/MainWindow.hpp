@@ -135,6 +135,8 @@ private:
   QAction *m_deleteEntry = nullptr;
   QAction *m_reconcile = nullptr;
   QAction *m_reconcileHistory = nullptr;
+  QAction *m_oldestEntry = nullptr;
+  QAction *m_newestEntry = nullptr;
   Summary m_summarySnapshot;
   bool m_loading = false;
   bool m_fetchRunning = false;

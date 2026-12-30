@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.5.0** — bank account reconcile.
+**0.6.0** — smart register scrolling.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -73,6 +73,27 @@ and nobody can reset it.**
   the file, and shows a summary. After you confirm, zledger saves an encrypted
   safety copy of the current ledger next to it, then restores the backup. The
   restored ledger opens with the backup's password.
+
+## Moving around a register
+
+Bank and brokerage registers stay in date order, like a paper ledger.
+
+- The first time you open an account in a session, the register selects the
+  newest entry at the bottom and shows its running balance.
+- When you return to an account, the register restores your scroll position
+  and selection. These are kept separately for each account, in memory only.
+  Locking zledger ends the session.
+- After you add or edit an entry, that entry is selected and brought into
+  view, even if changing its date moves it.
+- **Ctrl+Home** (**View > Oldest Entry**) selects the oldest entry on or after
+  the opening balance date and shows the opening balance. **Ctrl+End**
+  (**View > Newest Entry**) selects the newest entry. On macOS, use
+  Cmd+Home and Cmd+End.
+- Entries dated before the opening balance date remain above the opening
+  balance row as "Not in balance". They can still be reached by scrolling
+  up, and adding or editing one shows that entry. If there are no entries on
+  or after the opening date, opening the account and both shortcuts select
+  the opening balance row.
 
 ## Reconcile
 

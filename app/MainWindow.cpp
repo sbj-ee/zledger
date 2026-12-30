@@ -382,11 +382,13 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
 
   viewMenu->addSeparator();
   auto *oldest = viewMenu->addAction(QStringLiteral("&Oldest Entry"));
+  m_oldestEntry = oldest;
   oldest->setObjectName(QStringLiteral("oldestEntryAction"));
   oldest->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Home));
   oldest->setShortcutContext(Qt::WindowShortcut);
   connect(oldest, &QAction::triggered, this, [this] { jumpRegister(false); });
   auto *newest = viewMenu->addAction(QStringLiteral("&Newest Entry"));
+  m_newestEntry = newest;
   newest->setObjectName(QStringLiteral("newestEntryAction"));
   newest->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_End));
   newest->setShortcutContext(Qt::WindowShortcut);
@@ -1131,6 +1133,8 @@ void MainWindow::updateEditActions() {
   m_editAccount->setEnabled(hasAccount);
   m_deleteAccount->setEnabled(hasAccount);
   const bool onAccount = m_pages->currentIndex() > 0;
+  m_oldestEntry->setEnabled(onAccount);
+  m_newestEntry->setEnabled(onAccount);
   m_newEntry->setEnabled(onAccount);
   m_editEntry->setEnabled(onAccount && selectedEntryId() != 0);
   m_deleteEntry->setEnabled(onAccount && selectedEntryId() != 0);

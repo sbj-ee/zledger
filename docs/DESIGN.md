@@ -24,12 +24,13 @@ paired posting.
 
 1. **0.4.0:** encrypted backup and restore (done). CSV export was dropped.
 2. **0.5.0:** reconcile (done for bank accounts).
+3. **0.6.0:** smart register scrolling.
 
 Importing entries (CSV or OFX) is not on the roadmap; Stephen decided it is not
 needed.
 
 
-Version 0.5.0. Status of each item: **Spec** is from Stephen's
+Version 0.6.0. Status of each item: **Spec** is from Stephen's
 sketch, **Decided** is a later decision by Stephen, **Proposal** is a
 suggestion (from Chief of Staff or this design) that Stephen has not confirmed.
 
@@ -323,6 +324,27 @@ accounts hold shares and cash and would need a different comparison.
   ending balance in cents, finished-at time in Unix seconds UTC).
   **Account > Reconcile History…** shows it for the selected bank account.
   The encrypted pre-upgrade copy is `<ledger>.pre-schema-2.bak`.
+
+### Register scrolling (0.6.0)
+
+Bank and brokerage registers remain in date order and share the same scrolling
+behavior. On the first visit in a session, the newest entry is selected and the
+register scrolls to the bottom; it also scrolls horizontally if needed to show
+the running balance. Each account remembers its vertical and horizontal scroll
+positions and its selection in memory. The entry is remembered by its ID, not
+its row number. Refreshing the window, including after a background quote
+update, preserves the position. Locking destroys the window and forgets these
+positions; restoring a backup also clears them.
+
+After adding or editing an entry, that entry is selected and scrolled into
+view. Canceling an edit leaves the previous position unchanged.
+
+Ctrl+Home selects the oldest entry dated on or after the opening balance date
+and places the opening balance row at the top when possible. Ctrl+End selects
+the newest entry. Entries before the opening date are not a default landing
+place, but remain available by manual scrolling and are shown if the user
+explicitly adds or edits one. With no entries on or after the opening date,
+the default landing and both shortcuts select the opening balance row.
 
 ## Live quotes
 

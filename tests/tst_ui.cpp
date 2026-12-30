@@ -19,6 +19,7 @@
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <functional>
+#include <memory>
 #include <QCheckBox>
 #include <QDateEdit>
 #include <QDialog>
@@ -87,6 +88,146 @@ template <typename F> bool waitUntil(F condition, int ms = 3000) {
   return condition();
 }
 } // namespace
+
+
+namespace scrolltest {
+struct Fixture {
+  Database db;
+  CountingProvider provider;
+  std::unique_ptr<QuoteService> quotes;
+  std::unique_ptr<MainWindow> window;
+  qint64 account = 0;
+  qint64 other = 0;
+  bool bank = true;
+  QDate start = QDate(2026, 1, 1);
+
+  qint64 add(qint64 accountId, QDate date, const QString &description) {
+    if (db.account(accountId)->type == AccountType::Bank) {
+      BankEntry e;
+      e.accountId = accountId;
+      e.date = date;
+      e.description = description;
+      e.amount = 100;
+      return db.addBankEntry(e).value_or(0);
+    }
+    BrokerageEntry e;
+    e.accountId = accountId;
+    e.date = date;
+    e.type = QStringLiteral("interest");
+    e.description = description;
+    e.cashAmount = 100;
+    return db.addBrokerageEntry(e).value_or(0);
+  }
+
+  bool init(bool useBank, int preOpening = 0, bool allPreOpening = false, bool showFirst = true) {
+    bank = useBank;
+    if (!db.open(QStringLiteral(":memory:")))
+      return false;
+    const AccountType type = bank ? AccountType::Bank : AccountType::Brokerage;
+    const QDate opening = allPreOpening ? start.addDays(400) : start.addDays(preOpening);
+    account = db.addAccount({0, QStringLiteral("Sample Account"), type, 100000, 0, opening}).value_or(0);
+    other = db.addAccount({0, QStringLiteral("Other Account"), type, 50000, 1, start}).value_or(0);
+    if (!account || !other)
+      return false;
+    db.db().transaction();
+    for (int i = 0; i < 300; ++i)
+      if (!add(account, start.addDays(i), QStringLiteral("Sample entry %1").arg(i)))
+        return false;
+    for (int i = 0; i < 100; ++i)
+      if (!add(other, start.addDays(i), QStringLiteral("Other entry %1").arg(i)))
+        return false;
+    db.db().commit();
+    quotes = std::make_unique<QuoteService>(db, provider);
+    window = std::make_unique<MainWindow>(db, *quotes);
+    window->resize(1200, 700);
+    if (showFirst) {
+      window->show();
+      return QTest::qWaitForWindowExposed(window.get());
+    }
+    return true;
+  }
+
+  QTableWidget *table() const {
+    return window->pages()->currentWidget()->findChild<QTableWidget *>(
+        bank ? QStringLiteral("bankEntries") : QStringLiteral("brokerageEntries"));
+  }
+
+  // Fill the real add or edit dialog and save.
+  bool saveDialog(bool adding, QDate date, const QString &description, bool cancel = false) {
+    bool done = false;
+    QTimer::singleShot(0, window.get(), [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog)
+        return;
+      if (cancel) {
+        dialog->reject();
+        done = true;
+        return;
+      }
+      auto *picker = dialog->findChild<QDateEdit *>(QStringLiteral("entryDate"));
+      auto *desc = dialog->findChild<QLineEdit *>(QStringLiteral("entryDescription"));
+      if (!picker || !desc) {
+        dialog->reject();
+        return;
+      }
+      picker->setDate(date);
+      desc->setText(description);
+      if (adding) {
+        if (bank) {
+          dialog->findChild<QLineEdit *>(QStringLiteral("entryAmount"))->setText(QStringLiteral("12.34"));
+        } else {
+          dialog->findChild<QLineEdit *>(QStringLiteral("entrySymbol"))->setText(QStringLiteral("ACME"));
+          dialog->findChild<QLineEdit *>(QStringLiteral("entryShares"))->setText(QStringLiteral("1"));
+          dialog->findChild<QLineEdit *>(QStringLiteral("entryCost"))->setText(QStringLiteral("12.34"));
+        }
+      }
+      const auto before = bank ? db.bankEntries(account).size() : db.brokerageEntries(account).size();
+      QTest::keyClick(desc, Qt::Key_Return);
+      if (adding) {
+        const auto after = bank ? db.bankEntries(account).size() : db.brokerageEntries(account).size();
+        done = after == before + 1;
+        dialog->reject();
+      } else {
+        const auto bankRows = db.bankEntries(account);
+        const auto brokerRows = db.brokerageEntries(account);
+        for (const auto &e : bankRows)
+          done = done || (e.description == description && e.date == date);
+        for (const auto &e : brokerRows)
+          done = done || (e.description == description && e.date == date);
+        if (!done)
+          dialog->reject();
+      }
+    });
+    if (adding)
+      window->newEntry();
+    else
+      window->editEntry();
+    QTest::qWait(20);
+    return done;
+  }
+};
+
+QString selectedDescription(QTableWidget *t) {
+  if (!t || t->currentRow() < 0 || t->selectionModel()->selectedRows().size() != 1)
+    return {};
+  const int row = t->currentRow();
+  if (t->selectionModel()->selectedRows().first().row() != row)
+    return {};
+  return t->item(row, t->objectName() == QLatin1String("bankEntries") ? 3 : 2)->text();
+}
+
+bool rowVisible(QTableWidget *t, int row, int column = 0) {
+  if (!t || row < 0 || row >= t->rowCount())
+    return false;
+  const QRect rect = t->visualItemRect(t->item(row, column));
+  return !rect.isEmpty() && t->viewport()->rect().contains(rect);
+}
+
+void settle() {
+  QApplication::processEvents();
+  QTest::qWait(20);
+}
+} // namespace scrolltest
 
 class TstUi : public QObject {
   Q_OBJECT
@@ -2041,6 +2182,276 @@ private slots:
     QVERIFY(w.grab().save(shots + QStringLiteral("/bank-register-markers-medium.png")));
     theme::setFontSize(original);
   }
+
+  void smartScrollFirstOpen_data() {
+    QTest::addColumn<bool>("bank");
+    QTest::newRow("bank") << true;
+    QTest::newRow("brokerage") << false;
+  }
+  void smartScrollFirstOpen() {
+    QFETCH(bool, bank);
+    scrolltest::Fixture f;
+    QVERIFY(f.init(bank, 0, false, bank)); // brokerage case opens before showing the window
+    f.window->showAccount(f.account);
+    if (!bank) {
+      f.window->show();
+      QVERIFY(QTest::qWaitForWindowExposed(f.window.get()));
+    }
+    scrolltest::settle();
+    auto *t = f.table();
+    QVERIFY(t);
+    QCOMPARE(t->rowCount(), 301);
+    QVERIFY(t->verticalScrollBar()->maximum() > 100);
+    QCOMPARE(t->verticalScrollBar()->value(), t->verticalScrollBar()->maximum());
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Sample entry 299"));
+    QVERIFY(scrolltest::rowVisible(t, 300));
+    QVERIFY(scrolltest::rowVisible(t, 300, t->columnCount() - 1));
+    QCOMPARE(t->item(300, t->columnCount() - 1)->text(), formatCents(130000));
+  }
+
+  void smartScrollRestoresEachAccount_data() {
+    QTest::addColumn<bool>("bank");
+    QTest::newRow("bank") << true;
+    QTest::newRow("brokerage") << false;
+  }
+  void smartScrollRestoresEachAccount() {
+    QFETCH(bool, bank);
+    scrolltest::Fixture f;
+    QVERIFY(f.init(bank));
+    f.window->showAccount(f.account);
+    scrolltest::settle();
+    auto *t = f.table();
+    t->verticalScrollBar()->setValue(80);
+    t->setCurrentCell(85, 0);
+    t->selectRow(85);
+    scrolltest::settle();
+    const int firstScroll = t->verticalScrollBar()->value();
+    const int firstHorizontal = t->horizontalScrollBar()->value();
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Sample entry 84"));
+
+    f.window->sidebar()->setCurrentRow(2);
+    scrolltest::settle();
+    t = f.table();
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Other entry 99"));
+    t->verticalScrollBar()->setValue(30);
+    t->setCurrentCell(35, 0);
+    t->selectRow(35);
+    const int secondScroll = t->verticalScrollBar()->value();
+
+    f.window->sidebar()->setCurrentRow(1);
+    scrolltest::settle();
+    t = f.table();
+    QCOMPARE(t->verticalScrollBar()->value(), firstScroll);
+    QCOMPARE(t->horizontalScrollBar()->value(), firstHorizontal);
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Sample entry 84"));
+
+    f.window->sidebar()->setCurrentRow(0);
+    scrolltest::settle();
+    f.window->refresh(); // background refresh must not lose remembered positions
+    f.window->sidebar()->setCurrentRow(2);
+    scrolltest::settle();
+    QCOMPARE(f.table()->verticalScrollBar()->value(), secondScroll);
+    QCOMPARE(scrolltest::selectedDescription(f.table()), QStringLiteral("Other entry 34"));
+
+    f.window->sidebar()->setCurrentRow(1);
+    scrolltest::settle();
+    f.window->refresh();
+    scrolltest::settle();
+    QCOMPARE(f.table()->verticalScrollBar()->value(), firstScroll);
+    QCOMPARE(scrolltest::selectedDescription(f.table()), QStringLiteral("Sample entry 84"));
+
+    // A new window is a new session: nothing about the position was stored.
+    MainWindow fresh(f.db, *f.quotes);
+    fresh.resize(1200, 700);
+    fresh.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&fresh));
+    fresh.showAccount(f.account);
+    scrolltest::settle();
+    auto *ft = fresh.pages()->currentWidget()->findChild<QTableWidget *>();
+    QVERIFY(ft);
+    QCOMPARE(ft->verticalScrollBar()->value(), ft->verticalScrollBar()->maximum());
+    QCOMPARE(scrolltest::selectedDescription(ft), QStringLiteral("Sample entry 299"));
+  }
+
+  void smartScrollSelectsAddedEntry_data() {
+    QTest::addColumn<bool>("bank");
+    QTest::newRow("bank") << true;
+    QTest::newRow("brokerage") << false;
+  }
+  void smartScrollSelectsAddedEntry() {
+    QFETCH(bool, bank);
+    scrolltest::Fixture f;
+    QVERIFY(f.init(bank));
+    f.window->showAccount(f.account);
+    scrolltest::settle();
+
+    // Backdated insertion, while viewing the bottom.
+    QVERIFY(f.saveDialog(true, f.start.addDays(40), QStringLiteral("Added middle entry")));
+    auto *t = f.table();
+    QCOMPARE(t->rowCount(), 302);
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Added middle entry"));
+    QVERIFY(t->currentRow() >= 40 && t->currentRow() <= 42);
+    QVERIFY(scrolltest::rowVisible(t, t->currentRow()));
+
+    // Newest insertion, while viewing an older page.
+    t->verticalScrollBar()->setValue(10);
+    QVERIFY(f.saveDialog(true, f.start.addDays(350), QStringLiteral("Added newest entry")));
+    t = f.table();
+    QCOMPARE(t->currentRow(), 302);
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Added newest entry"));
+    QVERIFY(scrolltest::rowVisible(t, 302));
+
+    f.window->showSummary();
+    f.window->showAccount(f.account);
+    scrolltest::settle();
+    QCOMPARE(scrolltest::selectedDescription(f.table()), QStringLiteral("Added newest entry"));
+    QVERIFY(scrolltest::rowVisible(f.table(), 302));
+  }
+
+  void smartScrollFollowsEditedEntry_data() {
+    QTest::addColumn<bool>("bank");
+    QTest::newRow("bank") << true;
+    QTest::newRow("brokerage") << false;
+  }
+  void smartScrollFollowsEditedEntry() {
+    QFETCH(bool, bank);
+    scrolltest::Fixture f;
+    QVERIFY(f.init(bank));
+    f.window->showAccount(f.account);
+    scrolltest::settle();
+    auto *t = f.table();
+    t->verticalScrollBar()->setValue(140);
+    t->setCurrentCell(151, 0);
+    t->selectRow(151);
+    scrolltest::settle();
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Sample entry 150"));
+    const int before = t->verticalScrollBar()->value();
+
+    QVERIFY(f.saveDialog(false, f.start.addDays(150), QStringLiteral("Canceled edit"), true));
+    t = f.table();
+    QCOMPARE(t->verticalScrollBar()->value(), before);
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Sample entry 150"));
+
+    QVERIFY(f.saveDialog(false, f.start.addDays(5), QStringLiteral("Moved earlier entry")));
+    t = f.table();
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Moved earlier entry"));
+    QVERIFY(t->currentRow() >= 5 && t->currentRow() <= 7);
+    QVERIFY(scrolltest::rowVisible(t, t->currentRow()));
+
+    QVERIFY(f.saveDialog(false, f.start.addDays(360), QStringLiteral("Moved later entry")));
+    t = f.table();
+    QCOMPARE(t->currentRow(), 300);
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Moved later entry"));
+    QVERIFY(scrolltest::rowVisible(t, 300));
+  }
+
+  void smartScrollKeyboardJumps_data() {
+    QTest::addColumn<bool>("bank");
+    QTest::newRow("bank") << true;
+    QTest::newRow("brokerage") << false;
+  }
+  void smartScrollKeyboardJumps() {
+    QFETCH(bool, bank);
+    scrolltest::Fixture f;
+    QVERIFY(f.init(bank));
+    f.window->showAccount(f.account);
+    f.window->activateWindow();
+    scrolltest::settle();
+    auto *t = f.table();
+    t->setFocus();
+    scrolltest::settle();
+
+    QTest::keyClick(t, Qt::Key_Home, Qt::ControlModifier);
+    scrolltest::settle();
+    QCOMPARE(t->currentRow(), 1);
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Sample entry 0"));
+    QCOMPARE(t->verticalScrollBar()->value(), 0);
+    QVERIFY(scrolltest::rowVisible(t, 1));
+
+    QTest::keyClick(t, Qt::Key_End, Qt::ControlModifier);
+    scrolltest::settle();
+    QCOMPARE(t->currentRow(), 300);
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Sample entry 299"));
+    QCOMPARE(t->verticalScrollBar()->value(), t->verticalScrollBar()->maximum());
+    QVERIFY(scrolltest::rowVisible(t, 300));
+    QVERIFY(scrolltest::rowVisible(t, 300, t->columnCount() - 1));
+
+    // The shortcuts also work when the sidebar has focus.
+    f.window->sidebar()->setFocus();
+    scrolltest::settle();
+    QTest::keyClick(f.window->sidebar(), Qt::Key_Home, Qt::ControlModifier);
+    scrolltest::settle();
+    QCOMPARE(f.window->pages()->currentIndex(), 1);
+    QCOMPARE(scrolltest::selectedDescription(f.table()), QStringLiteral("Sample entry 0"));
+  }
+
+  void smartScrollSkipsPreOpeningEntries_data() {
+    QTest::addColumn<bool>("bank");
+    QTest::newRow("bank") << true;
+    QTest::newRow("brokerage") << false;
+  }
+  void smartScrollSkipsPreOpeningEntries() {
+    QFETCH(bool, bank);
+    scrolltest::Fixture f;
+    QVERIFY(f.init(bank, 100));
+    f.window->showAccount(f.account);
+    f.window->activateWindow();
+    scrolltest::settle();
+    auto *t = f.table();
+    QCOMPARE(t->property("openingRow").toInt(), 100);
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Sample entry 299"));
+    QCOMPARE(t->verticalScrollBar()->value(), t->verticalScrollBar()->maximum());
+    QVERIFY(scrolltest::rowVisible(t, 300, t->columnCount() - 1));
+
+    t->setFocus();
+    QTest::keyClick(t, Qt::Key_Home, Qt::ControlModifier);
+    scrolltest::settle();
+    QCOMPARE(t->currentRow(), 101); // dated exactly on the opening date
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Sample entry 100"));
+    QVERIFY(scrolltest::rowVisible(t, 100));
+    QVERIFY(scrolltest::rowVisible(t, 101));
+
+    QTest::keyClick(t, Qt::Key_End, Qt::ControlModifier);
+    scrolltest::settle();
+    QCOMPARE(scrolltest::selectedDescription(t), QStringLiteral("Sample entry 299"));
+
+    // Earlier entries remain available by manual scrolling.
+    t->verticalScrollBar()->setValue(0);
+    t->setCurrentCell(3, 0);
+    t->selectRow(3);
+    scrolltest::settle();
+    f.window->showSummary();
+    f.window->showAccount(f.account);
+    scrolltest::settle();
+    QCOMPARE(f.table()->verticalScrollBar()->value(), 0);
+    QCOMPARE(scrolltest::selectedDescription(f.table()), QStringLiteral("Sample entry 3"));
+  }
+
+  void smartScrollWithNoCountedEntries_data() {
+    QTest::addColumn<bool>("bank");
+    QTest::newRow("bank") << true;
+    QTest::newRow("brokerage") << false;
+  }
+  void smartScrollWithNoCountedEntries() {
+    QFETCH(bool, bank);
+    scrolltest::Fixture f;
+    QVERIFY(f.init(bank, 0, true));
+    f.window->showAccount(f.account);
+    f.window->activateWindow();
+    scrolltest::settle();
+    auto *t = f.table();
+    QCOMPARE(t->currentRow(), 300);
+    QVERIFY(t->item(300, 0)->data(theme::kOpeningRole).toBool());
+    QVERIFY(scrolltest::rowVisible(t, 300, t->columnCount() - 1));
+    t->setFocus();
+    QTest::keyClick(t, Qt::Key_Home, Qt::ControlModifier);
+    scrolltest::settle();
+    QCOMPARE(t->currentRow(), 300);
+    QTest::keyClick(t, Qt::Key_End, Qt::ControlModifier);
+    scrolltest::settle();
+    QCOMPARE(t->currentRow(), 300);
+  }
+
 };
 
 QTEST_MAIN(TstUi)

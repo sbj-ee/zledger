@@ -4,6 +4,19 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] — 2026-12-30
+
+### Added
+
+- Smart scrolling in bank and brokerage registers. The first time an account
+  is opened in a session, the register selects the newest entry at the bottom
+  and shows its running balance. Returning to the account restores its scroll
+  position and selection.
+- Adding or editing an entry selects that entry and brings it into view, even
+  when a changed date moves it.
+- **Ctrl+Home** (oldest entry on or after the opening balance date) and
+  **Ctrl+End** (newest entry), also available in the **View** menu.
+
 ## [0.5.0] — 2026-12-29
 
 ### Added

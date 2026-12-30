@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.6.1** — install Linux updates with polkit.
+**0.6.2** — clear feedback for backups.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -63,6 +63,11 @@ was made. If that password is lost, the backup cannot be opened or recovered,
 and nobody can reset it.**
 
 - Choose **Account > Back Up Now** to write an encrypted backup immediately.
+  A confirmation shows the backup's file name, folder and local time, with an
+  **Open Folder** button. If the backup fails, a dialog explains why.
+- The status bar shows when the last successful backup was made, whether
+  manual or automatic. Automatic backups never open a dialog; if one fails,
+  the status bar shows a warning until the next successful backup.
 - zledger backs up automatically when it closes or locks, but only if the
   ledger changed since the last successful backup.
 - After sign-in, and once an hour while running, zledger checks whether the

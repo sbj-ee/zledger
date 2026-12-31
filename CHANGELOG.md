@@ -4,6 +4,18 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.2] — 2026-12-31
+
+0.9.1 was never published: its release failed the macOS bundle check after the
+app and DMG were successfully notarized. 0.9.2 is the first notarized release
+and includes all the changes from 0.9.1.
+
+### Fixed
+
+- The macOS bundle check now allows `Contents/CodeResources`, a regular file
+  that holds the stapled notarization ticket, while still rejecting other
+  unexpected entries.
+
 ## [0.9.1] — 2026-12-31
 
 ### Changed

@@ -461,7 +461,7 @@ private slots:
     {
       Database db;
       QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
-      QCOMPARE(db.schemaVersion(), 5);
+      QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
       QCOMPARE(readAll(backup), original);
       QVERIFY(!readAll(backup).contains("SQLite format 3"));
       const auto rows = db.bankEntries(bank);
@@ -481,7 +481,7 @@ private slots:
       // History survives closing and reopening the encrypted ledger.
       Database db;
       QVERIFY(db.unlockEncrypted(path, kPassword));
-      QCOMPARE(db.schemaVersion(), 5);
+      QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
       const auto h = db.entryHistory(EntryKind::Bank, eid);
       QCOMPARE(h.size(), 2);
       QVERIFY(!h.at(0).deleted);
@@ -526,7 +526,7 @@ private slots:
       {
         Database db;
         QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
-        QCOMPARE(db.schemaVersion(), 5);
+        QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
         db.close();
       }
       int fresh = 0;

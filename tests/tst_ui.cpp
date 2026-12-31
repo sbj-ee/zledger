@@ -3826,6 +3826,58 @@ private slots:
     QCOMPARE(table->currentRow(), 1);
   }
 
+  void registerContextMenuKeyboardActivation() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2026, 12, 31)});
+    BankEntry e;
+    e.accountId = id;
+    e.date = QDate(2027, 1, 4);
+    e.description = QStringLiteral("Example entry");
+    e.amount = -1999;
+    QVERIFY(db.addBankEntry(e));
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+    scrolltest::settle();
+    auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
+    QVERIFY(table);
+    table->setCurrentCell(1, 0);
+
+    int dialogs = 0;
+    QString title;
+    QString failure;
+    QTimer::singleShot(0, &w, [&] {
+      auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+      if (!menu) {
+        failure = QStringLiteral("context menu did not open");
+        return;
+      }
+      menu->setActiveAction(menu->findChild<QAction *>(QStringLiteral("registerDuplicateEntry")));
+      QTimer::singleShot(0, &w, [&] {
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+          ++dialogs;
+          title = dialog->windowTitle();
+          dialog->reject();
+        }
+      });
+      QTest::keyClick(menu, Qt::Key_Return);
+      if (auto *popup = QApplication::activePopupWidget())
+        popup->close();
+    });
+    const QPoint pos(-1, -1);
+    QContextMenuEvent event(QContextMenuEvent::Keyboard, pos, table->viewport()->mapToGlobal(QPoint(10, 10)));
+    QCoreApplication::sendEvent(table->viewport(), &event);
+    QApplication::processEvents();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(dialogs, 1);
+    QCOMPARE(title, QStringLiteral("New Entry"));
+    QCOMPARE(db.bankEntries(id).size(), 1);
+  }
+
   void registerContextMenuScreenshot() {
     const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
     if (shots.isEmpty())
@@ -3861,6 +3913,7 @@ private slots:
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
     w.showAccount(id);
+    scrolltest::settle();
     auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
     QVERIFY(table);
     QString failure;
@@ -3871,6 +3924,11 @@ private slots:
         return;
       }
       QTest::qWait(80);
+      if (table->currentRow() != 3) {
+        failure = QStringLiteral("right-clicked row is not selected");
+        menu->close();
+        return;
+      }
       QImage image(w.size() * w.devicePixelRatioF(), QImage::Format_ARGB32_Premultiplied);
       image.setDevicePixelRatio(w.devicePixelRatioF());
       image.fill(Qt::transparent);

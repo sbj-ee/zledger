@@ -1525,6 +1525,7 @@ void MainWindow::showRegisterContextMenu(QTableWidget *table, const QPoint &pos)
     return;
   table->setCurrentCell(row, item->column());
   table->selectRow(row);
+  updateEditActions();
   if (idItem->data(theme::kOpeningRole).toBool() || idItem->data(kEntryIdRole).toLongLong() == 0)
     return;
   const qint64 entryId = idItem->data(kEntryIdRole).toLongLong();

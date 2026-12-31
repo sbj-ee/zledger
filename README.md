@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.7.0** — manual-price holdings.
+**0.7.1** — register right-click menu.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -42,6 +42,9 @@ Rockefeller began in 1855 while working as a teenage clerk.
    Double-click an entry to edit it. On a bank account, the **C** column shows
    a blank for an entry that has not cleared, **c** for a cleared entry, and
    **R** for a reconciled entry.
+   Right-click an entry in a bank or brokerage register to choose **Edit Entry…**,
+   **Delete Entry…**, or **Duplicate Entry**. Duplicate Entry opens a new entry
+   dated today with the same details, and saves nothing until you press Save.
 
 ## Status
 

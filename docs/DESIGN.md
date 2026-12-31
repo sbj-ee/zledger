@@ -550,6 +550,29 @@ and a holding is never valued at zero just because a quote is missing.
 Every change is written through the encrypted save path: the database stays in
 memory, and the file on disk is replaced atomically with ciphertext.
 
+### Register context menu (0.7.1)
+
+Right-clicking a row in the bank or brokerage register selects that row and
+opens a menu with Edit Entry…, Delete Entry…, and Duplicate Entry. Like the
+account context menus, the keyboard context-menu key opens it for the selected
+row. The menu remembers the entry id when it opens, and every action applies to
+that entry. Edit Entry… runs the same `editEntry()` as double-clicking, and
+Delete Entry… runs `deleteEntry()` with its confirmation and reconciled-entry
+warning.
+
+The opening-balance row is not an entry and cannot be edited or deleted from
+the register, so it shows no menu. Right-clicking empty space shows nothing.
+
+Duplicate Entry opens the New Entry dialog for the same account, dated today,
+and saves nothing until Save is pressed. A bank entry copies its type, number,
+description, amount, category, and notes. It does not copy the entry id,
+cleared or reconciled state, or the transfer link, which identifies the
+original transfer. A brokerage entry has no cleared or reconciled state; it
+copies its type, description, holding, shares, price per share, cost basis,
+fees, cash amount override, and notes. Amounts stay exact to the cent. If the
+user changes the brokerage symbol or holding name before saving, the new entry
+is linked to the holding that the changed fields name.
+
 ## Update mechanism
 
 Implemented in 0.3.0, following the zwriter updater. No release has been published.

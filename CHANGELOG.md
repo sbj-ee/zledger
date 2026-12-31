@@ -4,6 +4,18 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.1] — 2026-12-30
+
+### Added
+
+- Right-clicking an entry in the bank or brokerage register selects that entry
+  and opens a menu with **Edit Entry…**, **Delete Entry…**, and **Duplicate
+  Entry**. Delete asks for the same confirmation as before, including the
+  warning for reconciled entries.
+- **Duplicate Entry** opens a new entry dated today, filled in from the selected
+  entry. It starts uncleared and unreconciled, without the original transfer
+  link, and is saved only when you press Save.
+
 ## [0.7.0] — 2026-12-30
 
 ### Added

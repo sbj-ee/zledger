@@ -237,7 +237,22 @@ void settle() {
 }
 } // namespace scrolltest
 
-static QString finddbg(Database &db, qint64 a, qint64 e) { for (const auto &x : db.bankEntries(a)) if (x.id == e) return QString::number(x.reconciled); return "none"; }
+namespace registertest {
+void sendRightClick(QTableWidget *table, const QPoint &pos) {
+  QContextMenuEvent event(QContextMenuEvent::Mouse, pos, table->viewport()->mapToGlobal(pos));
+  QCoreApplication::sendEvent(table->viewport(), &event);
+}
+
+QPushButton *button(QDialog *dialog, const QString &text) {
+  for (auto *b : dialog->findChildren<QPushButton *>()) {
+    QString label = b->text();
+    label.remove(QLatin1Char('&'));
+    if (label == text)
+      return b;
+  }
+  return nullptr;
+}
+} // namespace registertest
 
 class TstUi : public QObject {
   Q_OBJECT
@@ -3342,6 +3357,7 @@ private slots:
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
     w.showAccount(id);
+    scrolltest::settle();
     auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(
         bank ? QStringLiteral("bankEntries") : QStringLiteral("brokerageEntries"));
     QVERIFY(table);
@@ -3352,6 +3368,7 @@ private slots:
     QString failure;
     QString menuName;
     QStringList items;
+    QStringList names;
     int rowWhileOpen = -1;
     QTimer::singleShot(0, &w, [&] {
       auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
@@ -3360,8 +3377,10 @@ private slots:
         return;
       }
       menuName = menu->objectName();
-      for (auto *a : menu->actions())
+      for (auto *a : menu->actions()) {
         items << a->text();
+        names << a->objectName();
+      }
       rowWhileOpen = table->currentRow();
       if (table->selectionModel()->selectedRows().size() != 1 ||
           table->selectionModel()->selectedRows().first().row() != 3)
@@ -3376,6 +3395,8 @@ private slots:
     QCOMPARE(menuName, QStringLiteral("registerContextMenu"));
     QCOMPARE(items, (QStringList{QStringLiteral("Edit Entry…"), QStringLiteral("Delete Entry…"),
                                  QStringLiteral("Duplicate Entry")}));
+    QCOMPARE(names, (QStringList{QStringLiteral("registerEditEntry"), QStringLiteral("registerDeleteEntry"),
+                                 QStringLiteral("registerDuplicateEntry")}));
     QCOMPARE(rowWhileOpen, 3);
     QCOMPARE(table->currentRow(), 3);
   }
@@ -3436,13 +3457,13 @@ private slots:
       sourceId = *db.addBrokerageEntry(e);
     }
     QVERIFY(sourceId != 0);
-    if (bank) qDebug() << "reconciled?" << finddbg(db, id, sourceId);
     FakeQuoteProvider fake;
     QuoteService quotes(db, fake);
     MainWindow w(db, quotes);
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
     w.showAccount(id);
+    scrolltest::settle();
     auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(
         bank ? QStringLiteral("bankEntries") : QStringLiteral("brokerageEntries"));
     QVERIFY(table);
@@ -3467,30 +3488,15 @@ private slots:
         failure = QStringLiteral("context menu did not open");
         return;
       }
-      auto *chosen = menu->findChild<QAction *>(duplicate ? QStringLiteral("contextDuplicateEntryAction")
-                                                          : QStringLiteral("contextEditEntryAction"));
+      auto *chosen = menu->findChild<QAction *>(duplicate ? QStringLiteral("registerDuplicateEntry")
+                                                          : QStringLiteral("registerEditEntry"));
       if (!chosen) {
         failure = QStringLiteral("context action missing");
         menu->close();
         return;
       }
-      auto inspect = std::make_shared<std::function<void()>>();
-      *inspect = [&, inspect] {
+      auto inspect = [&] {
         QWidget *modal = QApplication::activeModalWidget();
-        if (!duplicate && bank) {
-          // Editing a reconciled entry first asks for confirmation.
-          auto *box = qobject_cast<QMessageBox *>(modal);
-          if (!box || box->objectName() != QLatin1String("reconciledConfirmDialog")) {
-            failure = QStringLiteral("reconciled confirmation did not open before editing; modal=%1 row=%2").arg(modal ? QString::fromLatin1(modal->metaObject()->className()) + "/" + modal->objectName() : QStringLiteral("none")).arg(table->currentRow());
-            if (auto *d = qobject_cast<QDialog *>(modal))
-              d->reject();
-            return;
-          }
-          sawReconciledConfirm = true;
-          QTimer::singleShot(0, &w, [inspect] { (*inspect)(); });
-          box->findChild<QPushButton *>(QStringLiteral("reconciledConfirmYes"))->click();
-          return;
-        }
         auto *dialog = qobject_cast<QDialog *>(modal);
         if (!dialog) {
           failure = QStringLiteral("dialog did not open");
@@ -3532,11 +3538,35 @@ private slots:
           }
           saveButton->click();
         }
+        if (duplicate && !save) {
+          QPushButton *cancel = registertest::button(dialog, QStringLiteral("Cancel"));
+          if (!cancel) {
+            failure = QStringLiteral("Cancel button missing");
+            dialog->reject();
+            return;
+          }
+          cancel->click();
+          return;
+        }
         dialog->reject();
       };
-      QTimer::singleShot(0, &w, [inspect] { (*inspect)(); });
-      // Trigger the item directly: a synthetic mouse click on the menu can fall
-      // through to the dialog that opens underneath it.
+      if (!duplicate && bank) {
+        // Editing a reconciled entry first asks for confirmation.
+        QTimer::singleShot(0, &w, [&] {
+          auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+          if (!box || box->objectName() != QLatin1String("reconciledConfirmDialog")) {
+            failure = QStringLiteral("reconciled confirmation did not open before editing");
+            if (auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+              d->reject();
+            return;
+          }
+          sawReconciledConfirm = true;
+          QTimer::singleShot(0, &w, inspect);
+          box->findChild<QPushButton *>(QStringLiteral("reconciledConfirmYes"))->click();
+        });
+      } else {
+        QTimer::singleShot(0, &w, inspect);
+      }
       chosen->trigger();
       menu->close();
     });
@@ -3660,6 +3690,7 @@ private slots:
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
     w.showAccount(id);
+    scrolltest::settle();
     auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
     QVERIFY(table);
     table->setCurrentCell(2, 0); // the other entry; right-click must retarget
@@ -3669,7 +3700,7 @@ private slots:
     QString confirmText;
     QTimer::singleShot(0, &w, [&] {
       auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-      auto *chosen = menu ? menu->findChild<QAction *>(QStringLiteral("contextDeleteEntryAction")) : nullptr;
+      auto *chosen = menu ? menu->findChild<QAction *>(QStringLiteral("registerDeleteEntry")) : nullptr;
       if (!chosen) {
         failure = QStringLiteral("delete action missing");
         if (menu)
@@ -3699,7 +3730,8 @@ private slots:
           box->button(confirm ? QMessageBox::Yes : QMessageBox::No)->click();
         }
       });
-      QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(chosen).center());
+      chosen->trigger();
+      menu->close();
     });
     const QPoint pos = table->visualItemRect(table->item(1, 3)).center();
     QContextMenuEvent event(QContextMenuEvent::Mouse, pos, table->viewport()->mapToGlobal(pos));
@@ -3747,6 +3779,7 @@ private slots:
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
     w.showAccount(id);
+    scrolltest::settle();
     auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(
         bank ? QStringLiteral("bankEntries") : QStringLiteral("brokerageEntries"));
     QVERIFY(table);
@@ -3755,27 +3788,28 @@ private slots:
     QVERIFY(table->item(opening, 0)->data(theme::kOpeningRole).toBool());
     table->setCurrentCell(2, 0);
 
+    // Returns whether a menu opened. The right-click itself is synchronous when
+    // a menu opens because the menu runs its own event loop.
     auto popupSeen = [&](const QPoint &pos) {
       bool seen = false;
-      QTimer::singleShot(0, &w, [&] {
+      QTimer timer;
+      timer.setSingleShot(true);
+      QObject::connect(&timer, &QTimer::timeout, &w, [&] {
         if (auto *popup = QApplication::activePopupWidget()) {
           seen = true;
           popup->close();
         }
       });
-      QTimer::singleShot(300, &w, [&] {
-        if (auto *popup = QApplication::activePopupWidget())
-          popup->close();
-      });
-      QContextMenuEvent event(QContextMenuEvent::Mouse, pos, table->viewport()->mapToGlobal(pos));
-      QCoreApplication::sendEvent(table->viewport(), &event);
-      qDebug() << "after send" << table->currentRow();
-      QTest::qWait(350);
-      qDebug() << "after wait" << table->currentRow();
+      timer.start(0);
+      registertest::sendRightClick(table, pos);
+      timer.stop();
+      if (QApplication::activePopupWidget()) {
+        seen = true;
+        QApplication::activePopupWidget()->close();
+      }
       return seen;
     };
 
-    { const QPoint op = table->visualItemRect(table->item(opening, 1)).center(); auto *it = table->itemAt(op); qDebug() << "opening" << opening << op << "at" << (it ? it->row() : -1) << (it ? it->column() : -1) << table->currentRow() << table->viewport()->rect(); }
     QVERIFY2(!popupSeen(table->visualItemRect(table->item(opening, 1)).center()), "menu opened on the opening-balance row");
     QCOMPARE(table->currentRow(), opening); // the right-click still selects the row
     const QRect last = table->visualItemRect(table->item(table->rowCount() - 1, 0));
@@ -3784,8 +3818,12 @@ private slots:
     QVERIFY(!table->itemAt(empty));
     QVERIFY2(!popupSeen(empty), "menu opened on empty space");
     QCOMPARE(table->currentRow(), opening); // empty space leaves the selection alone
+    QApplication::processEvents();
+    QVERIFY(!QApplication::activePopupWidget());
+    QCOMPARE(table->currentRow(), opening);
     // Sanity: an entry row does open the menu.
     QVERIFY(popupSeen(table->visualItemRect(table->item(1, 2)).center()));
+    QCOMPARE(table->currentRow(), 1);
   }
 
   void registerContextMenuScreenshot() {

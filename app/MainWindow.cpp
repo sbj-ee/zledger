@@ -1505,7 +1505,6 @@ void MainWindow::showAccountContextMenu(qint64 id, const QPoint &globalPos) {
 // entry (double-clicking it does nothing), and empty space has no row, so
 // neither shows a menu.
 void MainWindow::showRegisterContextMenu(QTableWidget *table, const QPoint &pos) {
-  qDebug() << "register ctx" << pos << (table ? table->objectName() : QString()) << currentEntryTable();
   if (!table || currentEntryTable() != table)
     return;
   QTableWidgetItem *item = nullptr;
@@ -1526,7 +1525,6 @@ void MainWindow::showRegisterContextMenu(QTableWidget *table, const QPoint &pos)
     return;
   table->setCurrentCell(row, item->column());
   table->selectRow(row);
-  qDebug() << "  row" << row << "item" << item->row() << item->column() << "current" << table->currentRow() << "opening" << idItem->data(theme::kOpeningRole).toBool() << idItem->data(kEntryIdRole).toLongLong() << table->selectionModel()->selectedRows().size();
   if (idItem->data(theme::kOpeningRole).toBool() || idItem->data(kEntryIdRole).toLongLong() == 0)
     return;
   const qint64 entryId = idItem->data(kEntryIdRole).toLongLong();
@@ -1534,30 +1532,46 @@ void MainWindow::showRegisterContextMenu(QTableWidget *table, const QPoint &pos)
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("registerContextMenu"));
   auto *edit = menu.addAction(QStringLiteral("Edit Entry…"));
-  edit->setObjectName(QStringLiteral("contextEditEntryAction"));
+  edit->setObjectName(QStringLiteral("registerEditEntry"));
   auto *remove = menu.addAction(QStringLiteral("Delete Entry…"));
-  remove->setObjectName(QStringLiteral("contextDeleteEntryAction"));
+  remove->setObjectName(QStringLiteral("registerDeleteEntry"));
   auto *duplicate = menu.addAction(QStringLiteral("Duplicate Entry"));
-  duplicate->setObjectName(QStringLiteral("contextDuplicateEntryAction"));
-  QAction *chosen = menu.exec(global);
-  if (!chosen)
-    return;
-  // Clicking a menu item can move the table selection on some platforms, and
-  // the register may have been rebuilt while the menu was open. Act on the
-  // entry the menu was opened for, if it is still shown.
-  if (currentEntryTable() != table)
-    return;
-  const int chosenRow = registerRow(table, entryId);
-  if (chosenRow < 0)
-    return;
-  table->setCurrentCell(chosenRow, qMax(0, table->currentColumn()));
-  table->selectRow(chosenRow);
-  if (chosen == edit)
-    editEntry();
-  else if (chosen == remove)
-    deleteEntry();
-  else if (chosen == duplicate)
-    duplicateEntry();
+  duplicate->setObjectName(QStringLiteral("registerDuplicateEntry"));
+
+  // Act on the entry the menu was opened for, if it is still shown.
+  enum class Command { Edit, Delete, Duplicate };
+  const qint64 accountId = selectedAccount();
+  const QPointer<QTableWidget> guarded(table);
+  bool handled = false;
+  auto perform = [this, guarded, entryId, accountId, &handled, &menu](Command command) {
+    if (handled)
+      return;
+    handled = true;
+    menu.hide();
+    QTableWidget *t = currentEntryTable();
+    if (!guarded || t != guarded.data() || selectedAccount() != accountId)
+      return;
+    const int chosenRow = registerRow(t, entryId);
+    if (chosenRow < 0)
+      return;
+    t->setCurrentCell(chosenRow, qMax(0, t->currentColumn()));
+    t->selectRow(chosenRow);
+    switch (command) {
+    case Command::Edit:
+      editEntry();
+      break;
+    case Command::Delete:
+      deleteEntry();
+      break;
+    case Command::Duplicate:
+      duplicateEntry();
+      break;
+    }
+  };
+  connect(edit, &QAction::triggered, &menu, [perform] { perform(Command::Edit); });
+  connect(remove, &QAction::triggered, &menu, [perform] { perform(Command::Delete); });
+  connect(duplicate, &QAction::triggered, &menu, [perform] { perform(Command::Duplicate); });
+  menu.exec(global);
 }
 
 void MainWindow::editAccount() { editAccountById(selectedAccount()); }

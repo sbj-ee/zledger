@@ -4,6 +4,15 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.1] — unreleased
+
+### Changed
+
+- The macOS release workflow signs the DMG with a Developer ID certificate and
+  notarizes it when the six Apple repository secrets are set. Without those
+  secrets, the DMG stays ad-hoc signed, as before, and the workflow warns that
+  it is not notarized. The minisign signature on `SHA256SUMS` is unchanged.
+
 ## [0.9.0] — 2026-12-31
 
 ### Added

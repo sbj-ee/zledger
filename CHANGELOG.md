@@ -4,6 +4,28 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] — 2026-12-30
+
+### Added
+
+- Entry edit history for bank and brokerage entries. Editing or deleting an
+  entry keeps its prior values, with the time and the type of change, inside
+  the encrypted ledger.
+- **Entry > History…** and **History…** in the register's right-click menu show
+  an entry's changes, newest first, with the old and new value of each changed
+  field.
+- **Account > Deleted Entries…** lists the selected account's deleted entries.
+  This view is read-only.
+- Schema 5 adds the append-only `entry_history` table. Before upgrading an
+  existing ledger, zledger saves an encrypted copy as
+  `<ledger>.pre-schema-<old version>.bak`.
+
+### Changed
+
+- If a pre-upgrade backup with the same name already exists, zledger adds a
+  UTC timestamp to the new backup's name and keeps the existing one.
+- The README was checked against the current app and now lists every menu.
+
 ## [0.7.1] — 2026-12-30
 
 ### Added

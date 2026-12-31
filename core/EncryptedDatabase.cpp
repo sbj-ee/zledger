@@ -1,6 +1,12 @@
 #include "Database.hpp"
 
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QTemporaryFile>
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
@@ -157,6 +163,71 @@ bool atomicWrite(const QString &path, const QByteArray &data, QString *error) {
     return false;
   }
   return true;
+}
+
+// Writes an encrypted backup without ever replacing an existing file.
+bool writeNewBackup(const QString &path, const QByteArray &data, bool *exists, QString *error) {
+  *exists = false;
+  QTemporaryFile f(QFileInfo(path).dir().filePath(QStringLiteral(".zledger-pre-upgrade-XXXXXX")));
+  if (!f.open()) {
+    *error = f.errorString();
+    return false;
+  }
+  if (!f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+      f.write(data) != data.size() || !f.flush()) {
+    *error = f.errorString();
+    return false;
+  }
+  const QByteArray from = QFile::encodeName(f.fileName());
+  const QByteArray to = QFile::encodeName(path);
+  if (::fsync(f.handle()) != 0) {
+    *error = QString::fromLocal8Bit(std::strerror(errno));
+    return false;
+  }
+  // link() fails if the destination already exists, including a dangling symlink.
+  if (::link(from.constData(), to.constData()) == 0)
+    return true;
+  if (errno == EEXIST) {
+    *exists = true;
+    return false;
+  }
+  if (errno == EPERM || errno == EOPNOTSUPP || errno == ENOSYS || errno == EXDEV) {
+    // Some filesystems (for example exFAT) have no hard links. Create the
+    // destination exclusively instead.
+    const int fd = ::open(to.constData(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) {
+      if (errno == EEXIST) {
+        *exists = true;
+        return false;
+      }
+      *error = QString::fromLocal8Bit(std::strerror(errno));
+      return false;
+    }
+    qint64 written = 0;
+    bool ok = true;
+    while (written < data.size()) {
+      const ssize_t n = ::write(fd, data.constData() + written, static_cast<size_t>(data.size() - written));
+      if (n < 0 && errno == EINTR)
+        continue;
+      if (n <= 0) {
+        ok = false;
+        break;
+      }
+      written += n;
+    }
+    if (ok && ::fsync(fd) != 0)
+      ok = false;
+    const int savedErrno = errno;
+    if (::close(fd) != 0)
+      ok = false;
+    if (!ok) {
+      *error = QString::fromLocal8Bit(std::strerror(savedErrno));
+      ::unlink(to.constData());
+    }
+    return ok;
+  }
+  *error = QString::fromLocal8Bit(std::strerror(errno));
+  return false;
 }
 
 const QString kDecryptError =
@@ -322,21 +393,28 @@ bool Database::unlockEncrypted(const QString &path, const QString &password) {
   const bool upgrading = oldVersion >= 0 && oldVersion < kSchemaVersion;
   if (upgrading) {
     // Copy the original ciphertext; never write a plaintext ledger to disk.
+    // The name records the schema being migrated from, as in earlier versions.
     const QString base = path + QStringLiteral(".pre-schema-%1").arg(oldVersion);
-    QString backup = base + QStringLiteral(".bak");
-    bool alreadySaved = false;
-    for (int n = 2; QFileInfo::exists(backup) || QFileInfo(backup).isSymLink(); ++n) {
-      QFile existing(backup);
-      if (!QFileInfo(backup).isSymLink() && existing.open(QIODevice::ReadOnly) && existing.readAll() == data) {
-        alreadySaved = true;
-        break;
+    const QString stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd'T'HHmmss'Z'"));
+    const auto candidate = [&](int n) {
+      if (n == 0)
+        return base + QStringLiteral(".bak");
+      if (n == 1)
+        return base + QLatin1Char('-') + stamp + QStringLiteral(".bak");
+      return base + QLatin1Char('-') + stamp + QLatin1Char('-') + QString::number(n) + QStringLiteral(".bak");
+    };
+    bool saved = false;
+    for (int n = 0; !saved; ++n) {
+      const QString backup = candidate(n);
+      if (QFileInfo::exists(backup) || QFileInfo(backup).isSymLink())
+        continue;
+      bool exists = false;
+      QString error;
+      saved = writeNewBackup(backup, data, &exists, &error);
+      if (!saved && !exists) {
+        m_unlockRejected = false;
+        return fail(QStringLiteral("Cannot back up the ledger before upgrading it: %1").arg(error));
       }
-      backup = base + QStringLiteral("-%1.bak").arg(n);
-    }
-    QString error;
-    if (!alreadySaved && !atomicWrite(backup, data, &error)) {
-      m_unlockRejected = false;
-      return fail(QStringLiteral("Cannot back up the ledger before upgrading it: %1").arg(error));
     }
   }
 

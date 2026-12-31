@@ -7,13 +7,14 @@
 
 # zledger
 
-**0.7.1** — register right-click menu.
+**0.8.0** — entry edit history.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
 bank and brokerage accounts in one encrypted local file and shows a read-only
 summary of every account's value and the grand total. Brokerage values use
-live quotes, or prices entered by hand.
+live quotes, or prices entered by hand. It is a single-entry ledger: you enter
+every transaction by hand, and every amount is exact to the cent.
 
 The visual theme is inspired by Ledger A, the small personal ledger John D.
 Rockefeller began in 1855 while working as a teenage clerk.
@@ -42,15 +43,73 @@ Rockefeller began in 1855 while working as a teenage clerk.
    Double-click an entry to edit it. On a bank account, the **C** column shows
    a blank for an entry that has not cleared, **c** for a cleared entry, and
    **R** for a reconciled entry.
-   Right-click an entry in a bank or brokerage register to choose **Edit Entry…**,
-   **Delete Entry…**, or **Duplicate Entry**. Duplicate Entry opens a new entry
-   dated today with the same details, and saves nothing until you press Save.
+4. **Review changes.** Select an entry and choose **Entry > History…**, or
+   right-click it and choose **History…**, to see earlier values.
 
-## Status
+## Menus
 
-Version 0.3.0 adds an updater. The sign-in gate, encrypted storage,
-valuation, quote cache, summary, account screens, and account and entry
-editing are in place. See [docs/DESIGN.md](docs/DESIGN.md).
+The menu bar has four menus. On macOS, use Cmd where the shortcuts below say
+Ctrl.
+
+| Menu | Items |
+| --- | --- |
+| **Account** | **New Account…** (Ctrl+Shift+N), **Edit Account…** (Ctrl+E), **Delete Account…**, **Settings…**, **Back Up Now**, **Restore from Backup…**, **Reconcile…**, **Reconcile History…**, **Holdings…**, **Deleted Entries…** |
+| **Entry** | **New Entry…** (Ctrl+N or Insert), **Edit Entry…**, **Delete Entry…**, **History…** |
+| **View** | **Font Size** > **Small**, **Medium**, **Large**; **Increase Font Size**, **Decrease Font Size**, **Reset Font Size**; **Oldest Entry** (Ctrl+Home), **Newest Entry** (Ctrl+End) |
+| **Help** | **Check for Updates…**, **Check for Updates at Startup** |
+
+On macOS, **Settings…** appears in the zledger application menu.
+**Reconcile…** and **Reconcile History…** are enabled for bank accounts.
+**Holdings…** is enabled when a brokerage account is open. **Edit Entry…**,
+**Delete Entry…**, and **History…** are enabled when an entry is selected in an
+open register.
+
+The toolbar has **New Account…**, **Summary**, **Refresh Quotes**, **Move Up**,
+**Move Down**, and **Lock**. Right-clicking an account in the sidebar or the
+Summary offers **Edit Account…** and **Delete Account…**. An account can be
+deleted only after its entries have been deleted.
+
+## Editing, deleting, and duplicating entries
+
+Right-click an entry in a bank or brokerage register. zledger selects that row
+and opens a menu with:
+
+- **Edit Entry…**: the same as double-clicking the entry or choosing
+  **Entry > Edit Entry…**.
+- **Delete Entry…**: asks for confirmation before removing the entry.
+- **Duplicate Entry**: opens a new entry in the same account, dated today and
+  filled in from the selected entry. Nothing is saved until you press Save.
+  The duplicate starts uncleared and unreconciled and does not copy a bank
+  transfer link.
+- **History…**: shows the entry's recorded changes.
+
+The opening-balance row and empty space in the register show no menu. Editing
+or deleting a reconciled entry asks for an additional confirmation.
+
+## Entry history and deleted entries
+
+Whenever an entry is edited or deleted, zledger keeps its previous values in
+the encrypted ledger, together with the time of the change. The time is stored
+in UTC and shown in local time.
+
+- **Entry > History…**, or **History…** in the register's right-click menu,
+  lists the selected entry's changes, newest first. Each edit shows the old and
+  new value of every changed field, with amounts to the cent. Saving without
+  changing anything records nothing.
+- **Account > Deleted Entries…** lists the deleted entries of the account that
+  is open, or of the account selected on the Summary. It shows each entry's
+  date, description, amount, and when it was deleted. For a brokerage entry,
+  the amount is its effect on cash. Select a deleted entry and choose
+  **History…** to see its full history and the values it had when deleted.
+  This view is read-only; deleted entries cannot be restored from it.
+- Deleted entries leave the register. History and deleted entries are not
+  counted in balances, totals, reconcile, or brokerage values.
+- Cleared ticks, reconciled marks, and finishing a reconcile are not recorded
+  as edits. An edit to a reconciled entry itself is recorded.
+- Entries created before 0.8.0 have no earlier history, so History shows
+  **No changes recorded.** until they are changed. A duplicated entry is a new
+  entry and starts with no history.
+- History stays in the ledger even if its account is later deleted.
 
 ## Backup and restore
 
@@ -58,29 +117,41 @@ zledger keeps encrypted copies of the ledger. The default folder is
 `~/Box/zledger-backups` on Linux, where rclone bisync can copy it to Box. On
 macOS it is `~/Library/CloudStorage/Box-Box/zledger-backups` if Box Drive is
 present; otherwise zledger uses a local folder in the application data folder
-and says so in Settings. Change the folder in **Account > Settings… > Backup**.
-The live ledger always stays in local storage and never in a synced folder.
+and says so in Settings. To change the folder, choose **Account > Settings…**, type the path or use
+**Choose…** next to **Backup folder** in the **Backup** section, and press
+**OK**. The same section shows the last backup time and also has a
+**Back Up Now** button.
+The live ledger is meant to stay in local storage, never in a synced folder;
+Settings warns if the live ledger is inside a synced folder.
 
 **A backup can be opened only with the password the ledger had when the backup
 was made. If that password is lost, the backup cannot be opened or recovered,
 and nobody can reset it.**
 
 - Choose **Account > Back Up Now** to write an encrypted backup immediately.
-  A confirmation shows the backup's file name, folder and local time, with an
-  **Open Folder** button. If the backup fails, a dialog explains why.
-- The status bar shows when the last successful backup was made, whether
-  manual or automatic. Automatic backups never open a dialog; if one fails,
-  the status bar shows a warning until the next successful backup.
+  The **Backup Saved** dialog shows the backup's file name, folder, and local
+  time, with an **Open Folder** button. If the backup fails, the
+  **Backup Failed** dialog shows the reason and points to the backup folder
+  setting.
+- The **Last backup** label at the right of the status bar shows how long ago
+  the last successful backup was made, whether manual or automatic, or
+  **Last backup: never**. Hover over it for the exact time. Automatic backups
+  never open a dialog; if one fails, the status bar shows
+  **Last backup failed — see Account > Settings > Backup** until the next
+  successful backup.
 - zledger backs up automatically when it closes or locks, but only if the
   ledger changed since the last successful backup.
 - After sign-in, and once an hour while running, zledger checks whether the
   last backup is more than 24 hours old and, if so, writes a daily backup.
 - zledger keeps the newest backup for each of the 30 most recent days that
   have backups and each of the 12 most recent months that have backups.
-- **Account > Restore from Backup…** asks for that backup's password, verifies
-  the file, and shows a summary. After you confirm, zledger saves an encrypted
-  safety copy of the current ledger next to it, then restores the backup. The
-  restored ledger opens with the backup's password.
+- **Account > Restore from Backup…** opens a saved `.zledger-backup` file. It asks
+  for that backup's password, verifies the file, and shows its date, version,
+  number of accounts and entries, and grand total. An older backup is upgraded
+  as it is restored. After you choose **Restore**, zledger saves an encrypted
+  safety copy of the current ledger next to it, then restores the backup,
+  including its entry history. The restored ledger opens with the backup's
+  password.
 
 ## Moving around a register
 
@@ -120,7 +191,7 @@ Brokerage accounts are not reconciled.
    - **Starting reconciled balance**: the ending balance of the last finished
      reconcile, or the opening balance if the account has never been
      reconciled.
-   - **Cleared balance**: the starting balance plus the ticked entries.
+   - **Cleared balance**: the starting reconciled balance plus the ticked entries.
    - **Statement ending balance**.
    - **Difference**: the statement ending balance minus the cleared balance.
 5. **Finish** is available only when the difference is exactly $0.00. Finish
@@ -140,8 +211,8 @@ statement it was reconciled against. The Reconciled checkbox in the entry
 editor is read-only; only Finish sets it.
 
 **Account > Reconcile History…** lists the finished reconciles for the
-selected bank account, with each statement date, ending balance, and the time
-it was finished.
+selected bank account, with each statement date, ending balance, and the local
+time it was finished. Deleted entries are not offered for reconcile.
 
 
 ## Brokerage holdings and manual prices
@@ -151,10 +222,12 @@ retirement account whose ticker you don't know, leave **Symbol** blank in the
 brokerage entry and enter a **Holding name**. A holding without a ticker is
 always priced by hand.
 
-Open a brokerage account and choose **Account > Holdings… > Edit Holding…** to
-change a holding's name or ticker. Check **Manual price (skip quote updates)**
-to enter the price per share and the date of that price. Quote updates then
-skip the holding. The holdings list shows "manual" and the price's date.
+Open a brokerage account, choose **Account > Holdings…**, select a holding, and
+choose **Edit Holding…** to change its name or ticker. Check
+**Manual price (skip quote updates)**, then enter the **Manual price per share**
+and **Price as of** date and press **Save**. Quote updates then skip the
+holding. The account shows "manual" or "manual, as of <date>" next to that
+holding's price.
 Until a manual price is entered, the holding is valued at its cost per share
 and marked "manual, no price yet (at cost)", or shown as price missing if no
 cost is known. Uncheck the option to return a holding with a ticker to market
@@ -164,14 +237,10 @@ Holdings with the same ticker are shared across brokerage accounts, and so are
 this setting and the manual price. Name-only holdings with the same name are
 treated as the same holding.
 
-After **Refresh Quotes**, the status bar reports, for example,
-"Quotes refreshed: 2 updated, 3 manual (skipped)". Failures are listed
-separately.
-
-Ledgers from earlier versions are upgraded to schema 4. Before the upgrade,
-zledger saves an encrypted copy of the ledger next to it as
-`<ledger>.pre-schema-<old version>.bak`. Existing holdings keep automatic quote
-updates.
+After **Refresh Quotes**, the status bar reports
+"Quotes refreshed: N updated, M manual (skipped)", for example,
+"Quotes refreshed: 2 updated, 3 manual (skipped)", plus the number of failures
+if any. Manual holdings are left out of the Summary's "Quotes as of" time.
 
 ## Updates
 
@@ -194,38 +263,56 @@ the installation fails, zledger shows the manual command
 path, with buttons to copy either one or open the folder. Run that command from
 the package's folder.
 
-On macOS it
-opens the disk image so zledger.app can be dragged to Applications. There is no
+On macOS the updater
+opens the disk image so zledger.app can be dragged to Applications, replacing
+the previous copy. There is no
 build for Intel Macs; on macOS x86_64 the updater says that the release has no
 build for macOS x86_64.
 
 ### Update signing
 
-zledger has its own minisign key, separate from other apps. The signing key was
-created with Stephen's approval for the first zledger release. The secret key
-is never printed. The publish job uses the `MINISIGN_SECRET_KEY` and
+zledger has its own minisign key, separate from other apps. The release workflow
+publishes a release only when the Linux package, the Apple Silicon package,
+the checksums, and the signature are all present. The publish job uses the `MINISIGN_SECRET_KEY` and
 `MINISIGN_PASSWORD` secrets from zledger's GitHub `release` environment. The
 public key is committed as `packaging/minisign.pub` and embedded in builds.
 
 ## Verifying releases
 
 Download the package, `SHA256SUMS`, and `SHA256SUMS.minisig` from the same
-release. zledger's minisign key ID is `59D6A54D8885181B`.
-Public key:
+release into one folder. zledger has its own minisign key, with key ID
+`59D6A54D8885181B`. Public key:
 
 ```
 RWQbGIWITaXWWcnz2W6iqyrRGwx+y4uw/iq1dYBEqZ7c69bPEE+jWIlB
 ```
 
+First verify the signature:
+
 ```sh
-minisign -V -P RWQbGIWITaXWWcnz2W6iqyrRGwx+y4uw/iq1dYBEqZ7c69bPEE+jWIlB -m SHA256SUMS -x SHA256SUMS.minisig
+minisign -Vm SHA256SUMS -P RWQbGIWITaXWWcnz2W6iqyrRGwx+y4uw/iq1dYBEqZ7c69bPEE+jWIlB
 ```
 
-After the signature verifies, check the downloaded package's SHA-256 against
-its entry in `SHA256SUMS`. On Linux, you can check all downloaded packages
-with `sha256sum -c --ignore-missing SHA256SUMS`.
+Then check the package checksums on Linux:
 
-## Features in the scaffold
+```sh
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+On macOS, compute the downloaded package's checksum and compare it with the
+line for that file in `SHA256SUMS`:
+
+```sh
+shasum -a 256 zledger-<version>-Darwin.dmg
+grep Darwin SHA256SUMS
+```
+
+`SHA256SUMS` lists both the Linux and macOS packages.
+`--ignore-missing` checks only the packages you downloaded. If you downloaded
+both, run `sha256sum -c SHA256SUMS`. Install only if both the signature and the
+checksum verify.
+
+## Security and screens
 
 - **Sign-in gate.** On first run, a setup dialog creates the single user;
   there are no default credentials. Every later start asks for the password
@@ -249,14 +336,14 @@ with `sha256sum -c --ignore-missing SHA256SUMS`.
   **Move Up** or **Move Down** to change the order of accounts.
 - **Account screens.** One page per account, reached from the sidebar. Bank
   pages have muted blue accents and brokerage pages muted green accents. Bank rows show date,
-  type, number, description, amount, cleared/reconciled, notes and a running
-  balance. Brokerage rows show date, type, description, symbol, shares, cost
-  basis and notes.
+  type, number, description, amount, cleared/reconciled, category, notes and a
+  running balance. Brokerage rows show date, type, description, symbol, shares,
+  price, cost basis, fees, cash amount, notes and running cash.
 - **Quotes.** Latest prices and daily closes come from the same keyless Yahoo
   Finance chart endpoint that EquityTracker uses through yfinance. Prices are
   cached in the database. The Summary shows one line below the Total,
-  "Quotes as of <local date/time>", or "No quotes yet" when brokerage accounts
-  have no quoted holdings. The line is hidden when there are no brokerage
+  "Quotes as of <local date/time>", or "Manual prices only" when every open holding is priced by hand,
+  or "No quotes yet" when brokerage accounts have no quoted holdings. The line is hidden when there are no brokerage
   accounts. Each
   brokerage account shows every holding's price and quote time. When offline,
   the last known price is carried forward and marked stale. A missing quote
@@ -287,7 +374,16 @@ cmake --build build-san && ctest --test-dir build-san --output-on-failure
 
 ## Installing on Linux
 
-To install for your user without administrator privileges:
+Download `zledger_<version>_amd64.deb` from the
+[GitHub releases](https://github.com/sbj-ee/zledger/releases), verify it as
+described in [Verifying releases](#verifying-releases), and install it on Debian
+or Ubuntu:
+
+```sh
+sudo apt install ./zledger_<version>_amd64.deb
+```
+
+To install a build from source for your user without administrator privileges:
 
 ```sh
 cmake --install build --prefix "$HOME/.local"
@@ -300,15 +396,18 @@ regenerate the PNG and macOS ICNS files.
 
 ## Installing on macOS
 
-Download `zledger-<version>-Darwin.dmg` from the GitHub release and open it.
+Download `zledger-<version>-Darwin.dmg` from the
+[GitHub releases](https://github.com/sbj-ee/zledger/releases), verify it as
+described in [Verifying releases](#verifying-releases), and open it.
 Drag `zledger.app` to Applications. The DMG includes Qt and libsodium and
 requires a Mac with Apple Silicon running macOS 14 or later. There is no Intel
 macOS build.
 
 ## Continuous integration
 
-Every pull request and every push to `main` runs the version checks, the Linux
-and Linux ASan + UBSan builds, and the macOS build on Apple Silicon (`macos-15`).
+Every pull request and every push to `main` runs the version consistency check,
+the Linux and Linux ASan + UBSan builds, and the macOS build on Apple Silicon
+(`macos-15`). Pull requests also check that the version was increased.
 The macOS job runs the tests, builds a DMG whose `zledger.app` bundles Qt and
 libsodium (as zwriter does), and checks that the app inside the DMG links nothing
 from Homebrew or a Qt install, contains the cocoa and SQLite plugins, is ad-hoc
@@ -332,12 +431,21 @@ checks that a pull request raises the version.
 ## Data location
 
 The encrypted ledger is stored in `zledger.sqlite` under the platform's
-application data folder (for example `/.local/share/zledger/` on Linux).
-Amounts are stored as integer cents, never floating point. Before upgrading an
-existing ledger to add opening balance dates, zledger keeps an encrypted copy
-of the previous file next to it, named `zledger.sqlite.pre-schema-1.bak`.
-The font size preference is stored in `zledger/settings.ini` in the user's
-configuration folder.
+application data folder (`$HOME/.local/share/zledger/` by default on Linux).
+Use `--database path/to/ledger.sqlite` to open a ledger elsewhere.
+Amounts are stored as integer cents, never floating point. The font size
+preference is stored in `zledger/settings.ini` in the user's configuration
+folder.
+
+This version uses schema 5. Before upgrading an existing ledger, zledger saves
+an encrypted copy of the previous file next to it, named after the schema it is
+upgrading from: a schema 4 ledger is saved as
+`zledger.sqlite.pre-schema-4.bak`. If that file already exists, zledger keeps it
+and adds a UTC timestamp to the new copy's name, for example
+`zledger.sqlite.pre-schema-4-20261230T215400Z.bak`.
+
+See [CHANGELOG.md](CHANGELOG.md) for the changes in each version and
+[docs/DESIGN.md](docs/DESIGN.md) for the design.
 
 ## License
 

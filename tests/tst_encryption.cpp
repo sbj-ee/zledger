@@ -4,7 +4,9 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QSqlQuery>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -424,6 +426,135 @@ private slots:
       QCOMPARE(db.reconcileHistory(bank).size(), 1);
       QCOMPARE(readAll(backup), original);
       QCOMPARE(QDir(dir.path()).entryList({QStringLiteral("*.bak")}, QDir::Files).size(), 1);
+    }
+    checkNoPlaintext(dir.path());
+  }
+
+
+  void entryHistoryMigrationKeepsEncryptedBackup() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("ledger.sqlite");
+    qint64 bank = 0;
+    qint64 eid = 0;
+    {
+      Database db;
+      create(db, path);
+      bank = *db.addAccount({0, QString::fromLatin1(kMarker), AccountType::Bank, 10000, 0, QDate(2026, 12, 31)});
+      BankEntry e;
+      e.accountId = bank;
+      e.date = QDate(2027, 1, 4);
+      e.description = QStringLiteral("Example entry");
+      e.amount = -2500;
+      eid = *db.addBankEntry(e);
+
+      // Turn the ledger back into a schema 4 ledger.
+      QSqlQuery q(db.db());
+      QVERIFY(q.exec(QStringLiteral("DROP TABLE entry_history")));
+      QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 4")));
+      q.finish();
+      QVERIFY(db.save(true));
+      db.close();
+    }
+    const QByteArray original = readAll(path);
+    const QString backup = path + QStringLiteral(".pre-schema-4.bak");
+    QVERIFY(!QFile::exists(backup));
+    {
+      Database db;
+      QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
+      QCOMPARE(db.schemaVersion(), 5);
+      QCOMPARE(readAll(backup), original);
+      QVERIFY(!readAll(backup).contains("SQLite format 3"));
+      const auto rows = db.bankEntries(bank);
+      QCOMPARE(rows.size(), 1);
+      QCOMPARE(rows.first().amount, -2500);
+      QVERIFY(db.liveEntryHistory(EntryKind::Bank, eid).isEmpty());
+      BankEntry edited = rows.first();
+      edited.amount = -2501;
+      QVERIFY(db.updateBankEntry(edited));
+      QVERIFY(db.deleteBankEntry(eid));
+      QCOMPARE(db.entryHistory(EntryKind::Bank, eid).size(), 2);
+      QVERIFY(db.save(true));
+      db.close();
+    }
+    checkNoPlaintext(dir.path());
+    {
+      // History survives closing and reopening the encrypted ledger.
+      Database db;
+      QVERIFY(db.unlockEncrypted(path, kPassword));
+      QCOMPARE(db.schemaVersion(), 5);
+      const auto h = db.entryHistory(EntryKind::Bank, eid);
+      QCOMPARE(h.size(), 2);
+      QVERIFY(!h.at(0).deleted);
+      QVERIFY(h.at(1).deleted);
+      QCOMPARE(h.at(1).snapshot.value(QStringLiteral("amount_cents")).toInteger(), -2501);
+      QCOMPARE(db.deletedEntries(bank).size(), 1);
+      QCOMPARE(readAll(backup), original);
+      QCOMPARE(QDir(dir.path()).entryList({QStringLiteral("*.bak")}, QDir::Files).size(), 1);
+    }
+    checkNoPlaintext(dir.path());
+  }
+
+  void migrationBackupCollisionUsesTimestampAndKeepsExisting() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("ledger.sqlite");
+    const auto makeSchema4 = [&](Database &db) {
+      QSqlQuery q(db.db());
+      QVERIFY(q.exec(QStringLiteral("DROP TABLE entry_history")));
+      QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 4")));
+      q.finish();
+      QVERIFY(db.save(true));
+      db.close();
+    };
+    {
+      Database db;
+      create(db, path);
+      makeSchema4(db);
+    }
+    // The backup of the previous migration, from schema 3 to schema 4.
+    const QString earlier = path + QStringLiteral(".pre-schema-3.bak");
+    const QByteArray earlierBytes("synthetic earlier schema 3 backup");
+    writeAll(earlier, earlierBytes);
+    const QString occupied = path + QStringLiteral(".pre-schema-4.bak");
+    const QByteArray occupiedBytes("synthetic existing schema 4 backup");
+    writeAll(occupied, occupiedBytes);
+
+    const QRegularExpression stamped(QStringLiteral(
+        "^ledger\\.sqlite\\.pre-schema-4-\\d{8}T\\d{6}Z(-\\d+)?\\.bak$"));
+    QHash<QString, QByteArray> saved;
+    for (int round = 0; round < 3; ++round) {
+      const QByteArray original = readAll(path);
+      {
+        Database db;
+        QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
+        QCOMPARE(db.schemaVersion(), 5);
+        db.close();
+      }
+      int fresh = 0;
+      const QStringList files = QDir(dir.path()).entryList({QStringLiteral("*.bak")}, QDir::Files);
+      for (const QString &name : files) {
+        if (name == QFileInfo(earlier).fileName() || name == QFileInfo(occupied).fileName())
+          continue;
+        QVERIFY2(stamped.match(name).hasMatch(), qPrintable(name));
+        const QByteArray bytes = readAll(dir.filePath(name));
+        if (saved.contains(name))
+          QCOMPARE(bytes, saved.value(name));
+        else {
+          QCOMPARE(bytes, original);
+          saved.insert(name, bytes);
+          ++fresh;
+        }
+      }
+      QCOMPARE(fresh, 1);
+      QCOMPARE(readAll(earlier), earlierBytes);
+      QCOMPARE(readAll(occupied), occupiedBytes);
+      if (round == 0) {
+        Database db;
+        QVERIFY(db.unlockEncrypted(path, kPassword));
+        makeSchema4(db);
+      } else if (round == 1) {
+        // Put the same old ledger back to repeat the identical migration.
+        writeAll(path, original);
+      }
     }
     checkNoPlaintext(dir.path());
   }

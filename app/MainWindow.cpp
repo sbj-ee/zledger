@@ -6,6 +6,7 @@
 #include "ReconcileDialogs.hpp"
 
 #include "Editors.hpp"
+#include "HistoryDialogs.hpp"
 #include "EntryRules.hpp"
 #include "QuoteFreshness.hpp"
 #include "Updater.hpp"
@@ -347,6 +348,9 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   connect(m_holdings, &QAction::triggered, this, &MainWindow::editHoldings);
   m_reconcileHistory->setObjectName(QStringLiteral("reconcileHistoryAction"));
   connect(m_reconcileHistory, &QAction::triggered, this, &MainWindow::showReconcileHistory);
+  m_deletedEntries = accountMenu->addAction(QStringLiteral("&Deleted Entries…"));
+  m_deletedEntries->setObjectName(QStringLiteral("deletedEntriesAction"));
+  connect(m_deletedEntries, &QAction::triggered, this, &MainWindow::showDeletedEntries);
 
   auto *entryMenu = menuBar()->addMenu(QStringLiteral("&Entry"));
   m_newEntry = entryMenu->addAction(QStringLiteral("&New Entry…"));
@@ -364,6 +368,9 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   m_deleteEntry = entryMenu->addAction(QStringLiteral("&Delete Entry…"));
   m_deleteEntry->setObjectName(QStringLiteral("deleteEntryAction"));
   connect(m_deleteEntry, &QAction::triggered, this, &MainWindow::deleteEntry);
+  m_entryHistory = entryMenu->addAction(QStringLiteral("&History…"));
+  m_entryHistory->setObjectName(QStringLiteral("entryHistoryAction"));
+  connect(m_entryHistory, &QAction::triggered, this, &MainWindow::showEntryHistory);
 
   auto *viewMenu = menuBar()->addMenu(QStringLiteral("&View"));
   viewMenu->setObjectName(QStringLiteral("viewMenu"));
@@ -1315,6 +1322,8 @@ void MainWindow::updateEditActions() {
   m_newEntry->setEnabled(onAccount);
   m_editEntry->setEnabled(onAccount && selectedEntryId() != 0);
   m_deleteEntry->setEnabled(onAccount && selectedEntryId() != 0);
+  m_entryHistory->setEnabled(onAccount && selectedEntryId() != 0);
+  m_deletedEntries->setEnabled(hasAccount);
   const qint64 id = selectedAccount();
   const auto account = id != 0 ? m_db.account(id) : std::nullopt;
   const bool bank = account && account->type == AccountType::Bank;
@@ -1538,9 +1547,12 @@ void MainWindow::showRegisterContextMenu(QTableWidget *table, const QPoint &pos)
   remove->setObjectName(QStringLiteral("registerDeleteEntry"));
   auto *duplicate = menu.addAction(QStringLiteral("Duplicate Entry"));
   duplicate->setObjectName(QStringLiteral("registerDuplicateEntry"));
+  menu.addSeparator();
+  auto *history = menu.addAction(QStringLiteral("History…"));
+  history->setObjectName(QStringLiteral("registerHistory"));
 
   // Act on the entry the menu was opened for, if it is still shown.
-  enum class Command { Edit, Delete, Duplicate };
+  enum class Command { Edit, Delete, Duplicate, History };
   const qint64 accountId = selectedAccount();
   const QPointer<QTableWidget> guarded(table);
   bool handled = false;
@@ -1567,11 +1579,15 @@ void MainWindow::showRegisterContextMenu(QTableWidget *table, const QPoint &pos)
     case Command::Duplicate:
       duplicateEntry();
       break;
+    case Command::History:
+      showEntryHistory();
+      break;
     }
   };
   connect(edit, &QAction::triggered, &menu, [perform] { perform(Command::Edit); });
   connect(remove, &QAction::triggered, &menu, [perform] { perform(Command::Delete); });
   connect(duplicate, &QAction::triggered, &menu, [perform] { perform(Command::Duplicate); });
+  connect(history, &QAction::triggered, &menu, [perform] { perform(Command::History); });
   menu.exec(global);
 }
 
@@ -1912,6 +1928,26 @@ void MainWindow::deleteEntry() {
     QMessageBox::warning(this, QStringLiteral("zledger"), m_db.lastError());
   refresh();
   showAccount(accountId);
+}
+
+void MainWindow::showEntryHistory() {
+  const qint64 accountId = selectedAccount();
+  const auto account = m_db.account(accountId);
+  const qint64 entryId = selectedEntryId();
+  if (!account || entryId == 0 || m_pages->currentIndex() == 0)
+    return;
+  zledger::showEntryHistory(this, m_db, account->type == AccountType::Bank ? EntryKind::Bank : EntryKind::Brokerage,
+                            entryId);
+}
+
+void MainWindow::showDeletedEntries() {
+  const qint64 accountId = selectedAccount();
+  if (accountId == 0 || !m_db.account(accountId)) {
+    QMessageBox::information(this, QStringLiteral("Deleted Entries"),
+                             QStringLiteral("Select an account to see its deleted entries."));
+    return;
+  }
+  zledger::showDeletedEntries(this, m_db, accountId);
 }
 
 void MainWindow::reconcileAccount() {

@@ -6,6 +6,8 @@ add_executable(zledger
   BackupDialogs.cpp
   BackupDialogs.hpp
   ReconcileDialogs.cpp
+  HistoryDialogs.cpp
+  HistoryDialogs.hpp
   ReconcileDialogs.hpp
   AuthDialogs.hpp
   Theme.cpp

@@ -125,9 +125,17 @@ data folder). SQLite runs entirely in memory through Qt SQL's QSQLITE driver. Th
 - Tables: `accounts`, `bank_entries`, `brokerage_entries`, `transfers`
   (Decided), `quotes` (last quote per symbol), `price_history` (daily
   closes, unique symbol + date), `price_gap_checks`, `settings`,
-  `auth_user`, `auth_lockout`.
+  `auth_user`, `auth_lockout`, `reconcile_history`, `securities`,
+  `entry_history`.
 
 Amounts in bank entries are signed (deposits positive, payments negative).
+
+Before upgrading a ledger, zledger copies the original encrypted file to
+`<ledger>.pre-schema-<old version>.bak`, named after the schema it is migrating
+from. A schema 4 to schema 5 upgrade writes `<ledger>.pre-schema-4.bak`. If that
+name exists, the new copy is
+`<ledger>.pre-schema-<old version>-<UTC timestamp>.bak`, with a further number
+if needed. Backup files are created without replacing existing files.
 
 ## Backup and restore (0.4.0)
 
@@ -285,7 +293,8 @@ Schema 2 adds `accounts.opening_date` in one transaction. Each existing account
 gets the earlier of its local creation date and the date of its earliest entry,
 so existing entries continue to count. Before the migrated ledger is written,
 zledger copies the original encrypted file to `<db>.pre-schema-1.bak`. An
-existing different backup is never overwritten; another numbered name is used.
+existing backup is never overwritten; since 0.8.0 another name with a UTC
+timestamp is used.
 Reopening a migrated ledger does nothing.
 
 ## Reconcile (0.5.0)
@@ -441,6 +450,53 @@ tooltip. When every open holding is manual, it reads "Manual prices only".
 The encrypted pre-upgrade copy of a schema 3 ledger is
 `<ledger>.pre-schema-3.bak`.
 
+### Entry edit history (schema 5, 0.8.0)
+
+Schema 5 adds `entry_history`:
+
+- `id` INTEGER primary key.
+- `entry_id` INTEGER and `entry_kind` TEXT (`bank` or `brokerage`), which
+  together identify the entry. Bank and brokerage entries have separate ids.
+- `account_id` INTEGER and `account_name` TEXT, the account and its name at the
+  time of the change.
+- `change_type` TEXT, `edit` or `delete`.
+- `changed_at` TEXT, ISO 8601 UTC. The dialogs show it in local time.
+- `snapshot` TEXT, a JSON object with the prior row. Amounts are integer
+  cents, prices are integer e4, and shares are integer e6. The entry id and
+  account id are stored alongside it. Brokerage snapshots also keep the
+  holding's name.
+
+The table is append-only: the application only inserts rows, and the
+`entry_history_no_update` and `entry_history_no_delete` triggers abort any
+UPDATE or DELETE. The history lives in the encrypted ledger and is included in
+backups.
+
+An edit or delete writes its history row in the same transaction as the change.
+If either write fails, both roll back. An edit that changes no tracked field
+writes nothing. Cleared and reconciled ticks, and reconcile Finish, are not
+tracked. Editing or deleting a reconciled entry, after the usual confirmation,
+is recorded. Creating and duplicating entries are not history events. Entries
+from before 0.8.0 start with no history.
+
+`entry_history` has no foreign keys, so history survives when an account is
+deleted. An account can still be deleted only when it has no entries; its
+deleted entries remain in `entry_history` with the account name recorded at
+each change.
+
+The entry tables use ordinary SQLite row ids, which can reuse the highest id
+after that entry is deleted. History is divided into lifetimes by delete rows.
+A live entry's history starts after the most recent delete of the same kind and
+id. A deleted entry's history runs from after the previous delete through its
+own delete.
+
+History is never read by balances, totals, reconcile, or valuation. **Entry >
+History…** and **History…** in the register context menu show an entry's
+changes newest first. Each edit compares its prior snapshot with the next
+snapshot in the same lifetime, or with the current entry for the latest edit.
+Changes to cleared and reconciled marks are left out of that comparison.
+**Account > Deleted Entries…** is read-only; restoring a deleted entry is a
+possible follow-up.
+
 ## Authentication
 
 The whole app is gated from day one (Stephen's requirement).
@@ -553,7 +609,8 @@ memory, and the file on disk is replaced atomically with ciphertext.
 ### Register context menu (0.7.1)
 
 Right-clicking a row in the bank or brokerage register selects that row and
-opens a menu with Edit Entry…, Delete Entry…, and Duplicate Entry. Like the
+opens a menu with Edit Entry…, Delete Entry…, Duplicate Entry and,
+from 0.8.0, History…. Like the
 account context menus, the keyboard context-menu key opens it for the selected
 row. The menu remembers the entry id when it opens, and every action applies to
 that entry. Edit Entry… runs the same `editEntry()` as double-clicking, and

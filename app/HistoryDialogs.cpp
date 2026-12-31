@@ -58,7 +58,7 @@ QString localTime(const QDateTime &utc) {
 QString text(const QJsonObject &o, const char *key) { return o.value(QLatin1String(key)).toString(); }
 
 QString centsText(const QJsonValue &v) {
-  return v.isDouble() ? formatCents(static_cast<Cents>(v.toDouble())) : QStringLiteral("(none)");
+  return v.isDouble() ? formatCents(static_cast<Cents>(v.toInteger())) : QStringLiteral("(none)");
 }
 
 QString flagText(const QJsonObject &o) {
@@ -85,15 +85,15 @@ QVector<Field> fields(EntryKind kind, const QJsonObject &o) {
     f.append({QStringLiteral("Category"), text(o, "category")});
     f.append({QStringLiteral("C"), flagText(o)});
     const QJsonValue t = o.value(QStringLiteral("transfer_id"));
-    f.append({QStringLiteral("Transfer link"), t.isDouble() ? QString::number(static_cast<qint64>(t.toDouble()))
+    f.append({QStringLiteral("Transfer link"), t.isDouble() ? QString::number(static_cast<qint64>(t.toInteger()))
                                                             : QStringLiteral("(none)")});
   } else {
     f.append({QStringLiteral("Description"), text(o, "description")});
     const QString symbol = text(o, "symbol");
     f.append({QStringLiteral("Symbol"), symbol.isEmpty() ? text(o, "holding_name") : symbol});
-    f.append({QStringLiteral("Shares"), formatSharesE6(static_cast<SharesE6>(o.value(QStringLiteral("shares_e6")).toDouble()))});
+    f.append({QStringLiteral("Shares"), formatSharesE6(static_cast<SharesE6>(o.value(QStringLiteral("shares_e6")).toInteger()))});
     const QJsonValue p = o.value(QStringLiteral("price_e4"));
-    f.append({QStringLiteral("Price"), p.isDouble() ? formatPriceE4(static_cast<PriceE4>(p.toDouble()))
+    f.append({QStringLiteral("Price"), p.isDouble() ? formatPriceE4(static_cast<PriceE4>(p.toInteger()))
                                                     : QStringLiteral("(none)")});
     f.append({QStringLiteral("Cost basis"), centsText(o.value(QStringLiteral("cost_basis_cents")))});
     f.append({QStringLiteral("Fees"), centsText(o.value(QStringLiteral("fees_cents")))});
@@ -110,10 +110,10 @@ QString shown(const QString &v) { return v.isEmpty() ? QStringLiteral("(blank)")
 std::optional<Cents> brokerageCashEffect(const QJsonObject &o) {
   const QJsonValue cash = o.value(QStringLiteral("cash_amount_cents"));
   if (cash.isDouble())
-    return static_cast<Cents>(cash.toDouble());
+    return static_cast<Cents>(cash.toInteger());
   const QString type = text(o, "type");
-  const Cents cost = static_cast<Cents>(o.value(QStringLiteral("cost_basis_cents")).toDouble());
-  const Cents fees = static_cast<Cents>(o.value(QStringLiteral("fees_cents")).toDouble());
+  const Cents cost = static_cast<Cents>(o.value(QStringLiteral("cost_basis_cents")).toInteger());
+  const Cents fees = static_cast<Cents>(o.value(QStringLiteral("fees_cents")).toInteger());
   if (type == QLatin1String("buy") || type == QLatin1String("fee"))
     return -(cost + fees);
   if (type == QLatin1String("sell"))
@@ -144,6 +144,9 @@ void fillHistory(QTableWidget *table, EntryKind kind, const QVector<EntryHistory
     } else {
       const auto next = fields(kind, after.at(i));
       for (int k = 0; k < before.size() && k < next.size(); ++k) {
+        // Cleared and reconciled marks are kept in snapshots but are not edits.
+        if (!r.deleted && kind == EntryKind::Bank && before.at(k).label == QLatin1String("C"))
+          continue;
         if (before.at(k).value != next.at(k).value)
           lines << QStringLiteral("%1: %2 → %3")
                        .arg(before.at(k).label, shown(before.at(k).value), shown(next.at(k).value));
@@ -155,7 +158,9 @@ void fillHistory(QTableWidget *table, EntryKind kind, const QVector<EntryHistory
     table->setItem(out, 0, ro(localTime(r.changedAt), Qt::AlignLeft | Qt::AlignTop));
     table->setItem(out, 1, ro(r.deleted ? QStringLiteral("Deleted") : QStringLiteral("Edited"),
                               Qt::AlignLeft | Qt::AlignTop));
-    table->setItem(out, 2, ro(lines.join(QLatin1Char('\n')), Qt::AlignLeft | Qt::AlignTop));
+    auto *details = ro(lines.join(QLatin1Char('\n')), Qt::AlignLeft | Qt::AlignTop);
+    details->setToolTip(QStringLiteral("<qt>") + lines.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")) + QStringLiteral("</qt>"));
+    table->setItem(out, 2, details);
     ++out;
   }
   const int lineHeight = table->verticalHeader()->defaultSectionSize();

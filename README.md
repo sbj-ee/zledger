@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.7.1** — register right-click menu.
+**0.8.0** — entry edit history.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps

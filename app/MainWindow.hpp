@@ -65,6 +65,8 @@ public:
   void deleteEntry();
   void reconcileAccount();
   void showReconcileHistory();
+  void showEntryHistory();
+  void showDeletedEntries();
   void editHoldings();
 
   // Fetches quotes for symbols on a worker thread. Results are stored on the
@@ -146,6 +148,8 @@ private:
   QAction *m_reconcile = nullptr;
   QAction *m_reconcileHistory = nullptr;
   QAction *m_holdings = nullptr;
+  QAction *m_entryHistory = nullptr;
+  QAction *m_deletedEntries = nullptr;
   QAction *m_oldestEntry = nullptr;
   QAction *m_newestEntry = nullptr;
   Summary m_summarySnapshot;

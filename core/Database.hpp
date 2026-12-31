@@ -20,7 +20,7 @@ namespace zledger {
 // authenticated ciphertext on disk. open(":memory:") is for transient use.
 class Database {
 public:
-  static constexpr int kSchemaVersion = 4;
+  static constexpr int kSchemaVersion = 5;
 
   Database();
   ~Database();
@@ -114,12 +114,26 @@ public:
   // used by another holding.
   bool updateSecurity(const Security &s);
 
+  // Entry edit history (schema 5), append-only.
+  std::optional<BankEntry> bankEntry(qint64 id);
+  std::optional<BrokerageEntry> brokerageEntry(qint64 id);
+  // Every history row for an entry id, oldest first (may span reused ids).
+  QVector<EntryHistoryRecord> entryHistory(EntryKind kind, qint64 entryId);
+  // History of the entry that exists now: rows after the last delete of its id.
+  QVector<EntryHistoryRecord> liveEntryHistory(EntryKind kind, qint64 entryId);
+  // History of a deleted entry, ending with its delete row.
+  QVector<EntryHistoryRecord> entryHistoryForLife(const EntryHistoryRecord &deleted);
+  // Delete rows of an account, newest first.
+  QVector<EntryHistoryRecord> deletedEntries(qint64 accountId);
+
   // Settings (key/value)
   QString setting(const QString &key, const QString &fallback = QString());
   bool setSetting(const QString &key, const QString &value);
 
 private:
   bool migrate();
+  bool recordEntryHistory(EntryKind kind, qint64 entryId, qint64 accountId, const QString &changeType,
+                          const QJsonObject &snapshot);
   std::optional<qint64> resolveSecurity(const BrokerageEntry &e);
   bool exec(const QString &sql);
   bool openConnection();

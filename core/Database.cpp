@@ -10,11 +10,19 @@
 #include <QVariant>
 #include <QDateTime>
 #include <QTimeZone>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 namespace zledger {
 namespace {
 
 bool ensureTransfer(QSqlDatabase &db, const std::optional<qint64> &id, QString *error);
+
+#include <QJsonObject>
+QJsonObject bankSnapshot(const BankEntry &e);
+QJsonObject brokerageSnapshot(const BrokerageEntry &e);
+bool sameBankContent(const BankEntry &a, const BankEntry &b);
+bool sameBrokerageContent(const BrokerageEntry &a, const BrokerageEntry &b);
 
 Account readAccount(const QSqlQuery &q) {
   Account a;
@@ -357,6 +365,33 @@ bool Database::migrate() {
         !exec(QStringLiteral("CREATE INDEX IF NOT EXISTS brokerage_entries_security ON brokerage_entries(security_id)"))) {
       m_db.rollback();
       return false;
+    }
+  }
+  if (version < 5) {
+    // Schema 5: append-only entry edit history. No foreign keys, so history
+    // outlives the entries and accounts it describes.
+    const char *const kSchemaV5[] = {
+        "CREATE TABLE IF NOT EXISTS entry_history ("
+        "  id INTEGER PRIMARY KEY,"
+        "  entry_id INTEGER NOT NULL,"
+        "  account_id INTEGER NOT NULL,"
+        "  account_name TEXT NOT NULL DEFAULT '',"
+        "  entry_kind TEXT NOT NULL CHECK (entry_kind IN ('bank', 'brokerage')),"
+        "  change_type TEXT NOT NULL CHECK (change_type IN ('edit', 'delete')),"
+        "  changed_at TEXT NOT NULL,"
+        "  snapshot TEXT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS entry_history_entry ON entry_history(entry_kind, entry_id, id)",
+        "CREATE INDEX IF NOT EXISTS entry_history_account ON entry_history(account_id, change_type, id)",
+        "CREATE TRIGGER IF NOT EXISTS entry_history_no_update BEFORE UPDATE ON entry_history"
+        "  BEGIN SELECT RAISE(ABORT, 'entry history is append-only'); END",
+        "CREATE TRIGGER IF NOT EXISTS entry_history_no_delete BEFORE DELETE ON entry_history"
+        "  BEGIN SELECT RAISE(ABORT, 'entry history is append-only'); END",
+    };
+    for (const char *sql : kSchemaV5) {
+      if (!exec(QString::fromLatin1(sql))) {
+        m_db.rollback();
+        return false;
+      }
     }
   }
   if (!exec(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion)) || !m_db.commit()) {
@@ -734,9 +769,24 @@ bool Database::deleteAccount(qint64 id) {
 }
 
 bool Database::updateBankEntry(const BankEntry &e) {
+  const auto prior = bankEntry(e.id);
+  if (!prior || prior->accountId != e.accountId) {
+    setError(QStringLiteral("The entry no longer exists."));
+    return false;
+  }
+  if (!m_db.transaction()) {
+    setError(m_db.lastError().text());
+    return false;
+  }
   QString error;
   if (!ensureTransfer(m_db, e.transferId, &error)) {
     setError(error);
+    m_db.rollback();
+    return false;
+  }
+  if (!sameBankContent(*prior, e) &&
+      !recordEntryHistory(EntryKind::Bank, e.id, e.accountId, QStringLiteral("edit"), bankSnapshot(*prior))) {
+    m_db.rollback();
     return false;
   }
   QSqlQuery q(m_db);
@@ -757,30 +807,57 @@ bool Database::updateBankEntry(const BankEntry &e) {
   q.addBindValue(e.accountId);
   if (!q.exec()) {
     setError(q.lastError().text());
+    m_db.rollback();
     return false;
   }
   if (q.numRowsAffected() == 0) {
     setError(QStringLiteral("The entry no longer exists."));
+    m_db.rollback();
     return false;
   }
   q.finish();
+  if (!m_db.commit()) {
+    setError(m_db.lastError().text());
+    m_db.rollback();
+    return false;
+  }
   persistChange();
   return true;
 }
 
 bool Database::deleteBankEntry(qint64 id) {
+  const auto prior = bankEntry(id);
+  if (!prior) {
+    setError(QStringLiteral("The entry no longer exists."));
+    return false;
+  }
+  if (!m_db.transaction()) {
+    setError(m_db.lastError().text());
+    return false;
+  }
+  if (!recordEntryHistory(EntryKind::Bank, id, prior->accountId, QStringLiteral("delete"), bankSnapshot(*prior))) {
+    m_db.rollback();
+    return false;
+  }
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("DELETE FROM bank_entries WHERE id = ?"));
   q.addBindValue(id);
   if (!q.exec()) {
     setError(q.lastError().text());
+    m_db.rollback();
     return false;
   }
   if (q.numRowsAffected() == 0) {
     setError(QStringLiteral("The entry no longer exists."));
+    m_db.rollback();
     return false;
   }
   q.finish();
+  if (!m_db.commit()) {
+    setError(m_db.lastError().text());
+    m_db.rollback();
+    return false;
+  }
   persistChange();
   return true;
 }
@@ -805,9 +882,28 @@ bool Database::setBankEntryFlags(qint64 id, bool cleared, bool reconciled) {
 }
 
 bool Database::updateBrokerageEntry(const BrokerageEntry &e) {
-  const auto securityId = resolveSecurity(e);
-  if (!securityId)
+  const auto prior = brokerageEntry(e.id);
+  if (!prior || prior->accountId != e.accountId) {
+    setError(QStringLiteral("The entry no longer exists."));
     return false;
+  }
+  if (!m_db.transaction()) {
+    setError(m_db.lastError().text());
+    return false;
+  }
+  const auto securityId = resolveSecurity(e);
+  if (!securityId) {
+    m_db.rollback();
+    return false;
+  }
+  BrokerageEntry after = e;
+  after.securityId = *securityId;
+  if (!sameBrokerageContent(*prior, after) &&
+      !recordEntryHistory(EntryKind::Brokerage, e.id, e.accountId, QStringLiteral("edit"),
+                          brokerageSnapshot(*prior))) {
+    m_db.rollback();
+    return false;
+  }
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
       "UPDATE brokerage_entries SET entry_date = ?, type = ?, description = ?, symbol = ?, shares_e6 = ?, "
@@ -828,30 +924,57 @@ bool Database::updateBrokerageEntry(const BrokerageEntry &e) {
   q.addBindValue(e.accountId);
   if (!q.exec()) {
     setError(q.lastError().text());
+    m_db.rollback();
     return false;
   }
   if (q.numRowsAffected() == 0) {
     setError(QStringLiteral("The entry no longer exists."));
+    m_db.rollback();
     return false;
   }
   q.finish();
+  if (!m_db.commit()) {
+    setError(m_db.lastError().text());
+    m_db.rollback();
+    return false;
+  }
   persistChange();
   return true;
 }
 
 bool Database::deleteBrokerageEntry(qint64 id) {
+  const auto prior = brokerageEntry(id);
+  if (!prior) {
+    setError(QStringLiteral("The entry no longer exists."));
+    return false;
+  }
+  if (!m_db.transaction()) {
+    setError(m_db.lastError().text());
+    return false;
+  }
+  if (!recordEntryHistory(EntryKind::Brokerage, id, prior->accountId, QStringLiteral("delete"), brokerageSnapshot(*prior))) {
+    m_db.rollback();
+    return false;
+  }
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("DELETE FROM brokerage_entries WHERE id = ?"));
   q.addBindValue(id);
   if (!q.exec()) {
     setError(q.lastError().text());
+    m_db.rollback();
     return false;
   }
   if (q.numRowsAffected() == 0) {
     setError(QStringLiteral("The entry no longer exists."));
+    m_db.rollback();
     return false;
   }
   q.finish();
+  if (!m_db.commit()) {
+    setError(m_db.lastError().text());
+    m_db.rollback();
+    return false;
+  }
   persistChange();
   return true;
 }
@@ -1096,6 +1219,195 @@ bool Database::updateSecurity(const Security &in) {
   }
   persistChange();
   return true;
+}
+
+
+// ---- Entry edit history (schema 5) ----
+
+namespace {
+
+QJsonObject bankSnapshot(const BankEntry &e) {
+  QJsonObject o;
+  o.insert(QStringLiteral("date"), e.date.toString(Qt::ISODate));
+  o.insert(QStringLiteral("type"), e.type);
+  o.insert(QStringLiteral("number"), e.number);
+  o.insert(QStringLiteral("description"), e.description);
+  o.insert(QStringLiteral("amount_cents"), e.amount);
+  o.insert(QStringLiteral("cleared"), e.cleared);
+  o.insert(QStringLiteral("reconciled"), e.reconciled);
+  o.insert(QStringLiteral("notes"), e.notes);
+  o.insert(QStringLiteral("category"), e.category);
+  o.insert(QStringLiteral("transfer_id"), e.transferId ? QJsonValue(*e.transferId) : QJsonValue());
+  return o;
+}
+
+QJsonObject brokerageSnapshot(const BrokerageEntry &e) {
+  QJsonObject o;
+  o.insert(QStringLiteral("date"), e.date.toString(Qt::ISODate));
+  o.insert(QStringLiteral("type"), e.type);
+  o.insert(QStringLiteral("description"), e.description);
+  o.insert(QStringLiteral("symbol"), e.symbol);
+  o.insert(QStringLiteral("holding_name"), e.holdingName);
+  o.insert(QStringLiteral("security_id"), e.securityId);
+  o.insert(QStringLiteral("shares_e6"), e.shares);
+  o.insert(QStringLiteral("price_e4"), e.pricePerShare ? QJsonValue(*e.pricePerShare) : QJsonValue());
+  o.insert(QStringLiteral("cost_basis_cents"), e.costBasis);
+  o.insert(QStringLiteral("fees_cents"), e.fees);
+  o.insert(QStringLiteral("cash_amount_cents"), e.cashAmount ? QJsonValue(*e.cashAmount) : QJsonValue());
+  o.insert(QStringLiteral("notes"), e.notes);
+  return o;
+}
+
+// Content compared to decide whether an edit changed anything. The cleared
+// and reconciled flags are left out: ticks are not edits.
+bool sameBankContent(const BankEntry &a, const BankEntry &b) {
+  return a.date == b.date && a.type == b.type && a.number == b.number && a.description == b.description &&
+         a.amount == b.amount && a.notes == b.notes && a.category == b.category && a.transferId == b.transferId;
+}
+
+bool sameBrokerageContent(const BrokerageEntry &a, const BrokerageEntry &b) {
+  return a.date == b.date && a.type == b.type && a.description == b.description && a.symbol == b.symbol &&
+         a.securityId == b.securityId && a.shares == b.shares && a.pricePerShare == b.pricePerShare &&
+         a.costBasis == b.costBasis && a.fees == b.fees && a.cashAmount == b.cashAmount && a.notes == b.notes;
+}
+
+QString historyKindName(EntryKind k) {
+  return k == EntryKind::Bank ? QStringLiteral("bank") : QStringLiteral("brokerage");
+}
+
+} // namespace
+
+std::optional<BankEntry> Database::bankEntry(qint64 id) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("SELECT account_id FROM bank_entries WHERE id = ?"));
+  q.addBindValue(id);
+  if (!q.exec() || !q.next())
+    return std::nullopt;
+  const qint64 accountId = q.value(0).toLongLong();
+  q.finish();
+  for (const auto &e : bankEntries(accountId))
+    if (e.id == id)
+      return e;
+  return std::nullopt;
+}
+
+std::optional<BrokerageEntry> Database::brokerageEntry(qint64 id) {
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("SELECT account_id FROM brokerage_entries WHERE id = ?"));
+  q.addBindValue(id);
+  if (!q.exec() || !q.next())
+    return std::nullopt;
+  const qint64 accountId = q.value(0).toLongLong();
+  q.finish();
+  for (const auto &e : brokerageEntries(accountId))
+    if (e.id == id)
+      return e;
+  return std::nullopt;
+}
+
+bool Database::recordEntryHistory(EntryKind kind, qint64 entryId, qint64 accountId, const QString &changeType,
+                                  const QJsonObject &snapshot) {
+  QString accountName;
+  {
+    QSqlQuery a(m_db);
+    a.prepare(QStringLiteral("SELECT name FROM accounts WHERE id = ?"));
+    a.addBindValue(accountId);
+    if (a.exec() && a.next())
+      accountName = a.value(0).toString();
+  }
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("INSERT INTO entry_history (entry_id, account_id, account_name, entry_kind, change_type, "
+                           "changed_at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)"));
+  q.addBindValue(entryId);
+  q.addBindValue(accountId);
+  q.addBindValue(accountName);
+  q.addBindValue(historyKindName(kind));
+  q.addBindValue(changeType);
+  q.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+  q.addBindValue(QString::fromUtf8(QJsonDocument(snapshot).toJson(QJsonDocument::Compact)));
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return false;
+  }
+  return true;
+}
+
+namespace {
+QVector<EntryHistoryRecord> readHistory(QSqlQuery &q) {
+  QVector<EntryHistoryRecord> out;
+  while (q.next()) {
+    EntryHistoryRecord r;
+    r.id = q.value(0).toLongLong();
+    r.entryId = q.value(1).toLongLong();
+    r.accountId = q.value(2).toLongLong();
+    r.accountName = q.value(3).toString();
+    r.kind = q.value(4).toString() == QLatin1String("brokerage") ? EntryKind::Brokerage : EntryKind::Bank;
+    r.deleted = q.value(5).toString() == QLatin1String("delete");
+    r.changedAt = QDateTime::fromString(q.value(6).toString(), Qt::ISODate).toUTC();
+    r.changedAt.setTimeZone(QTimeZone::utc());
+    r.snapshot = QJsonDocument::fromJson(q.value(7).toString().toUtf8()).object();
+    out.append(r);
+  }
+  return out;
+}
+
+const QString kHistorySelect = QStringLiteral(
+    "SELECT id, entry_id, account_id, account_name, entry_kind, change_type, changed_at, snapshot FROM entry_history ");
+} // namespace
+
+QVector<EntryHistoryRecord> Database::entryHistory(EntryKind kind, qint64 entryId) {
+  QVector<EntryHistoryRecord> out;
+  QSqlQuery q(m_db);
+  q.prepare(kHistorySelect + QStringLiteral("WHERE entry_kind = ? AND entry_id = ? ORDER BY id"));
+  q.addBindValue(historyKindName(kind));
+  q.addBindValue(entryId);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return out;
+  }
+  return readHistory(q);
+}
+
+QVector<EntryHistoryRecord> Database::deletedEntries(qint64 accountId) {
+  QVector<EntryHistoryRecord> out;
+  QSqlQuery q(m_db);
+  q.prepare(kHistorySelect +
+            QStringLiteral("WHERE account_id = ? AND change_type = 'delete' ORDER BY changed_at DESC, id DESC"));
+  q.addBindValue(accountId);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return out;
+  }
+  return readHistory(q);
+}
+
+QVector<EntryHistoryRecord> Database::entryHistoryForLife(const EntryHistoryRecord &deleted) {
+  // Rows for the same entry id and kind, after the previous delete of that id
+  // (ids can be reused after the highest id is deleted) and up to this delete.
+  QVector<EntryHistoryRecord> out;
+  const auto all = entryHistory(deleted.kind, deleted.entryId);
+  qint64 start = 0;
+  for (const auto &r : all) {
+    if (r.id >= deleted.id)
+      break;
+    if (r.deleted)
+      start = r.id;
+  }
+  for (const auto &r : all)
+    if (r.id > start && r.id <= deleted.id)
+      out.append(r);
+  return out;
+}
+
+QVector<EntryHistoryRecord> Database::liveEntryHistory(EntryKind kind, qint64 entryId) {
+  QVector<EntryHistoryRecord> out;
+  for (const auto &r : entryHistory(kind, entryId)) {
+    if (r.deleted)
+      out.clear(); // an earlier entry with this id was deleted
+    else
+      out.append(r);
+  }
+  return out;
 }
 
 } // namespace zledger

@@ -4,6 +4,7 @@
 
 #include <QDate>
 #include <QDateTime>
+#include <QJsonObject>
 #include <QString>
 #include <optional>
 
@@ -93,6 +94,21 @@ struct ReconcileRecord {
   QDate statementDate;
   Cents endingBalance = 0;
   QDateTime finishedAt; // UTC
+};
+
+enum class EntryKind { Bank, Brokerage };
+
+// One row of the entry edit history (schema 5): the prior values of an entry
+// before it was edited or deleted. History rows are only ever appended.
+struct EntryHistoryRecord {
+  qint64 id = 0;
+  qint64 entryId = 0;
+  qint64 accountId = 0;
+  QString accountName; // the account's name when the change was made
+  EntryKind kind = EntryKind::Bank;
+  bool deleted = false; // false = edit, true = delete
+  QDateTime changedAt;  // UTC
+  QJsonObject snapshot; // the full prior row; money as integer cents, prices e4, shares e6
 };
 
 } // namespace zledger

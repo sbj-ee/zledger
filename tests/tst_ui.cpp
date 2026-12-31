@@ -17,6 +17,7 @@
 #include <QContextMenuEvent>
 #include <QFile>
 #include <QMenu>
+#include <QPainter>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTemporaryDir>
@@ -235,6 +236,8 @@ void settle() {
   QTest::qWait(20);
 }
 } // namespace scrolltest
+
+static QString finddbg(Database &db, qint64 a, qint64 e) { for (const auto &x : db.bankEntries(a)) if (x.id == e) return QString::number(x.reconciled); return "none"; }
 
 class TstUi : public QObject {
   Q_OBJECT
@@ -3300,6 +3303,554 @@ private slots:
       editor.close();
     }
   }
+
+
+  // ---- 0.7.1 register right-click menu ----
+  void registerContextMenuSelectsRowAndListsItems_data() {
+    QTest::addColumn<bool>("bank");
+    QTest::newRow("bank") << true;
+    QTest::newRow("brokerage") << false;
+  }
+
+  void registerContextMenuSelectsRowAndListsItems() {
+    QFETCH(bool, bank);
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = *db.addAccount({0, QStringLiteral("Sample Account"), bank ? AccountType::Bank : AccountType::Brokerage,
+                                    100000, 0, QDate(2026, 12, 31)});
+    for (int i = 0; i < 3; ++i) {
+      if (bank) {
+        BankEntry e;
+        e.accountId = id;
+        e.date = QDate(2027, 1, 4 + i);
+        e.description = QStringLiteral("Example entry %1").arg(i);
+        e.amount = -1234 - i;
+        QVERIFY(db.addBankEntry(e));
+      } else {
+        BrokerageEntry e;
+        e.accountId = id;
+        e.date = QDate(2027, 1, 4 + i);
+        e.type = QStringLiteral("interest");
+        e.description = QStringLiteral("Example entry %1").arg(i);
+        e.cashAmount = 1234 + i;
+        QVERIFY(db.addBrokerageEntry(e));
+      }
+    }
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+    auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(
+        bank ? QStringLiteral("bankEntries") : QStringLiteral("brokerageEntries"));
+    QVERIFY(table);
+    // Select a different row first; the right-click must move the selection.
+    table->setCurrentCell(1, 0);
+    QCOMPARE(table->currentRow(), 1);
+
+    QString failure;
+    QString menuName;
+    QStringList items;
+    int rowWhileOpen = -1;
+    QTimer::singleShot(0, &w, [&] {
+      auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+      if (!menu) {
+        failure = QStringLiteral("context menu did not open");
+        return;
+      }
+      menuName = menu->objectName();
+      for (auto *a : menu->actions())
+        items << a->text();
+      rowWhileOpen = table->currentRow();
+      if (table->selectionModel()->selectedRows().size() != 1 ||
+          table->selectionModel()->selectedRows().first().row() != 3)
+        failure = QStringLiteral("right-clicked row is not the only selected row");
+      menu->close();
+    });
+    const QPoint pos = table->visualItemRect(table->item(3, 2)).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, table->viewport()->mapToGlobal(pos));
+    QCoreApplication::sendEvent(table->viewport(), &event);
+    QTest::qWait(20);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(menuName, QStringLiteral("registerContextMenu"));
+    QCOMPARE(items, (QStringList{QStringLiteral("Edit Entry…"), QStringLiteral("Delete Entry…"),
+                                 QStringLiteral("Duplicate Entry")}));
+    QCOMPARE(rowWhileOpen, 3);
+    QCOMPARE(table->currentRow(), 3);
+  }
+
+  void registerContextMenuEditAndDuplicate_data() {
+    QTest::addColumn<bool>("bank");
+    QTest::addColumn<bool>("duplicate");
+    QTest::addColumn<bool>("save");
+    QTest::newRow("bank edit") << true << false << false;
+    QTest::newRow("bank duplicate cancel") << true << true << false;
+    QTest::newRow("bank duplicate save") << true << true << true;
+    QTest::newRow("brokerage edit") << false << false << false;
+    QTest::newRow("brokerage duplicate cancel") << false << true << false;
+    QTest::newRow("brokerage duplicate save") << false << true << true;
+  }
+
+  void registerContextMenuEditAndDuplicate() {
+    QFETCH(bool, bank);
+    QFETCH(bool, duplicate);
+    QFETCH(bool, save);
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = *db.addAccount({0, QStringLiteral("Sample Account"), bank ? AccountType::Bank : AccountType::Brokerage,
+                                    100000, 0, QDate(2026, 12, 31)});
+    qint64 sourceId = 0;
+    if (bank) {
+      BankEntry e;
+      e.accountId = id;
+      e.date = QDate(2027, 1, 5);
+      e.type = QStringLiteral("check");
+      e.number = QStringLiteral("1001");
+      e.description = QStringLiteral("Example landlord");
+      e.amount = -120055;
+      e.category = QStringLiteral("Housing");
+      e.notes = QStringLiteral("Example note");
+      e.cleared = true;
+      e.reconciled = true;
+      e.transferId = 7;
+      sourceId = *db.addBankEntry(e);
+      BankEntry other;
+      other.accountId = id;
+      other.date = QDate(2027, 1, 6);
+      other.description = QStringLiteral("Example other entry");
+      other.amount = 500;
+      QVERIFY(db.addBankEntry(other));
+    } else {
+      BrokerageEntry e;
+      e.accountId = id;
+      e.date = QDate(2027, 1, 5);
+      e.type = QStringLiteral("buy");
+      e.description = QStringLiteral("Example purchase");
+      e.symbol = QStringLiteral("ACME");
+      e.shares = 2500000;
+      e.pricePerShare = 401200;
+      e.costBasis = 100300;
+      e.fees = 495;
+      e.notes = QStringLiteral("Example note");
+      sourceId = *db.addBrokerageEntry(e);
+    }
+    QVERIFY(sourceId != 0);
+    if (bank) qDebug() << "reconciled?" << finddbg(db, id, sourceId);
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+    auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(
+        bank ? QStringLiteral("bankEntries") : QStringLiteral("brokerageEntries"));
+    QVERIFY(table);
+    int sourceRow = -1;
+    for (int r = 0; r < table->rowCount(); ++r)
+      if (table->item(r, 0)->data(Qt::UserRole + 10).toLongLong() == sourceId)
+        sourceRow = r;
+    QVERIFY(sourceRow >= 0);
+    table->setCurrentCell(sourceRow == 0 ? 1 : 0, 0);
+
+    const int bankBefore = db.bankEntries(id).size();
+    const int brokerBefore = db.brokerageEntries(id).size();
+    QString failure;
+    QString title, date, description, amount, number, category, notes, symbol, shares, price, cost, fees;
+    bool cleared = false, reconciled = false;
+    QString transfer;
+    bool dialogSeen = false;
+    bool sawReconciledConfirm = false;
+    QTimer::singleShot(0, &w, [&] {
+      auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+      if (!menu) {
+        failure = QStringLiteral("context menu did not open");
+        return;
+      }
+      auto *chosen = menu->findChild<QAction *>(duplicate ? QStringLiteral("contextDuplicateEntryAction")
+                                                          : QStringLiteral("contextEditEntryAction"));
+      if (!chosen) {
+        failure = QStringLiteral("context action missing");
+        menu->close();
+        return;
+      }
+      auto inspect = std::make_shared<std::function<void()>>();
+      *inspect = [&, inspect] {
+        QWidget *modal = QApplication::activeModalWidget();
+        if (!duplicate && bank) {
+          // Editing a reconciled entry first asks for confirmation.
+          auto *box = qobject_cast<QMessageBox *>(modal);
+          if (!box || box->objectName() != QLatin1String("reconciledConfirmDialog")) {
+            failure = QStringLiteral("reconciled confirmation did not open before editing; modal=%1 row=%2").arg(modal ? QString::fromLatin1(modal->metaObject()->className()) + "/" + modal->objectName() : QStringLiteral("none")).arg(table->currentRow());
+            if (auto *d = qobject_cast<QDialog *>(modal))
+              d->reject();
+            return;
+          }
+          sawReconciledConfirm = true;
+          QTimer::singleShot(0, &w, [inspect] { (*inspect)(); });
+          box->findChild<QPushButton *>(QStringLiteral("reconciledConfirmYes"))->click();
+          return;
+        }
+        auto *dialog = qobject_cast<QDialog *>(modal);
+        if (!dialog) {
+          failure = QStringLiteral("dialog did not open");
+          return;
+        }
+        dialogSeen = true;
+        title = dialog->windowTitle();
+        auto text = [&](const char *name) {
+          auto *edit = dialog->findChild<QLineEdit *>(QLatin1String(name));
+          return edit ? edit->text() : QStringLiteral("<missing>");
+        };
+        date = dialog->findChild<QDateEdit *>(QStringLiteral("entryDate"))->date().toString(Qt::ISODate);
+        description = text("entryDescription");
+        notes = text("entryNotes");
+        if (bank) {
+          amount = text("entryAmount");
+          number = text("entryNumber");
+          category = text("entryCategory");
+          transfer = text("entryTransfer");
+          cleared = dialog->findChild<QCheckBox *>(QStringLiteral("entryCleared"))->isChecked();
+          reconciled = dialog->findChild<QCheckBox *>(QStringLiteral("entryReconciled"))->isChecked();
+        } else {
+          symbol = text("entrySymbol");
+          shares = text("entryShares");
+          price = text("entryPrice");
+          cost = text("entryCost");
+          fees = text("entryFees");
+        }
+        if (duplicate && save) {
+          // Press Save through the dialog's Save button.
+          QPushButton *saveButton = nullptr;
+          for (auto *b : dialog->findChildren<QPushButton *>())
+            if (b->text().remove(QLatin1Char('&')) == QLatin1String("Save"))
+              saveButton = b;
+          if (!saveButton) {
+            failure = QStringLiteral("Save button missing");
+            dialog->reject();
+            return;
+          }
+          saveButton->click();
+        }
+        dialog->reject();
+      };
+      QTimer::singleShot(0, &w, [inspect] { (*inspect)(); });
+      // Trigger the item directly: a synthetic mouse click on the menu can fall
+      // through to the dialog that opens underneath it.
+      chosen->trigger();
+      menu->close();
+    });
+    const QPoint pos = table->visualItemRect(table->item(sourceRow, 2)).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, table->viewport()->mapToGlobal(pos));
+    QCoreApplication::sendEvent(table->viewport(), &event);
+    QTest::qWait(30);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QVERIFY(dialogSeen);
+    QCOMPARE(description, bank ? QStringLiteral("Example landlord") : QStringLiteral("Example purchase"));
+    if (!duplicate) {
+      QCOMPARE(sawReconciledConfirm, bank);
+      QCOMPARE(title, QStringLiteral("Edit Entry"));
+      QCOMPARE(date, QStringLiteral("2027-01-05"));
+      if (bank) {
+        QVERIFY(cleared);
+        QVERIFY(reconciled);
+      }
+      QCOMPARE(db.bankEntries(id).size(), bankBefore);
+      QCOMPARE(db.brokerageEntries(id).size(), brokerBefore);
+      return;
+    }
+    QCOMPARE(title, QStringLiteral("New Entry"));
+    QCOMPARE(date, QDate::currentDate().toString(Qt::ISODate));
+    QCOMPARE(notes, QStringLiteral("Example note"));
+    if (bank) {
+      QCOMPARE(amount, QStringLiteral("-1,200.55"));
+      QCOMPARE(number, QStringLiteral("1001"));
+      QCOMPARE(category, QStringLiteral("Housing"));
+      QVERIFY(!cleared);
+      QVERIFY(!reconciled);
+      QCOMPARE(transfer, QString());
+    } else {
+      QCOMPARE(symbol, QStringLiteral("ACME"));
+      QCOMPARE(shares, QStringLiteral("2.5"));
+      QCOMPARE(price, QStringLiteral("40.12"));
+      QCOMPARE(cost, QStringLiteral("1,003.00"));
+      QCOMPARE(fees, QStringLiteral("4.95"));
+    }
+    if (!save) {
+      QCOMPARE(db.bankEntries(id).size(), bankBefore);
+      QCOMPARE(db.brokerageEntries(id).size(), brokerBefore);
+      return;
+    }
+    if (bank) {
+      const auto rows = db.bankEntries(id);
+      QCOMPARE(rows.size(), bankBefore + 1);
+      int copies = 0;
+      for (const auto &e : rows) {
+        if (e.id == sourceId) {
+          QCOMPARE(e.amount, Cents(-120055));
+          QVERIFY(e.reconciled);
+          continue;
+        }
+        if (e.description == QLatin1String("Example landlord")) {
+          ++copies;
+          QCOMPARE(e.amount, Cents(-120055));
+          QCOMPARE(e.date, QDate::currentDate());
+          QCOMPARE(e.number, QStringLiteral("1001"));
+          QCOMPARE(e.category, QStringLiteral("Housing"));
+          QVERIFY(!e.cleared);
+          QVERIFY(!e.reconciled);
+          QVERIFY(!e.transferId.has_value());
+        }
+      }
+      QCOMPARE(copies, 1);
+    } else {
+      const auto rows = db.brokerageEntries(id);
+      QCOMPARE(rows.size(), brokerBefore + 1);
+      int copies = 0;
+      for (const auto &e : rows) {
+        if (e.id == sourceId)
+          continue;
+        ++copies;
+        QCOMPARE(e.date, QDate::currentDate());
+        QCOMPARE(e.type, QStringLiteral("buy"));
+        QCOMPARE(e.symbol, QStringLiteral("ACME"));
+        QCOMPARE(e.shares, SharesE6(2500000));
+        QVERIFY(e.pricePerShare && *e.pricePerShare == PriceE4(401200));
+        QCOMPARE(e.costBasis, Cents(100300));
+        QCOMPARE(e.fees, Cents(495));
+        const auto source = rows.at(0).id == sourceId ? rows.at(0) : rows.at(1);
+        QCOMPARE(e.securityId, source.securityId);
+      }
+      QCOMPARE(copies, 1);
+    }
+  }
+
+  void registerContextMenuDeleteGoesThroughConfirmation_data() {
+    QTest::addColumn<bool>("reconciled");
+    QTest::addColumn<bool>("confirm");
+    QTest::newRow("plain cancel") << false << false;
+    QTest::newRow("plain confirm") << false << true;
+    QTest::newRow("reconciled cancel") << true << false;
+    QTest::newRow("reconciled confirm") << true << true;
+  }
+
+  void registerContextMenuDeleteGoesThroughConfirmation() {
+    QFETCH(bool, reconciled);
+    QFETCH(bool, confirm);
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2026, 12, 31)});
+    BankEntry e;
+    e.accountId = id;
+    e.date = QDate(2027, 1, 4);
+    e.description = QStringLiteral("Example deposit");
+    e.amount = 25000;
+    e.cleared = reconciled;
+    e.reconciled = reconciled;
+    QVERIFY(db.addBankEntry(e));
+    BankEntry keep;
+    keep.accountId = id;
+    keep.date = QDate(2027, 1, 5);
+    keep.description = QStringLiteral("Example other entry");
+    keep.amount = 100;
+    QVERIFY(db.addBankEntry(keep));
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+    auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
+    QVERIFY(table);
+    table->setCurrentCell(2, 0); // the other entry; right-click must retarget
+
+    QString failure;
+    bool sawConfirmation = false;
+    QString confirmText;
+    QTimer::singleShot(0, &w, [&] {
+      auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+      auto *chosen = menu ? menu->findChild<QAction *>(QStringLiteral("contextDeleteEntryAction")) : nullptr;
+      if (!chosen) {
+        failure = QStringLiteral("delete action missing");
+        if (menu)
+          menu->close();
+        return;
+      }
+      QTimer::singleShot(0, &w, [&] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box) {
+          failure = QStringLiteral("delete confirmation did not open");
+          if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+            modal->reject();
+          return;
+        }
+        sawConfirmation = true;
+        confirmText = box->objectName() + QLatin1Char('|') + box->text() + QLatin1Char(' ') + box->informativeText();
+        if (reconciled) {
+          if (box->objectName() != QLatin1String("reconciledConfirmDialog"))
+            failure = QStringLiteral("reconciled warning missing: ") + confirmText;
+          if (confirm)
+            box->findChild<QPushButton *>(QStringLiteral("reconciledConfirmYes"))->click();
+          else
+            box->button(QMessageBox::Cancel)->click();
+        } else {
+          if (!box->text().contains(QStringLiteral("Delete the selected entry?")))
+            failure = QStringLiteral("unexpected confirmation: ") + confirmText;
+          box->button(confirm ? QMessageBox::Yes : QMessageBox::No)->click();
+        }
+      });
+      QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(chosen).center());
+    });
+    const QPoint pos = table->visualItemRect(table->item(1, 3)).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, table->viewport()->mapToGlobal(pos));
+    QCoreApplication::sendEvent(table->viewport(), &event);
+    QTest::qWait(30);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QVERIFY(sawConfirmation);
+    const auto rows = db.bankEntries(id);
+    QCOMPARE(rows.size(), confirm ? 1 : 2);
+    if (confirm)
+      QCOMPARE(rows.first().description, QStringLiteral("Example other entry"));
+  }
+
+  void registerContextMenuHiddenOnOpeningRowAndEmptySpace_data() {
+    registerContextMenuSelectsRowAndListsItems_data();
+  }
+
+  void registerContextMenuHiddenOnOpeningRowAndEmptySpace() {
+    QFETCH(bool, bank);
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = *db.addAccount({0, QStringLiteral("Sample Account"), bank ? AccountType::Bank : AccountType::Brokerage,
+                                    100000, 0, QDate(2026, 12, 31)});
+    for (int i = 0; i < 2; ++i) {
+      if (bank) {
+        BankEntry e;
+        e.accountId = id;
+        e.date = QDate(2027, 1, 4 + i);
+        e.description = QStringLiteral("Example entry %1").arg(i);
+        e.amount = -100;
+        QVERIFY(db.addBankEntry(e));
+      } else {
+        BrokerageEntry e;
+        e.accountId = id;
+        e.date = QDate(2027, 1, 4 + i);
+        e.type = QStringLiteral("interest");
+        e.description = QStringLiteral("Example entry %1").arg(i);
+        e.cashAmount = 100;
+        QVERIFY(db.addBrokerageEntry(e));
+      }
+    }
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+    auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(
+        bank ? QStringLiteral("bankEntries") : QStringLiteral("brokerageEntries"));
+    QVERIFY(table);
+    const int opening = table->property("openingRow").toInt();
+    QCOMPARE(opening, 0);
+    QVERIFY(table->item(opening, 0)->data(theme::kOpeningRole).toBool());
+    table->setCurrentCell(2, 0);
+
+    auto popupSeen = [&](const QPoint &pos) {
+      bool seen = false;
+      QTimer::singleShot(0, &w, [&] {
+        if (auto *popup = QApplication::activePopupWidget()) {
+          seen = true;
+          popup->close();
+        }
+      });
+      QTimer::singleShot(300, &w, [&] {
+        if (auto *popup = QApplication::activePopupWidget())
+          popup->close();
+      });
+      QContextMenuEvent event(QContextMenuEvent::Mouse, pos, table->viewport()->mapToGlobal(pos));
+      QCoreApplication::sendEvent(table->viewport(), &event);
+      qDebug() << "after send" << table->currentRow();
+      QTest::qWait(350);
+      qDebug() << "after wait" << table->currentRow();
+      return seen;
+    };
+
+    { const QPoint op = table->visualItemRect(table->item(opening, 1)).center(); auto *it = table->itemAt(op); qDebug() << "opening" << opening << op << "at" << (it ? it->row() : -1) << (it ? it->column() : -1) << table->currentRow() << table->viewport()->rect(); }
+    QVERIFY2(!popupSeen(table->visualItemRect(table->item(opening, 1)).center()), "menu opened on the opening-balance row");
+    QCOMPARE(table->currentRow(), opening); // the right-click still selects the row
+    const QRect last = table->visualItemRect(table->item(table->rowCount() - 1, 0));
+    const QPoint empty(last.center().x(), last.bottom() + 40);
+    QVERIFY(empty.y() < table->viewport()->height());
+    QVERIFY(!table->itemAt(empty));
+    QVERIFY2(!popupSeen(empty), "menu opened on empty space");
+    QCOMPARE(table->currentRow(), opening); // empty space leaves the selection alone
+    // Sanity: an entry row does open the menu.
+    QVERIFY(popupSeen(table->visualItemRect(table->item(1, 2)).center()));
+  }
+
+  void registerContextMenuScreenshot() {
+    const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
+    if (shots.isEmpty())
+      QSKIP("Set ZLEDGER_SCREENSHOT_DIR to save screenshots.");
+    QDir().mkpath(shots);
+    const auto original = theme::fontSize();
+    theme::setFontSize(theme::FontSize::Medium);
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 250000, 0, QDate(2026, 12, 31)});
+    struct Row { QDate date; const char *type; const char *number; const char *desc; Cents amount; };
+    const Row rows[] = {
+        {QDate(2027, 1, 4), "deposit", "", "Example payroll deposit", 185000},
+        {QDate(2027, 1, 5), "check", "1001", "Example landlord", -120000},
+        {QDate(2027, 1, 8), "debit", "", "Example grocery store", -8432},
+        {QDate(2027, 1, 12), "check", "1002", "Example electric utility", -14210},
+        {QDate(2027, 1, 15), "deposit", "", "Example refund", 4599},
+    };
+    for (const auto &r : rows) {
+      BankEntry e;
+      e.accountId = id;
+      e.date = r.date;
+      e.type = QLatin1String(r.type);
+      e.number = QLatin1String(r.number);
+      e.description = QLatin1String(r.desc);
+      e.amount = r.amount;
+      QVERIFY(db.addBankEntry(e));
+    }
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.resize(1200, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+    auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
+    QVERIFY(table);
+    QString failure;
+    QTimer::singleShot(0, &w, [&] {
+      auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+      if (!menu) {
+        failure = QStringLiteral("context menu did not open");
+        return;
+      }
+      QTest::qWait(80);
+      QImage image(w.size() * w.devicePixelRatioF(), QImage::Format_ARGB32_Premultiplied);
+      image.setDevicePixelRatio(w.devicePixelRatioF());
+      image.fill(Qt::transparent);
+      w.render(&image);
+      QPainter painter(&image);
+      painter.drawImage(QPointF(menu->mapToGlobal(QPoint(0, 0)) - w.mapToGlobal(QPoint(0, 0))), menu->grab().toImage());
+      painter.end();
+      if (!image.save(shots + QStringLiteral("/register-context-menu-medium.png")))
+        failure = QStringLiteral("could not save screenshot");
+      menu->close();
+    });
+    const QPoint pos = table->visualItemRect(table->item(3, 3)).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, table->viewport()->mapToGlobal(pos));
+    QCoreApplication::sendEvent(table->viewport(), &event);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    theme::setFontSize(original);
+  }
+
 
 };
 

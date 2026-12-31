@@ -1032,6 +1032,9 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
     t->horizontalHeaderItem(kMarkerColumn)->setToolTip(
         QStringLiteral("Blank: not cleared. c: cleared, not yet reconciled. R: reconciled."));
     connect(t, &QTableWidget::cellDoubleClicked, this, [this](int, int) { editEntry(); });
+    t->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(t, &QWidget::customContextMenuRequested, this,
+            [this, t](const QPoint &pos) { showRegisterContextMenu(t, pos); });
     layout->addWidget(t);
   } else {
     auto *t = readOnlyTable({QStringLiteral("Date"), QStringLiteral("Type"), QStringLiteral("Description"),
@@ -1069,6 +1072,9 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
       addOpeningRow(t, a, dates);
     }
     connect(t, &QTableWidget::cellDoubleClicked, this, [this](int, int) { editEntry(); });
+    t->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(t, &QWidget::customContextMenuRequested, this,
+            [this, t](const QPoint &pos) { showRegisterContextMenu(t, pos); });
     layout->addWidget(t);
 
     const auto holdings = positions(entriesFromOpening(a, entries));
@@ -1494,6 +1500,66 @@ void MainWindow::showAccountContextMenu(qint64 id, const QPoint &globalPos) {
     deleteAccountById(id);
 }
 
+// Right-click menu for a register row. Like the account context menus, it
+// selects the row under the cursor first. The opening-balance row is not an
+// entry (double-clicking it does nothing), and empty space has no row, so
+// neither shows a menu.
+void MainWindow::showRegisterContextMenu(QTableWidget *table, const QPoint &pos) {
+  qDebug() << "register ctx" << pos << (table ? table->objectName() : QString()) << currentEntryTable();
+  if (!table || currentEntryTable() != table)
+    return;
+  QTableWidgetItem *item = nullptr;
+  QPoint global = table->viewport()->mapToGlobal(pos);
+  if (pos.x() < 0 || pos.y() < 0) {
+    // Keyboard context menu (Menu key or Shift+F10): use the selected row.
+    item = table->currentItem();
+    if (item)
+      global = table->viewport()->mapToGlobal(table->visualItemRect(item).center());
+  } else {
+    item = table->itemAt(pos);
+  }
+  if (!item)
+    return;
+  const int row = item->row();
+  const auto *idItem = table->item(row, 0);
+  if (!idItem)
+    return;
+  table->setCurrentCell(row, item->column());
+  table->selectRow(row);
+  qDebug() << "  row" << row << "item" << item->row() << item->column() << "current" << table->currentRow() << "opening" << idItem->data(theme::kOpeningRole).toBool() << idItem->data(kEntryIdRole).toLongLong() << table->selectionModel()->selectedRows().size();
+  if (idItem->data(theme::kOpeningRole).toBool() || idItem->data(kEntryIdRole).toLongLong() == 0)
+    return;
+  const qint64 entryId = idItem->data(kEntryIdRole).toLongLong();
+
+  QMenu menu(this);
+  menu.setObjectName(QStringLiteral("registerContextMenu"));
+  auto *edit = menu.addAction(QStringLiteral("Edit Entry…"));
+  edit->setObjectName(QStringLiteral("contextEditEntryAction"));
+  auto *remove = menu.addAction(QStringLiteral("Delete Entry…"));
+  remove->setObjectName(QStringLiteral("contextDeleteEntryAction"));
+  auto *duplicate = menu.addAction(QStringLiteral("Duplicate Entry"));
+  duplicate->setObjectName(QStringLiteral("contextDuplicateEntryAction"));
+  QAction *chosen = menu.exec(global);
+  if (!chosen)
+    return;
+  // Clicking a menu item can move the table selection on some platforms, and
+  // the register may have been rebuilt while the menu was open. Act on the
+  // entry the menu was opened for, if it is still shown.
+  if (currentEntryTable() != table)
+    return;
+  const int chosenRow = registerRow(table, entryId);
+  if (chosenRow < 0)
+    return;
+  table->setCurrentCell(chosenRow, qMax(0, table->currentColumn()));
+  table->selectRow(chosenRow);
+  if (chosen == edit)
+    editEntry();
+  else if (chosen == remove)
+    deleteEntry();
+  else if (chosen == duplicate)
+    duplicateEntry();
+}
+
 void MainWindow::editAccount() { editAccountById(selectedAccount()); }
 
 void MainWindow::editAccountById(qint64 id) {
@@ -1727,6 +1793,77 @@ void MainWindow::editEntry() {
   showAccount(accountId);
   if (saved)
     revealEntry(accountId, entryId);
+}
+
+// Opens the New Entry dialog prefilled from the selected entry, dated today.
+// Nothing is saved until Save is pressed. Cleared and reconciled state is not
+// copied, and neither is the bank transfer link, which pairs this entry with
+// another account's entry. Brokerage entries copy their holding, shares,
+// price, cost basis, fees, and cash override.
+void MainWindow::duplicateEntry() {
+  const qint64 accountId = selectedAccount();
+  const auto account = m_db.account(accountId);
+  const qint64 entryId = selectedEntryId();
+  if (!account || entryId == 0 || m_pages->currentIndex() == 0)
+    return;
+  if (account->type == AccountType::Bank) {
+    auto found = findBankEntry(m_db, accountId, entryId);
+    if (!found)
+      return;
+    BankEntry copy = *found;
+    copy.id = 0;
+    copy.date = QDate::currentDate();
+    copy.cleared = false;
+    copy.reconciled = false;
+    copy.transferId.reset();
+    BankEntryDialog dialog(accountId, true, [this](BankEntry &entry, QString *error) {
+      const auto saved = m_db.addBankEntry(entry);
+      if (!saved) {
+        if (error)
+          *error = m_db.lastError();
+        return false;
+      }
+      entry.id = *saved;
+      refresh();
+      warnIfBeforeOpening(entry.accountId, entry.date);
+      revealEntry(entry.accountId, entry.id);
+      return true;
+    }, this);
+    dialog.setOpeningDate(account->openingDate);
+    dialog.setEntry(copy);
+    dialog.exec();
+  } else {
+    std::optional<BrokerageEntry> found;
+    for (const auto &e : m_db.brokerageEntries(accountId)) {
+      if (e.id == entryId)
+        found = e;
+    }
+    if (!found)
+      return;
+    BrokerageEntry copy = *found;
+    copy.id = 0;
+    copy.date = QDate::currentDate();
+    BrokerageEntryDialog dialog(accountId, true, [this](BrokerageEntry &entry, QString *error) {
+      const auto saved = m_db.addBrokerageEntry(entry);
+      if (!saved) {
+        if (error)
+          *error = m_db.lastError();
+        return false;
+      }
+      entry.id = *saved;
+      refresh();
+      warnIfBeforeOpening(entry.accountId, entry.date);
+      revealEntry(entry.accountId, entry.id);
+      return true;
+    }, this);
+    dialog.setOpeningDate(account->openingDate);
+    dialog.setEntry(copy);
+    connect(&dialog, &BrokerageEntryDialog::symbolEntered, this, &MainWindow::prefetchSymbol);
+    dialog.exec();
+    fetchSymbolsAsync(dialog.savedSymbols());
+  }
+  refresh();
+  showAccount(accountId);
 }
 
 void MainWindow::deleteEntry() {

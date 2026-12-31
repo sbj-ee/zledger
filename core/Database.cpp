@@ -428,8 +428,7 @@ bool Database::migrate() {
         "  sort_order INTEGER NOT NULL DEFAULT 0,"
         "  created_at INTEGER NOT NULL DEFAULT (unixepoch()),"
         "  opening_date TEXT)",
-        "INSERT INTO accounts_v6 (id, name, type, starting_balance_cents, sort_order, created_at, opening_date) "
-        "SELECT id, name, type, starting_balance_cents, sort_order, created_at, opening_date FROM accounts",
+        "INSERT INTO accounts_v6 (id, name, type, starting_balance_cents, sort_order, created_at, opening_date) SELECT id, name, type, starting_balance_cents, sort_order, created_at, opening_date FROM accounts",
         "DROP TABLE accounts",
         "ALTER TABLE accounts_v6 RENAME TO accounts",
     };

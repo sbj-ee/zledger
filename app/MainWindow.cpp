@@ -1065,7 +1065,7 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
     t->horizontalHeaderItem(5)->setToolTip(
         QStringLiteral("Blank: not cleared. c: cleared, not yet reconciled. R: reconciled."));
     t->horizontalHeaderItem(7)->setToolTip(
-        QStringLiteral("Amount owed after this entry. "Credit" means the card is overpaid."));
+        QStringLiteral("Amount owed after this entry. Credit means the card is overpaid."));
     connect(t, &QTableWidget::cellDoubleClicked, this, [this](int, int) { editEntry(); });
     t->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(t, &QWidget::customContextMenuRequested, this,

@@ -91,14 +91,52 @@ jobs:
 
       # cpack runs macdeployqt on the staged zledger.app (cmake/MacDeploy.cmake.in),
       # fixes install names and rpaths, ad-hoc signs it, and checks the bundle.
+      # Developer ID signing, when the repository secrets are present, replaces
+      # that ad-hoc signature after the DMG is built. See tools/macos_sign_notarize.sh.
+      - name: Check for Apple Developer ID secrets
+        id: apple
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: tools/macos_sign_notarize.sh detect
+
+      - name: Import the Developer ID certificate
+        if: steps.apple.outputs.notarize == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: tools/macos_sign_notarize.sh setup-keychain
+
       - name: Package .dmg (bundled, self-contained)
         run: |
           cd build
           cpack -G DragNDrop
 
+      # Replaces the ad-hoc signature inside-out, notarizes and staples the app
+      # and the DMG, and fails the release if signing, notarization, stapling,
+      # or Gatekeeper assessment fails. Skipped (ad-hoc DMG kept) when any
+      # Apple secret is missing.
+      - name: Developer ID sign and notarize the DMG
+        if: steps.apple.outputs.notarize == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: tools/macos_sign_notarize.sh notarize-dmg "build/zledger-${GITHUB_REF_NAME#v}-Darwin.dmg"
+
       - name: Check the DMG (size, bundle links, signature, smoke launch)
         run: scripts/release-asset-gate.sh --macos "build/zledger-${GITHUB_REF_NAME#v}-Darwin.dmg"
 
+      # After signing, notarization, and stapling, so the checksum covers the
+      # final DMG that is uploaded and later published.
       - name: Checksum
         run: |
           cd build
@@ -111,6 +149,10 @@ jobs:
             build/zledger-*-Darwin.dmg
             build/SHA256SUMS.macos
           if-no-files-found: error
+
+      - name: Remove the temporary signing keychain and key files
+        if: always()
+        run: tools/macos_sign_notarize.sh cleanup
 
 
   asset-gate:

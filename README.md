@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.9.0** — credit card accounts.
+**0.9.1** — macOS Developer ID signing and notarization.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -461,6 +461,72 @@ described in [Verifying releases](#verifying-releases), and open it.
 Drag `zledger.app` to Applications. The DMG includes Qt and libsodium and
 requires a Mac with Apple Silicon running macOS 14 or later. There is no Intel
 macOS build.
+
+When the release was built with the Apple Developer ID secrets, the DMG and
+`zledger.app` are signed with a Developer ID certificate and notarized by
+Apple, so the app opens normally. Releases built without those secrets are
+ad-hoc signed and not notarized. For such a build, macOS says it cannot verify
+the app. Right-click `zledger.app` and choose **Open**, then confirm, or remove
+the quarantine attribute:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/zledger.app
+```
+
+### Apple Developer ID signing (maintainers)
+
+The release workflow signs and notarizes the macOS DMG only when all six
+repository secrets below are set. They are repository secrets, not environment
+secrets. If any one is missing, the workflow keeps the ad-hoc signed DMG,
+prints a warning that the DMG is not notarized, and the release still
+succeeds. Once all six are present, a signing, notarization, stapling, or
+Gatekeeper check failure fails the release. Pull request CI always builds an
+ad-hoc DMG.
+
+| Secret | Format |
+| --- | --- |
+| `MACOS_CERT_P12_BASE64` | Base64 of a Developer ID Application certificate and its private key, exported as a `.p12` file |
+| `MACOS_CERT_PASSWORD` | The password chosen when exporting that `.p12` file |
+| `APPLE_TEAM_ID` | The 10-character Apple Developer Team ID |
+| `ASC_KEY_ID` | The App Store Connect API key ID |
+| `ASC_ISSUER_ID` | The App Store Connect issuer ID (a UUID) |
+| `ASC_KEY_P8_BASE64` | Base64 of the downloaded `AuthKey_XXXX.p8` file |
+
+To create them:
+
+1. In the Apple Developer account, create a **Developer ID Application**
+   certificate if you do not already have one, and install it in the login
+   keychain.
+2. In Keychain Access, open **login**, select **My Certificates**, expand the
+   Developer ID Application certificate so its private key is included, and
+   export it as a `.p12` file with a password. That password is
+   `MACOS_CERT_PASSWORD`.
+3. Encode the `.p12` file and copy the result:
+
+   ```sh
+   base64 -i cert.p12 | pbcopy
+   ```
+
+   Save it as `MACOS_CERT_P12_BASE64`.
+4. The Team ID is shown under Membership details in the Apple Developer
+   account. Save it as `APPLE_TEAM_ID`.
+5. In App Store Connect, open **Users and Access > Integrations > App Store
+   Connect API**, and create a key with the **Developer** role. Download the
+   `AuthKey_XXXX.p8` file. Apple lets you download it only once. The key ID is
+   `ASC_KEY_ID`, and the issuer ID on that page is `ASC_ISSUER_ID`.
+6. Encode the `.p8` file and save it as `ASC_KEY_P8_BASE64`:
+
+   ```sh
+   base64 -i AuthKey_XXXX.p8 | pbcopy
+   ```
+
+The workflow imports the certificate into a temporary keychain, signs the
+bundled libraries, Qt plugins, frameworks, and the app inside-out with the
+hardened runtime, signs the DMG, submits the app and the DMG to Apple's notary
+service, staples the tickets, and checks the result with `stapler` and
+`spctl` before publishing. It then deletes the temporary keychain and the
+decoded key files. The minisign signature on `SHA256SUMS` is unchanged, and
+the checksums are computed after stapling, so they match the published DMG.
 
 ## Continuous integration
 

@@ -1048,7 +1048,7 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
       t->setItem(i, 5, markerItem(e));
       QString notes = e.notes;
       if (!e.number.isEmpty())
-        notes = e.number + (notes.isEmpty() ? QString() : QStringLiteral(" ") + notes);
+        notes = QStringLiteral("#") + e.number + (notes.isEmpty() ? QString() : QStringLiteral(" ") + notes);
       if (e.transferId)
         notes += (notes.isEmpty() ? QString() : QStringLiteral(" ")) + QStringLiteral("[transfer %1]").arg(*e.transferId);
       t->setItem(i, 6, ro(notes));
@@ -1072,6 +1072,7 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
             [this, t](const QPoint &pos) { showRegisterContextMenu(t, pos); });
     layout->addWidget(t);
   } else if (bank) {
+    auto *t = readOnlyTable({QStringLiteral("Date"), QStringLiteral("Type"), QStringLiteral("Number"),
                              QStringLiteral("Description"), QStringLiteral("Amount"), QStringLiteral("C"),
                              QStringLiteral("Category"), QStringLiteral("Notes"),
                              QStringLiteral("Balance")},

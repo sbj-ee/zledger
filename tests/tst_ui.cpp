@@ -254,6 +254,36 @@ QPushButton *button(QDialog *dialog, const QString &text) {
 }
 } // namespace registertest
 
+namespace cardtest {
+QTableWidget *table(MainWindow &w) {
+  return w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("creditCardEntries"));
+}
+
+bool hasLabel(QWidget *w, const QString &text) {
+  for (auto *label : w->findChildren<QLabel *>())
+    if (label->text() == text)
+      return true;
+  return false;
+}
+
+QString tableText(QTableWidget *t) {
+  QStringList out;
+  for (int r = 0; t && r < t->rowCount(); ++r)
+    out << t->item(r, 2)->text();
+  return out.join(QLatin1Char('\n'));
+}
+
+void shoot(QWidget *w, const QString &name, QString &failure) {
+  const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
+  if (shots.isEmpty())
+    return;
+  QDir().mkpath(shots);
+  scrolltest::settle();
+  if (!w->grab().save(shots + QLatin1Char('/') + name))
+    failure = QStringLiteral("could not save ") + name;
+}
+} // namespace cardtest
+
 class TstUi : public QObject {
   Q_OBJECT
 private slots:
@@ -4246,6 +4276,370 @@ private slots:
     QCoreApplication::sendEvent(table->viewport(), &event);
     QVERIFY2(failure.isEmpty(), qPrintable(failure));
     theme::setFontSize(original);
+  }
+
+  // ---- 0.9.0 credit card accounts ----
+  void creditCardNewAndEditAccount() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const qint64 bank = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2026, 12, 31)});
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+    QString failure;
+    QTimer::singleShot(0, &w, [&] {
+      auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!d || d->objectName() != QLatin1String("accountDialog")) {
+        failure = QStringLiteral("new account dialog did not open");
+        if (d)
+          d->reject();
+        return;
+      }
+      auto *type = d->findChild<QComboBox *>(QStringLiteral("accountType"));
+      QStringList types;
+      for (int i = 0; i < type->count(); ++i)
+        types << type->itemText(i);
+      if (types != QStringList{QStringLiteral("Bank"), QStringLiteral("Brokerage"), QStringLiteral("Credit Card")})
+        failure = QStringLiteral("unexpected account types: ") + types.join(QLatin1Char(','));
+      type->setCurrentIndex(type->findText(QStringLiteral("Credit Card")));
+      auto *balance = d->findChild<QLineEdit *>(QStringLiteral("startingBalance"));
+      if (!cardtest::hasLabel(d, QStringLiteral("Amount owed:")))
+        failure = QStringLiteral("credit card balance is not labeled Amount owed");
+      d->findChild<QLineEdit *>(QStringLiteral("accountName"))->setText(QStringLiteral("Example Card"));
+      balance->setText(QStringLiteral("1234.56"));
+      d->findChild<QDateEdit *>(QStringLiteral("openingDate"))->setDate(QDate(2026, 12, 31));
+      cardtest::shoot(d, QStringLiteral("new-account-credit-card.png"), failure);
+      d->findChild<QPushButton *>(QStringLiteral("saveButton"))->click();
+      if (d->isVisible()) {
+        failure = QStringLiteral("new account was not saved");
+        d->reject();
+      }
+    });
+    w.newAccount();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(db.accounts().size(), 2);
+    const Account card = db.accounts().at(1);
+    QCOMPARE(card.type, AccountType::CreditCard);
+    QCOMPARE(card.startingBalance, 123456);
+    QCOMPARE(card.openingDate, QDate(2026, 12, 31));
+    QCOMPARE(db.account(bank)->type, AccountType::Bank);
+    auto *table = cardtest::table(w);
+    QVERIFY(table);
+    QCOMPARE(table->rowCount(), 1);
+    QCOMPARE(table->item(0, 7)->text(), QStringLiteral("Owed $1,234.56"));
+
+    // Edit an empty card: it stays a card, and can be changed while empty.
+    auto editAccount = [&](bool expectLocked, const QString &newType) {
+      QTimer::singleShot(0, &w, [&, expectLocked, newType] {
+        auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!d) {
+          failure = QStringLiteral("edit account dialog did not open");
+          return;
+        }
+        auto *type = d->findChild<QComboBox *>(QStringLiteral("accountType"));
+        if (type->currentText() != QLatin1String("Credit Card"))
+          failure = QStringLiteral("edit dialog shows ") + type->currentText();
+        if (type->isEnabled() == expectLocked)
+          failure = QStringLiteral("unexpected account type lock");
+        if (!newType.isEmpty())
+          type->setCurrentIndex(type->findText(newType));
+        d->findChild<QPushButton *>(QStringLiteral("saveButton"))->click();
+      });
+      w.showAccount(card.id);
+      w.editAccount();
+    };
+    editAccount(false, QString());
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(db.account(card.id)->type, AccountType::CreditCard);
+
+    BankEntry e;
+    e.accountId = card.id;
+    e.date = QDate(2027, 1, 2);
+    e.type = QStringLiteral("charge");
+    e.amount = 100;
+    QVERIFY(db.addBankEntry(e));
+    w.refresh();
+    editAccount(true, QString());
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(db.account(card.id)->type, AccountType::CreditCard);
+  }
+
+  void creditCardRegisterAndActions() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const QDate opening(2026, 12, 31);
+    const qint64 bank = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 250000, 0, opening});
+    const qint64 card = *db.addAccount({0, QStringLiteral("Example Card"), AccountType::CreditCard, 100000, 0, opening});
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.resize(1440, 800);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(card);
+    scrolltest::settle();
+    QVERIFY(w.findChild<QAction *>(QStringLiteral("reconcileAction"))->isEnabled());
+    QVERIFY(!w.findChild<QAction *>(QStringLiteral("holdingsAction"))->isEnabled());
+
+    QString failure;
+    struct Row { int day; const char *kind; const char *amount; const char *description; const char *transfer; };
+    const Row rows[] = {
+        {3, "Charge", "245.10", "Example grocery store", ""},
+        {5, "Payment", "500.00", "Payment from checking", "1"},
+        {7, "Refund", "20.54", "Example returned item", ""},
+        {9, "Fee/Interest", "10.00", "Example monthly fee", ""},
+    };
+    for (const Row &r : rows) {
+      QTimer::singleShot(0, &w, [&, r] {
+        auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!d || d->objectName() != QLatin1String("creditCardEntryDialog")) {
+          failure = QStringLiteral("credit card entry dialog did not open");
+          if (d)
+            d->reject();
+          return;
+        }
+        auto *kind = d->findChild<QComboBox *>(QStringLiteral("entryKind"));
+        auto *amount = d->findChild<QLineEdit *>(QStringLiteral("entryAmount"));
+        kind->setCurrentIndex(kind->findText(QString::fromLatin1(r.kind)));
+        d->findChild<QDateEdit *>(QStringLiteral("entryDate"))->setDate(QDate(2027, 1, r.day));
+        d->findChild<QLineEdit *>(QStringLiteral("entryDescription"))->setText(QString::fromLatin1(r.description));
+        d->findChild<QLineEdit *>(QStringLiteral("entryTransfer"))->setText(QString::fromLatin1(r.transfer));
+        // Negative amounts are refused: the type decides the direction.
+        const auto before = db.bankEntries(card).size();
+        amount->setText(QStringLiteral("-1.00"));
+        d->findChild<QPushButton *>(QStringLiteral("saveButton"))->click();
+        if (db.bankEntries(card).size() != before)
+          failure = QStringLiteral("negative card amount was saved");
+        amount->setText(QString::fromLatin1(r.amount));
+        d->findChild<QPushButton *>(QStringLiteral("saveButton"))->click();
+        if (db.bankEntries(card).size() != before + 1)
+          failure = QStringLiteral("card entry was not saved");
+        d->reject();
+      });
+      w.newEntry();
+      QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    }
+
+    BankEntry pay;
+    pay.accountId = bank;
+    pay.date = QDate(2027, 1, 5);
+    pay.description = QStringLiteral("Payment to Example Card");
+    pay.amount = -50000;
+    pay.transferId = 1;
+    QVERIFY(db.addBankEntry(pay));
+
+    auto entries = db.bankEntries(card);
+    QCOMPARE(entries.size(), 4);
+    QCOMPARE(entries.at(0).amount, 24510);
+    QCOMPARE(entries.at(1).amount, -50000);
+    QCOMPARE(entries.at(2).amount, -2054);
+    QCOMPARE(entries.at(3).amount, 1000);
+    QCOMPARE(entries.at(3).type, QStringLiteral("fee"));
+    QVERIFY(db.setBankEntryFlags(entries.at(0).id, true, true));
+    QVERIFY(db.setBankEntryCleared(entries.at(1).id, true));
+
+    w.refresh();
+    w.showAccount(card);
+    scrolltest::settle();
+    auto *t = cardtest::table(w);
+    QVERIFY(t);
+    QStringList headers;
+    for (int c = 0; c < t->columnCount(); ++c)
+      headers << t->horizontalHeaderItem(c)->text();
+    QCOMPARE(headers, (QStringList{QStringLiteral("Date"), QStringLiteral("Type"), QStringLiteral("Payee/Description"),
+                                   QStringLiteral("Charge"), QStringLiteral("Payment/Credit"), QStringLiteral("C"),
+                                   QStringLiteral("Notes"), QStringLiteral("Balance Owed")}));
+    QCOMPARE(t->rowCount(), 5);
+    QCOMPARE(t->item(0, 1)->text(), QStringLiteral("Opening balance owed, 2026-12-31"));
+    QCOMPARE(t->item(0, 7)->text(), QStringLiteral("Owed $1,000.00"));
+    QCOMPARE(t->item(1, 1)->text(), QStringLiteral("Charge"));
+    QCOMPARE(t->item(1, 3)->text(), QStringLiteral("$245.10"));
+    QVERIFY(t->item(1, 4)->text().isEmpty());
+    QCOMPARE(t->item(1, 5)->text(), QStringLiteral("R"));
+    QCOMPARE(t->item(2, 4)->text(), QStringLiteral("$500.00"));
+    QVERIFY(t->item(2, 3)->text().isEmpty());
+    QCOMPARE(t->item(2, 5)->text(), QStringLiteral("c"));
+    QVERIFY(t->item(2, 6)->text().contains(QStringLiteral("[transfer 1]")));
+    QCOMPARE(t->item(3, 4)->text(), QStringLiteral("$20.54"));
+    QCOMPARE(t->item(4, 1)->text(), QStringLiteral("Fee/Interest"));
+    QCOMPARE(t->item(4, 3)->text(), QStringLiteral("$10.00"));
+    QCOMPARE(t->item(4, 7)->text(), QStringLiteral("Owed $734.56"));
+    const QString header = w.pages()->currentWidget()->findChild<QLabel *>(QStringLiteral("accountHeader"))->text();
+    QVERIFY2(header.contains(QStringLiteral("Credit Card account")), qPrintable(header));
+    QVERIFY2(header.contains(QStringLiteral("Opening balance owed: $1,000.00")), qPrintable(header));
+    t->clearSelection();
+    cardtest::shoot(&w, QStringLiteral("credit-card-register.png"), failure);
+
+    w.showSummary();
+    scrolltest::settle();
+    auto *summary = w.summaryTable();
+    QCOMPARE(summary->rowCount(), 4);
+    QCOMPARE(summary->item(0, 2)->text(), QStringLiteral("$2,000.00"));
+    QCOMPARE(summary->item(1, 1)->text(), QStringLiteral("Credit Card"));
+    QCOMPARE(summary->item(1, 2)->text(), QStringLiteral("Owed $734.56"));
+    QCOMPARE(summary->item(2, 0)->text(), QStringLiteral("Assets (bank and brokerage)"));
+    QCOMPARE(summary->item(2, 2)->text(), QStringLiteral("$2,000.00"));
+    QCOMPARE(summary->item(3, 0)->text(), QStringLiteral("Liabilities (credit cards)"));
+    QCOMPARE(summary->item(3, 2)->text(), QStringLiteral("Owed $734.56"));
+    QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Net worth = $1,265.44"));
+    cardtest::shoot(&w, QStringLiteral("summary-liabilities.png"), failure);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+
+    // Right-click menu: Edit, Duplicate, History, Delete.
+    w.showAccount(card);
+    scrolltest::settle();
+    const qint64 refund = entries.at(2).id;
+    QString menuItems;
+    auto context = [&](qint64 entryId, const QString &action, const std::function<void(QWidget *)> &handle) {
+      auto *table = cardtest::table(w);
+      int row = -1;
+      for (int r = 0; r < table->rowCount(); ++r)
+        if (table->item(r, 0)->data(Qt::UserRole + 10).toLongLong() == entryId)
+          row = r;
+      if (row < 0) {
+        failure = QStringLiteral("entry row not found");
+        return;
+      }
+      QTimer::singleShot(0, &w, [&, action, handle] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (!menu) {
+          failure = QStringLiteral("context menu did not open");
+          return;
+        }
+        QStringList items;
+        for (QAction *a : menu->actions())
+          if (!a->isSeparator())
+            items << a->text();
+        menuItems = items.join(QLatin1Char('|'));
+        auto *chosen = menu->findChild<QAction *>(action);
+        if (!chosen) {
+          failure = QStringLiteral("context menu action missing: ") + action;
+          menu->close();
+          return;
+        }
+        QTimer::singleShot(0, &w, [&, handle] {
+          QWidget *d = QApplication::activeModalWidget();
+          if (!d) {
+            failure = QStringLiteral("dialog did not open after context menu");
+            return;
+          }
+          handle(d);
+        });
+        chosen->trigger();
+      });
+      table->scrollToItem(table->item(row, 2));
+      registertest::sendRightClick(table, table->visualItemRect(table->item(row, 2)).center());
+      QTest::qWait(30);
+    };
+
+    context(refund, QStringLiteral("registerEditEntry"), [&](QWidget *d) {
+      auto *amount = d->findChild<QLineEdit *>(QStringLiteral("entryAmount"));
+      if (!amount) {
+        failure = QStringLiteral("edit dialog did not open");
+      } else {
+        if (amount->text() != QLatin1String("20.54"))
+          failure = QStringLiteral("edit amount is ") + amount->text();
+        auto *kind = d->findChild<QComboBox *>(QStringLiteral("entryKind"));
+        if (kind->currentText() != QLatin1String("Refund"))
+          failure = QStringLiteral("edit kind is ") + kind->currentText();
+        amount->setText(QStringLiteral("25.54"));
+        d->findChild<QPushButton *>(QStringLiteral("saveButton"))->click();
+      }
+      if (d->isVisible())
+        static_cast<QDialog *>(d)->reject();
+    });
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(menuItems, QStringLiteral("Edit Entry…|Delete Entry…|Duplicate Entry|History…"));
+    QCOMPARE(db.bankEntry(refund)->amount, -2554);
+
+    QString history;
+    context(refund, QStringLiteral("registerHistory"), [&](QWidget *d) {
+      history = cardtest::tableText(d->findChild<QTableWidget *>(QStringLiteral("entryHistory")));
+      static_cast<QDialog *>(d)->reject();
+    });
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(history, QStringLiteral("Amount: $20.54 → $25.54"));
+
+    QString duplicateKind, duplicateAmount, duplicateTransfer;
+    context(entries.at(1).id, QStringLiteral("registerDuplicateEntry"), [&](QWidget *d) {
+      if (auto *kind = d->findChild<QComboBox *>(QStringLiteral("entryKind"))) {
+        duplicateKind = kind->currentText();
+        duplicateAmount = d->findChild<QLineEdit *>(QStringLiteral("entryAmount"))->text();
+        duplicateTransfer = d->findChild<QLineEdit *>(QStringLiteral("entryTransfer"))->text();
+      }
+      static_cast<QDialog *>(d)->reject();
+    });
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(duplicateKind, QStringLiteral("Payment"));
+    QCOMPARE(duplicateAmount, QStringLiteral("500.00"));
+    QVERIFY(duplicateTransfer.isEmpty());
+    QCOMPARE(db.bankEntries(card).size(), 4);
+
+    context(refund, QStringLiteral("registerDeleteEntry"), [&](QWidget *d) {
+      auto *box = qobject_cast<QMessageBox *>(d);
+      if (box && box->button(QMessageBox::Yes))
+        box->button(QMessageBox::Yes)->click();
+      else
+        static_cast<QDialog *>(d)->reject();
+    });
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QVERIFY(!db.bankEntry(refund));
+
+    QString deleted;
+    QTimer::singleShot(0, &w, [&] {
+      auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!d) {
+        failure = QStringLiteral("deleted entries did not open");
+        return;
+      }
+      auto *list = d->findChild<QTableWidget *>(QStringLiteral("deletedEntries"));
+      if (list && list->rowCount() == 1)
+        deleted = list->item(0, 1)->text() + QStringLiteral(" | ") + list->item(0, 2)->text();
+      d->reject();
+    });
+    w.showDeletedEntries();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(deleted, QStringLiteral("Example returned item | Refund $25.54"));
+
+    // Reconcile: the statement balance is the amount owed.
+    QTimer::singleShot(0, &w, [&] {
+      auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!d || d->objectName() != QLatin1String("reconcileDialog")) {
+        failure = QStringLiteral("reconcile dialog did not open");
+        if (d)
+          d->reject();
+        return;
+      }
+      if (!cardtest::hasLabel(d, QStringLiteral("Statement balance owed:")))
+        failure = QStringLiteral("reconcile dialog does not ask for the balance owed");
+      d->findChild<QDateEdit *>(QStringLiteral("reconcileStatementDate"))->setDate(QDate(2027, 1, 31));
+      auto *list = d->findChild<QTableWidget *>(QStringLiteral("reconcileEntries"));
+      for (int r = 0; r < list->rowCount(); ++r)
+        list->item(r, 0)->setCheckState(Qt::Checked);
+      // The first charge was marked reconciled by hand, and the rest are paid:
+      // 1000 + 245.10 - 500 + 10 = 755.10.
+      d->findChild<QLineEdit *>(QStringLiteral("reconcileStatementBalance"))->setText(QStringLiteral("755.10"));
+      auto *finish = d->findChild<QPushButton *>(QStringLiteral("reconcileFinish"));
+      if (!finish->isEnabled()) {
+        failure = QStringLiteral("card reconcile could not finish: ") +
+                  d->findChild<QLabel *>(QStringLiteral("reconcileStatus"))->text();
+        d->reject();
+        return;
+      }
+      finish->click();
+    });
+    w.showAccount(card);
+    w.reconcileAccount();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QVERIFY(db.lastReconcile(card));
+    QCOMPARE(db.lastReconcile(card)->endingBalance, 75510);
+    for (const auto &e : db.bankEntries(card))
+      QVERIFY(e.reconciled);
+    // Reconciling the card does not reconcile the checking side of the payment.
+    QVERIFY(!db.bankEntries(bank).first().reconciled);
   }
 
 };

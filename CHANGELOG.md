@@ -4,6 +4,22 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] — 2026-12-31
+
+### Added
+
+- Credit Card accounts, alongside Bank and Brokerage. The balance is the amount
+  owed: charges, fees, and interest increase it, and payments and refunds
+  decrease it. A payment from checking can be linked to the card payment with
+  the existing transfer link.
+- The Summary shows assets and credit card liabilities, and net worth subtracts
+  the liabilities.
+- Statement reconciliation, edit history, Deleted Entries, and the register
+  right-click menu for credit card entries.
+- Schema 6 allows credit card accounts. Before upgrading an existing ledger,
+  zledger saves an encrypted copy as `<ledger>.pre-schema-<old version>.bak`.
+  Existing bank and brokerage accounts are unchanged.
+
 ## [0.8.0] — 2026-12-30
 
 ### Added

@@ -9,7 +9,8 @@
 
 namespace zledger {
 
-// The numbers of one bank reconcile, all integer cents.
+// The numbers of one bank or credit card reconcile, all integer cents.
+// For a credit card every balance is an amount owed.
 struct ReconcileStatus {
   std::optional<ReconcileRecord> last; // latest finished reconcile, if any
   Cents startingBalance = 0;           // last reconciled ending balance, or the opening balance

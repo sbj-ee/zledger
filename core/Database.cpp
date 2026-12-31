@@ -28,8 +28,7 @@ Account readAccount(const QSqlQuery &q) {
   Account a;
   a.id = q.value(0).toLongLong();
   a.name = q.value(1).toString();
-  a.type = q.value(2).toString() == QLatin1String("brokerage") ? AccountType::Brokerage
-                                                                : AccountType::Bank;
+  a.type = accountTypeFromName(q.value(2).toString());
   a.startingBalance = q.value(3).toLongLong();
   a.sortOrder = q.value(4).toInt();
   a.openingDate = QDate::fromString(q.value(5).toString(), Qt::ISODate);
@@ -222,21 +221,35 @@ bool Database::migrate() {
   if (version == kSchemaVersion)
     return true;
 
+  // Schema 6 rebuilds the accounts table to allow the credit_card type. With
+  // foreign keys on, dropping the old table would cascade-delete its entries,
+  // and the pragma cannot change inside a transaction, so turn them off first.
+  const bool rebuildAccounts = version < 6;
+  if (rebuildAccounts && !exec(QStringLiteral("PRAGMA foreign_keys = OFF")))
+    return false;
+  const auto restoreForeignKeys = [this, rebuildAccounts] {
+    if (rebuildAccounts)
+      exec(QStringLiteral("PRAGMA foreign_keys = ON"));
+  };
+
   if (!m_db.transaction()) {
     setError(m_db.lastError().text());
+    restoreForeignKeys();
     return false;
   }
   if (version < 1) {
     for (const char *sql : kSchemaV1) {
       if (!exec(QString::fromLatin1(sql))) {
         m_db.rollback();
+        restoreForeignKeys();
         return false;
       }
     }
   }
   if (version < 2) {
-    auto rollback = [this](const QString &error) {
+    auto rollback = [this, &restoreForeignKeys](const QString &error) {
       m_db.rollback();
+      restoreForeignKeys();
       setError(error);
       return false;
     };
@@ -254,6 +267,7 @@ bool Database::migrate() {
     }
     if (!hasColumn && !exec(QStringLiteral("ALTER TABLE accounts ADD COLUMN opening_date TEXT"))) {
       m_db.rollback();
+      restoreForeignKeys();
       return false;
     }
 
@@ -313,6 +327,7 @@ bool Database::migrate() {
     for (const char *sql : kSchemaV3) {
       if (!exec(QString::fromLatin1(sql))) {
         m_db.rollback();
+        restoreForeignKeys();
         return false;
       }
     }
@@ -333,6 +348,7 @@ bool Database::migrate() {
     for (const char *sql : kSchemaV4) {
       if (!exec(QString::fromLatin1(sql))) {
         m_db.rollback();
+        restoreForeignKeys();
         return false;
       }
     }
@@ -342,6 +358,7 @@ bool Database::migrate() {
       if (!info.exec(QStringLiteral("PRAGMA table_info(brokerage_entries)"))) {
         setError(info.lastError().text());
         m_db.rollback();
+        restoreForeignKeys();
         return false;
       }
       while (info.next())
@@ -351,6 +368,7 @@ bool Database::migrate() {
     if (!hasColumn &&
         !exec(QStringLiteral("ALTER TABLE brokerage_entries ADD COLUMN security_id INTEGER REFERENCES securities(id)"))) {
       m_db.rollback();
+      restoreForeignKeys();
       return false;
     }
     // One automatic holding per distinct symbol already used. Existing
@@ -364,6 +382,7 @@ bool Database::migrate() {
             "WHERE symbol <> '' AND security_id IS NULL")) ||
         !exec(QStringLiteral("CREATE INDEX IF NOT EXISTS brokerage_entries_security ON brokerage_entries(security_id)"))) {
       m_db.rollback();
+      restoreForeignKeys();
       return false;
     }
   }
@@ -390,6 +409,45 @@ bool Database::migrate() {
     for (const char *sql : kSchemaV5) {
       if (!exec(QString::fromLatin1(sql))) {
         m_db.rollback();
+        restoreForeignKeys();
+        return false;
+      }
+    }
+  }
+  if (version < 6) {
+    // Schema 6: accounts may be credit cards. SQLite cannot change a CHECK
+    // constraint, so rebuild the accounts table with the wider list. Rows,
+    // ids and sort order are copied unchanged; existing accounts stay as
+    // they are.
+    const char *const kSchemaV6[] = {
+        "CREATE TABLE accounts_v6 ("
+        "  id INTEGER PRIMARY KEY,"
+        "  name TEXT NOT NULL,"
+        "  type TEXT NOT NULL CHECK (type IN ('bank', 'brokerage', 'credit_card')),"
+        "  starting_balance_cents INTEGER NOT NULL DEFAULT 0,"
+        "  sort_order INTEGER NOT NULL DEFAULT 0,"
+        "  created_at INTEGER NOT NULL DEFAULT (unixepoch()),"
+        "  opening_date TEXT)",
+        "INSERT INTO accounts_v6 (id, name, type, starting_balance_cents, sort_order, created_at, opening_date) SELECT id, name, type, starting_balance_cents, sort_order, created_at, opening_date FROM accounts",
+        "DROP TABLE accounts",
+        "ALTER TABLE accounts_v6 RENAME TO accounts",
+    };
+    for (const char *sql : kSchemaV6) {
+      if (!exec(QString::fromLatin1(sql))) {
+        m_db.rollback();
+        restoreForeignKeys();
+        return false;
+      }
+    }
+    {
+      QSqlQuery check(m_db);
+      const bool ok = check.exec(QStringLiteral("PRAGMA foreign_key_check"));
+      const bool broken = ok && check.next();
+      check.finish();
+      if (!ok || broken) {
+        m_db.rollback();
+        restoreForeignKeys();
+        setError(QStringLiteral("foreign key check failed after the schema 6 migration"));
         return false;
       }
     }
@@ -397,8 +455,10 @@ bool Database::migrate() {
   if (!exec(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion)) || !m_db.commit()) {
     setError(m_db.lastError().text());
     m_db.rollback();
+    restoreForeignKeys();
     return false;
   }
+  restoreForeignKeys();
   return true;
 }
 
@@ -1308,13 +1368,22 @@ std::optional<BrokerageEntry> Database::brokerageEntry(qint64 id) {
 bool Database::recordEntryHistory(EntryKind kind, qint64 entryId, qint64 accountId, const QString &changeType,
                                   const QJsonObject &snapshot) {
   QString accountName;
+  QString accountType;
   {
     QSqlQuery a(m_db);
-    a.prepare(QStringLiteral("SELECT name FROM accounts WHERE id = ?"));
+    a.prepare(QStringLiteral("SELECT name, type FROM accounts WHERE id = ?"));
     a.addBindValue(accountId);
-    if (a.exec() && a.next())
+    if (a.exec() && a.next()) {
       accountName = a.value(0).toString();
+      accountType = a.value(1).toString();
+    }
   }
+  QJsonObject stored = snapshot;
+  // Credit card entries share the bank_entries table, so their history rows
+  // have entry_kind 'bank'. Record the account type so History and Deleted
+  // Entries can show the card entry kind and the charge or payment side.
+  if (kind == EntryKind::Bank && accountType == QLatin1String("credit_card"))
+    stored.insert(QStringLiteral("account_type"), accountType);
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("INSERT INTO entry_history (entry_id, account_id, account_name, entry_kind, change_type, "
                            "changed_at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)"));
@@ -1324,7 +1393,7 @@ bool Database::recordEntryHistory(EntryKind kind, qint64 entryId, qint64 account
   q.addBindValue(historyKindName(kind));
   q.addBindValue(changeType);
   q.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
-  q.addBindValue(QString::fromUtf8(QJsonDocument(snapshot).toJson(QJsonDocument::Compact)));
+  q.addBindValue(QString::fromUtf8(QJsonDocument(stored).toJson(QJsonDocument::Compact)));
   if (!q.exec()) {
     setError(q.lastError().text());
     return false;

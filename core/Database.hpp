@@ -20,7 +20,7 @@ namespace zledger {
 // authenticated ciphertext on disk. open(":memory:") is for transient use.
 class Database {
 public:
-  static constexpr int kSchemaVersion = 5;
+  static constexpr int kSchemaVersion = 6;
 
   Database();
   ~Database();
@@ -75,7 +75,8 @@ public:
   bool moveAccount(qint64 id, int direction);
 
   // Updates name, type and starting balance. sort_order is unchanged.
-  // Changing the type is refused while the account has entries.
+  // Changing the type is refused while the account has entries (this also
+  // covers changing to or from Credit Card).
   bool updateAccount(const Account &a);
   // Deletes an account only when it has no entries. Returns false and sets
   // lastError() when entries remain or the account does not exist.

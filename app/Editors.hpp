@@ -27,9 +27,11 @@ public:
   void setAccount(const Account &account);
   // When the account has entries, the type cannot be changed.
   void setTypeLocked(int entries);
+
   Account account() const { return m_account; }
 
 private:
+  void updateBalanceLabel();
   void tryAccept();
   void showError(const QString &message);
 
@@ -37,6 +39,7 @@ private:
   QLineEdit *m_name = nullptr;
   QComboBox *m_type = nullptr;
   QLineEdit *m_balance = nullptr;
+  QLabel *m_balanceLabel = nullptr;
   QDateEdit *m_openingDate = nullptr;
   QLabel *m_error = nullptr;
   QLabel *m_typeNote = nullptr;
@@ -48,7 +51,8 @@ class BankEntryDialog : public QDialog {
 public:
   using SaveFn = std::function<bool(BankEntry &entry, QString *error)>;
 
-  BankEntryDialog(qint64 accountId, bool adding, SaveFn save, QWidget *parent = nullptr);
+  BankEntryDialog(qint64 accountId, bool adding, SaveFn save, QWidget *parent = nullptr,
+                  bool creditCard = false);
   void setOpeningDate(QDate date) { m_openingDate = date; }
   void setEntry(const BankEntry &entry);
   BankEntry entry() const { return m_entry; }
@@ -66,11 +70,13 @@ private:
   qint64 m_accountId = 0;
   QDate m_openingDate;
   bool m_adding = true;
+  bool m_creditCard = false;
   SaveFn m_save;
   BankEntry m_entry;
   int m_savedCount = 0;
   QDateEdit *m_date = nullptr;
   QLineEdit *m_type = nullptr;
+  QComboBox *m_kind = nullptr; // credit card entry kind
   QLineEdit *m_number = nullptr;
   QLineEdit *m_description = nullptr;
   QLineEdit *m_amount = nullptr;

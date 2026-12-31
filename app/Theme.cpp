@@ -366,7 +366,13 @@ void stepFontSize(int steps) {
 
 QColor ink(Cents amount) { return amount < 0 ? kRed : kBlack; }
 
-QColor accountAccent(bool bank) { return QColor(bank ? QStringLiteral("#52748c") : QStringLiteral("#5d7d50")); }
+QColor accountAccent(bool bank) { return accountAccent(bank ? AccountType::Bank : AccountType::Brokerage); }
+
+QColor accountAccent(AccountType type) {
+  if (type == AccountType::CreditCard)
+    return QColor(QStringLiteral("#9a6a3a"));
+  return QColor(type == AccountType::Bank ? QStringLiteral("#52748c") : QStringLiteral("#5d7d50"));
+}
 
 QFont font() {
   QFont f(resolvedFamily());
@@ -399,7 +405,7 @@ QPalette palette() {
 QString styleSheet() {
   QString css = QStringLiteral(R"(
 QMainWindow, QDialog, QStackedWidget, QSplitter,
-QWidget#summaryPage, QWidget#bankPage, QWidget#brokeragePage {
+QWidget#summaryPage, QWidget#bankPage, QWidget#brokeragePage, QWidget#creditCardPage {
   background-color: @paper;
 }
 QWidget { color: @ink; font-family: "@font"; font-size: @basefont@; }
@@ -458,6 +464,10 @@ QWidget#accountHeaderBar[accountType="bank"] {
 QWidget#accountHeaderBar[accountType="brokerage"] {
   background-color: @brokerage;
   border-left: 6px solid #5d7d50;
+}
+QWidget#accountHeaderBar[accountType="credit_card"] {
+  background-color: @creditcard;
+  border-left: 6px solid #9a6a3a;
 }
 QGroupBox#securitySettings {
   border: 1px solid @rule;
@@ -542,6 +552,7 @@ QToolTip { background-color: #fbf6e8; color: @ink; border: 1px solid #a89570; }
   css.replace(QStringLiteral("@margin"), kMargin.name());
   css.replace(QStringLiteral("@bank"), QLatin1String(kBankColor));
   css.replace(QStringLiteral("@brokerage"), QLatin1String(kBrokerageColor));
+  css.replace(QStringLiteral("@creditcard"), QLatin1String(kCreditCardColor));
   css.replace(QStringLiteral("@font"), resolvedFamily());
   return css;
 }
@@ -718,7 +729,8 @@ void LedgerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
     painter->setPen(preOpening ? kRed : amount.isValid() ? ink(amount.toLongLong()) : kBlack);
     const auto *view = qobject_cast<QWidget *>(parent());
     const bool compact = view && (view->objectName() == QLatin1String("bankEntries") ||
-                                  view->objectName() == QLatin1String("brokerageEntries"));
+                                  view->objectName() == QLatin1String("brokerageEntries") ||
+                                  view->objectName() == QLatin1String("creditCardEntries"));
     const int pad = compact ? px(5) : px(8);
     const QRect textRect = r.adjusted(pad, 0, -pad, 0);
     if (index.data(kPreOpeningMarkerRole).toBool()) {

@@ -23,6 +23,24 @@ QTableWidgetItem *ro(const QString &text, Qt::Alignment align = Qt::AlignLeft | 
   return item;
 }
 
+// Sizes each column to its widest cell, leaving one column to stretch.
+void fitColumns(QTableWidget *table, int stretch) {
+  const QFontMetrics fm(table->font());
+  const int padding = 2 * theme::scaled(8) + 8;
+  for (int c = 0; c < table->columnCount(); ++c) {
+    if (c == stretch)
+      continue;
+    int width = fm.horizontalAdvance(table->horizontalHeaderItem(c)->text());
+    for (int r = 0; r < table->rowCount(); ++r) {
+      const QString text = table->item(r, c) ? table->item(r, c)->text() : QString();
+      for (const QString &line : text.split(QLatin1Char('\n')))
+        width = qMax(width, fm.horizontalAdvance(line));
+    }
+    table->setColumnWidth(c, width + padding);
+  }
+  table->horizontalHeader()->setSectionResizeMode(stretch, QHeaderView::Stretch);
+}
+
 QTableWidget *listTable(const QStringList &headers, QWidget *parent) {
   auto *t = theme::createTable(headers, parent);
   t->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -140,7 +158,11 @@ void fillHistory(QTableWidget *table, EntryKind kind, const QVector<EntryHistory
     table->setItem(out, 2, ro(lines.join(QLatin1Char('\n')), Qt::AlignLeft | Qt::AlignTop));
     ++out;
   }
-  table->resizeRowsToContents();
+  const int lineHeight = table->verticalHeader()->defaultSectionSize();
+  for (int r = 0; r < table->rowCount(); ++r) {
+    const int lines = table->item(r, 2)->text().count(QLatin1Char('\n')) + 1;
+    table->setRowHeight(r, lines * lineHeight + (lines > 1 ? theme::scaled(4) : 0));
+  }
 }
 
 void historyDialog(QWidget *parent, EntryKind kind, const QString &title, const QVector<EntryHistoryRecord> &rows,
@@ -169,8 +191,17 @@ void historyDialog(QWidget *parent, EntryKind kind, const QString &title, const 
   auto *box = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
   QObject::connect(box, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
   layout->addWidget(box);
-  table->resizeColumnsToContents();
-  dialog.resize(theme::scaled(680), theme::scaled(420));
+  fitColumns(table, 2);
+  // Size the dialog first so the stretched Details column has its final
+  // width before row heights are measured for wrapped text.
+  dialog.resize(theme::scaled(900), theme::scaled(420));
+  layout->activate();
+  const int lineHeight = table->verticalHeader()->defaultSectionSize();
+  for (int r = 0; r < table->rowCount(); ++r) {
+    const int lines = table->item(r, 2)->text().count(QLatin1Char('\n')) + 1;
+    table->setRowHeight(r, lines * lineHeight + (lines > 1 ? theme::scaled(4) : 0));
+  }
+  dialog.resize(theme::scaled(900), theme::scaled(420));
   dialog.exec();
 }
 
@@ -289,8 +320,8 @@ void showDeletedEntries(QWidget *parent, Database &db, qint64 accountId) {
   layout->addWidget(box);
   if (!rows.isEmpty())
     table->setCurrentCell(0, 0);
-  table->resizeColumnsToContents();
-  dialog.resize(theme::scaled(640), theme::scaled(380));
+  fitColumns(table, 1);
+  dialog.resize(theme::scaled(720), theme::scaled(380));
   dialog.exec();
 }
 

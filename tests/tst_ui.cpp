@@ -2922,7 +2922,7 @@ private slots:
     {
       Database db;
       QVERIFY2(db.unlockEncrypted(path, password), qPrintable(db.lastError()));
-      QCOMPARE(db.schemaVersion(), 4);
+      QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
       QCOMPARE(readAll(backup), original);
       QVERIFY(!readAll(backup).contains("SQLite format 3"));
       QVERIFY(!readAll(backup).contains("ACME"));
@@ -3394,9 +3394,11 @@ private slots:
     QVERIFY2(failure.isEmpty(), qPrintable(failure));
     QCOMPARE(menuName, QStringLiteral("registerContextMenu"));
     QCOMPARE(items, (QStringList{QStringLiteral("Edit Entry…"), QStringLiteral("Delete Entry…"),
-                                 QStringLiteral("Duplicate Entry")}));
+                                 QStringLiteral("Duplicate Entry"), QString(),
+                                 QStringLiteral("History…")}));
     QCOMPARE(names, (QStringList{QStringLiteral("registerEditEntry"), QStringLiteral("registerDeleteEntry"),
-                                 QStringLiteral("registerDuplicateEntry")}));
+                                 QStringLiteral("registerDuplicateEntry"),
+                                 QString(), QStringLiteral("registerHistory")}));
     QCOMPARE(rowWhileOpen, 3);
     QCOMPARE(table->currentRow(), 3);
   }
@@ -3947,6 +3949,304 @@ private slots:
     theme::setFontSize(original);
   }
 
+
+
+  // ---- 0.8.0 entry edit history ----
+  void entryHistoryMenusAndDialogs() {
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 100000, 0, QDate(2026, 12, 31)});
+    BankEntry e;
+    e.accountId = id;
+    e.date = QDate(2027, 1, 5);
+    e.description = QStringLiteral("Example landlord");
+    e.amount = -120000;
+    const qint64 eid = *db.addBankEntry(e);
+    BankEntry edited = *db.bankEntry(eid);
+    edited.amount = -120055;
+    edited.description = QStringLiteral("Example landlord rent");
+    QVERIFY(db.updateBankEntry(edited));
+    edited = *db.bankEntry(eid);
+    edited.notes = QStringLiteral("Example note");
+    QVERIFY(db.updateBankEntry(edited));
+    BankEntry gone;
+    gone.accountId = id;
+    gone.date = QDate(2027, 1, 8);
+    gone.description = QStringLiteral("Example grocery store");
+    gone.amount = -8432;
+    const qint64 gid = *db.addBankEntry(gone);
+    QVERIFY(db.deleteBankEntry(gid));
+
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+    scrolltest::settle();
+
+    auto *menuHistory = w.findChild<QAction *>(QStringLiteral("entryHistoryAction"));
+    QVERIFY(menuHistory);
+    QCOMPARE(menuHistory->text(), QStringLiteral("&History…"));
+    auto *deletedAction = w.findChild<QAction *>(QStringLiteral("deletedEntriesAction"));
+    QVERIFY(deletedAction);
+    QCOMPARE(deletedAction->text(), QStringLiteral("&Deleted Entries…"));
+    QVERIFY(deletedAction->isEnabled());
+
+    auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
+    QVERIFY(table);
+    int row = -1;
+    for (int r = 0; r < table->rowCount(); ++r)
+      if (table->item(r, 0)->data(Qt::UserRole + 10).toLongLong() == eid)
+        row = r;
+    QVERIFY(row >= 0);
+    table->setCurrentCell(row, 0);
+    QVERIFY(menuHistory->isEnabled());
+
+    // Entry > History…
+    QString failure;
+    QStringList lines;
+    QString note;
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog || dialog->objectName() != QLatin1String("entryHistoryDialog")) {
+        failure = QStringLiteral("history dialog did not open");
+        if (dialog)
+          dialog->reject();
+        return;
+      }
+      auto *h = dialog->findChild<QTableWidget *>(QStringLiteral("entryHistory"));
+      note = dialog->findChild<QLabel *>(QStringLiteral("entryHistoryNote"))->text();
+      for (int r = 0; h && r < h->rowCount(); ++r)
+        lines << h->item(r, 1)->text() + QStringLiteral(" | ") + h->item(r, 2)->text();
+      dialog->accept();
+    });
+    menuHistory->trigger();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(lines.size(), 2);
+    QCOMPARE(lines.at(0), QStringLiteral("Edited | Notes: (blank) → Example note"));
+    QCOMPARE(lines.at(1), QStringLiteral("Edited | Description: Example landlord → Example landlord rent\n"
+                                         "Amount: -$1,200.00 → -$1,200.55"));
+    QVERIFY(note.startsWith(QStringLiteral("2 recorded changes")));
+
+    // Right-click menu > History…
+    lines.clear();
+    QTimer::singleShot(0, &w, [&] {
+      auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+      auto *chosen = menu ? menu->findChild<QAction *>(QStringLiteral("registerHistory")) : nullptr;
+      if (!chosen) {
+        failure = QStringLiteral("context menu has no History…");
+        if (menu)
+          menu->close();
+        return;
+      }
+      QTimer::singleShot(0, &w, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != QLatin1String("entryHistoryDialog")) {
+          failure = QStringLiteral("history dialog did not open from the context menu");
+          if (dialog)
+            dialog->reject();
+          return;
+        }
+        auto *h = dialog->findChild<QTableWidget *>(QStringLiteral("entryHistory"));
+        for (int r = 0; h && r < h->rowCount(); ++r)
+          lines << h->item(r, 2)->text();
+        dialog->accept();
+      });
+      chosen->trigger();
+    });
+    const QPoint pos = table->visualItemRect(table->item(row, 2)).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, table->viewport()->mapToGlobal(pos));
+    QCoreApplication::sendEvent(table->viewport(), &event);
+    QTest::qWait(50);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(lines.size(), 2);
+
+    // An entry created before any change: "No changes recorded".
+    BankEntry fresh;
+    fresh.accountId = id;
+    fresh.date = QDate(2027, 1, 9);
+    fresh.description = QStringLiteral("Example refund");
+    fresh.amount = 4599;
+    const qint64 fid = *db.addBankEntry(fresh);
+    w.refresh();
+    w.showAccount(id);
+    scrolltest::settle();
+    table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
+    bool foundFresh = false;
+    for (int r = 0; r < table->rowCount(); ++r)
+      if (table->item(r, 0)->data(Qt::UserRole + 10).toLongLong() == fid) {
+        table->setCurrentCell(r, 0);
+        foundFresh = true;
+      }
+    QVERIFY(foundFresh);
+    note.clear();
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog) {
+        failure = QStringLiteral("history dialog did not open");
+        return;
+      }
+      note = dialog->findChild<QLabel *>(QStringLiteral("entryHistoryNote"))->text();
+      QCOMPARE(dialog->findChild<QTableWidget *>(QStringLiteral("entryHistory"))->rowCount(), 0);
+      dialog->accept();
+    });
+    menuHistory->trigger();
+    QCOMPARE(note, QStringLiteral("No changes recorded."));
+
+    // Account > Deleted Entries…
+    QStringList deletedRow;
+    QStringList deletedHistory;
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog || dialog->objectName() != QLatin1String("deletedEntriesDialog")) {
+        failure = QStringLiteral("deleted entries dialog did not open");
+        if (dialog)
+          dialog->reject();
+        return;
+      }
+      auto *d = dialog->findChild<QTableWidget *>(QStringLiteral("deletedEntries"));
+      if (!d || d->rowCount() != 1) {
+        failure = QStringLiteral("deleted entries list is wrong");
+        dialog->reject();
+        return;
+      }
+      for (int c = 0; c < 3; ++c)
+        deletedRow << d->item(0, c)->text();
+      QVERIFY(!d->item(0, 3)->text().isEmpty());
+      auto *button = dialog->findChild<QPushButton *>(QStringLiteral("deletedEntryHistoryButton"));
+      QTimer::singleShot(0, &w, [&] {
+        auto *hd = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!hd || hd->objectName() != QLatin1String("entryHistoryDialog")) {
+          failure = QStringLiteral("deleted entry history did not open");
+          if (hd && hd != dialog)
+            hd->reject();
+          return;
+        }
+        auto *h = hd->findChild<QTableWidget *>(QStringLiteral("entryHistory"));
+        for (int r = 0; h && r < h->rowCount(); ++r)
+          deletedHistory << h->item(r, 1)->text() + QStringLiteral(" | ") + h->item(r, 2)->text();
+        hd->accept();
+      });
+      button->click();
+      dialog->accept();
+    });
+    deletedAction->trigger();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    QCOMPARE(deletedRow, (QStringList{QStringLiteral("2027-01-08"), QStringLiteral("Example grocery store"),
+                                      QStringLiteral("-$84.32")}));
+    QCOMPARE(deletedHistory.size(), 1);
+    QVERIFY(deletedHistory.first().startsWith(QStringLiteral("Deleted | Date: 2027-01-08\n")));
+    QVERIFY(deletedHistory.first().contains(QStringLiteral("Amount: -$84.32")));
+    // Balances ignore the deleted entry and its history.
+    QCOMPARE(bankBalance(*db.account(id), db.bankEntries(id)), 100000 - 120055 + 4599);
+  }
+
+
+  void entryHistoryScreenshots() {
+    const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
+    if (shots.isEmpty())
+      QSKIP("Set ZLEDGER_SCREENSHOT_DIR to save screenshots.");
+    QDir().mkpath(shots);
+    const auto original = theme::fontSize();
+    theme::setFontSize(theme::FontSize::Medium);
+    Database db;
+    QVERIFY(db.open(QStringLiteral(":memory:")));
+    const auto id = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 250000, 0, QDate(2026, 12, 31)});
+    struct Row { QDate date; const char *type; const char *number; const char *desc; Cents amount; };
+    const Row rows[] = {
+        {QDate(2027, 1, 4), "deposit", "", "Example payroll deposit", 185000},
+        {QDate(2027, 1, 5), "check", "1001", "Example landlord", -120000},
+        {QDate(2027, 1, 8), "debit", "", "Example grocery store", -8432},
+        {QDate(2027, 1, 12), "check", "1002", "Example electric utility", -14210},
+        {QDate(2027, 1, 15), "deposit", "", "Example refund", 4599},
+    };
+    QVector<qint64> ids;
+    for (const auto &r : rows) {
+      BankEntry e;
+      e.accountId = id;
+      e.date = r.date;
+      e.type = QLatin1String(r.type);
+      e.number = QLatin1String(r.number);
+      e.description = QLatin1String(r.desc);
+      e.amount = r.amount;
+      ids << *db.addBankEntry(e);
+    }
+    BankEntry e = *db.bankEntry(ids[2]);
+    e.amount = -8342;
+    QVERIFY(db.updateBankEntry(e));
+    e = *db.bankEntry(ids[2]);
+    e.description = QStringLiteral("Example grocery market");
+    e.notes = QStringLiteral("Receipt checked");
+    QVERIFY(db.updateBankEntry(e));
+    QVERIFY(db.deleteBankEntry(ids[3]));
+    QVERIFY(db.deleteBankEntry(ids[4]));
+
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.resize(1200, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    w.showAccount(id);
+    scrolltest::settle();
+    auto *table = w.pages()->currentWidget()->findChild<QTableWidget *>(QStringLiteral("bankEntries"));
+    QVERIFY(table);
+    int row = -1;
+    for (int r = 0; r < table->rowCount(); ++r)
+      if (table->item(r, 0)->data(Qt::UserRole + 10).toLongLong() == ids[2])
+        row = r;
+    QVERIFY(row >= 0);
+    table->setCurrentCell(row, 0);
+
+    QString failure;
+    auto shootDialog = [&](const QString &name, const QString &objectName) {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog || dialog->objectName() != objectName) {
+        failure = QStringLiteral("dialog did not open: ") + objectName;
+        if (dialog)
+          dialog->reject();
+        return;
+      }
+      QTest::qWait(80);
+      if (!dialog->grab().save(shots + QStringLiteral("/") + name))
+        failure = QStringLiteral("could not save ") + name;
+      dialog->accept();
+    };
+    QTimer::singleShot(0, &w, [&] { shootDialog(QStringLiteral("entry-history-medium.png"), QStringLiteral("entryHistoryDialog")); });
+    w.findChild<QAction *>(QStringLiteral("entryHistoryAction"))->trigger();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+
+    QTimer::singleShot(0, &w, [&] {
+      shootDialog(QStringLiteral("deleted-entries-medium.png"), QStringLiteral("deletedEntriesDialog"));
+    });
+    w.findChild<QAction *>(QStringLiteral("deletedEntriesAction"))->trigger();
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+
+    QTimer::singleShot(0, &w, [&] {
+      auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+      if (!menu) {
+        failure = QStringLiteral("context menu did not open");
+        return;
+      }
+      QTest::qWait(80);
+      QImage image(w.size() * w.devicePixelRatioF(), QImage::Format_ARGB32_Premultiplied);
+      image.setDevicePixelRatio(w.devicePixelRatioF());
+      image.fill(Qt::transparent);
+      w.render(&image);
+      QPainter painter(&image);
+      painter.drawImage(QPointF(menu->mapToGlobal(QPoint(0, 0)) - w.mapToGlobal(QPoint(0, 0))), menu->grab().toImage());
+      painter.end();
+      if (!image.save(shots + QStringLiteral("/register-context-menu-history-medium.png")))
+        failure = QStringLiteral("could not save menu screenshot");
+      menu->close();
+    });
+    const QPoint pos = table->visualItemRect(table->item(row, 3)).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, table->viewport()->mapToGlobal(pos));
+    QCoreApplication::sendEvent(table->viewport(), &event);
+    QVERIFY2(failure.isEmpty(), qPrintable(failure));
+    theme::setFontSize(original);
+  }
 
 };
 

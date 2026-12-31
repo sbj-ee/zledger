@@ -428,6 +428,70 @@ private slots:
     checkNoPlaintext(dir.path());
   }
 
+
+  void entryHistoryMigrationKeepsEncryptedBackup() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("ledger.sqlite");
+    qint64 bank = 0;
+    qint64 eid = 0;
+    {
+      Database db;
+      create(db, path);
+      bank = *db.addAccount({0, QString::fromLatin1(kMarker), AccountType::Bank, 10000, 0, QDate(2026, 12, 31)});
+      BankEntry e;
+      e.accountId = bank;
+      e.date = QDate(2027, 1, 4);
+      e.description = QStringLiteral("Example entry");
+      e.amount = -2500;
+      eid = *db.addBankEntry(e);
+
+      // Turn the ledger back into a schema 4 ledger.
+      QSqlQuery q(db.db());
+      QVERIFY(q.exec(QStringLiteral("DROP TABLE entry_history")));
+      QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 4")));
+      q.finish();
+      QVERIFY(db.save(true));
+      db.close();
+    }
+    const QByteArray original = readAll(path);
+    const QString backup = path + QStringLiteral(".pre-schema-4.bak");
+    QVERIFY(!QFile::exists(backup));
+    {
+      Database db;
+      QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
+      QCOMPARE(db.schemaVersion(), 5);
+      QCOMPARE(readAll(backup), original);
+      QVERIFY(!readAll(backup).contains("SQLite format 3"));
+      const auto rows = db.bankEntries(bank);
+      QCOMPARE(rows.size(), 1);
+      QCOMPARE(rows.first().amount, -2500);
+      QVERIFY(db.liveEntryHistory(EntryKind::Bank, eid).isEmpty());
+      BankEntry edited = rows.first();
+      edited.amount = -2501;
+      QVERIFY(db.updateBankEntry(edited));
+      QVERIFY(db.deleteBankEntry(eid));
+      QCOMPARE(db.entryHistory(EntryKind::Bank, eid).size(), 2);
+      QVERIFY(db.save(true));
+      db.close();
+    }
+    checkNoPlaintext(dir.path());
+    {
+      // History survives closing and reopening the encrypted ledger.
+      Database db;
+      QVERIFY(db.unlockEncrypted(path, kPassword));
+      QCOMPARE(db.schemaVersion(), 5);
+      const auto h = db.entryHistory(EntryKind::Bank, eid);
+      QCOMPARE(h.size(), 2);
+      QVERIFY(!h.at(0).deleted);
+      QVERIFY(h.at(1).deleted);
+      QCOMPARE(h.at(1).snapshot.value(QStringLiteral("amount_cents")).toInteger(), -2501);
+      QCOMPARE(db.deletedEntries(bank).size(), 1);
+      QCOMPARE(readAll(backup), original);
+      QCOMPARE(QDir(dir.path()).entryList({QStringLiteral("*.bak")}, QDir::Files).size(), 1);
+    }
+    checkNoPlaintext(dir.path());
+  }
+
 };
 
 QTEST_GUILESS_MAIN(TstEncryption)

@@ -4376,7 +4376,7 @@ private slots:
     FakeQuoteProvider fake;
     QuoteService quotes(db, fake);
     MainWindow w(db, quotes);
-    w.resize(1200, 700);
+    w.resize(1440, 800);
     w.show();
     QVERIFY(QTest::qWaitForWindowExposed(&w));
     w.showAccount(card);
@@ -4469,7 +4469,7 @@ private slots:
     QCOMPARE(t->item(4, 7)->text(), QStringLiteral("Owed $734.56"));
     const QString header = w.pages()->currentWidget()->findChild<QLabel *>(QStringLiteral("accountHeader"))->text();
     QVERIFY2(header.contains(QStringLiteral("Credit Card account")), qPrintable(header));
-    QVERIFY2(header.contains(QStringLiteral("Opening balance owed: Owed $1,000.00")), qPrintable(header));
+    QVERIFY2(header.contains(QStringLiteral("Opening balance owed: $1,000.00")), qPrintable(header));
     t->clearSelection();
     cardtest::shoot(&w, QStringLiteral("credit-card-register.png"), failure);
 

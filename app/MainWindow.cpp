@@ -1003,7 +1003,7 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
   layout->setContentsMargins(18, 14, 18, 14);
   auto *header = new QLabel(QStringLiteral("<h2>%1</h2><p>%2 account &nbsp; %5: %3 &nbsp; Opening balance date: %4</p>")
                                 .arg(a.name.toHtmlEscaped(), accountTypeLabel(a.type),
-                                     card ? formatOwed(a.startingBalance).toHtmlEscaped()
+                                     card ? (a.startingBalance > 0 ? formatCents(a.startingBalance) : formatOwed(a.startingBalance)).toHtmlEscaped()
                                           : theme::amountHtml(a.startingBalance),
                                      a.openingDate.toString(Qt::ISODate),
                                      card ? QStringLiteral("Opening balance owed") : QStringLiteral("Starting balance")),
@@ -1215,11 +1215,12 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
   }
   auto *note = new QLabel(QStringLiteral("Ctrl+N or Insert adds an entry. Double-click an entry to edit it."), page);
   note->setObjectName(QStringLiteral("accountNote"));
-  if (card)
+  if (card) {
+    note->setWordWrap(true);
     note->setText(QStringLiteral("Ctrl+N or Insert adds an entry. Double-click an entry to edit it. "
                                  "Charge and Fee/Interest increase the balance owed; Payment and Refund decrease it. "
                                  "C: blank = not cleared, c = cleared, R = reconciled."));
-  else if (bank)
+  } else if (bank)
     note->setText(QStringLiteral("Ctrl+N or Insert adds an entry. Double-click an entry to edit it. "
                                  "C: blank = not cleared, c = cleared, R = reconciled."));
   layout->addWidget(note);

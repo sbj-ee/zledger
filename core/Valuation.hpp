@@ -38,12 +38,18 @@ struct AccountValue {
 
 struct Summary {
   QVector<AccountValue> accounts;
+  // Net worth: bank and brokerage values, minus credit card amounts owed.
   Cents total = 0;
+  Cents assets = 0;      // bank and brokerage values
+  Cents liabilities = 0; // credit card amounts owed (positive when owed)
+  bool hasCreditCards = false;
   bool stale = false;
   bool incomplete = false;
 };
 
 // Bank balance = starting balance + sum of entry amounts.
+// Credit card amount owed = opening amount owed + sum of entry amounts
+// (charges, fees and interest positive; payments and refunds negative).
 Cents bankBalance(const Account &a, const QVector<BankEntry> &entries);
 // Proposal: computed running balance after each entry, in entry order.
 QVector<Cents> runningBalances(const Account &a, const QVector<BankEntry> &entries);

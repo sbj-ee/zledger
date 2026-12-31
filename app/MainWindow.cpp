@@ -103,6 +103,13 @@ QTableWidgetItem *money(Cents amount) {
   return item;
 }
 
+// Credit card balances are amounts owed, shown as "Owed $1,234.56".
+QTableWidgetItem *owed(Cents amount) {
+  auto *item = ro(formatOwed(amount), Qt::AlignRight | Qt::AlignVCenter);
+  item->setData(theme::kAmountRole, amount);
+  return item;
+}
+
 QTableWidgetItem *markerItem(const BankEntry &e) {
   auto *item = ro(e.reconciled ? QStringLiteral("R") : e.cleared ? QStringLiteral("c") : QString(),
                   Qt::AlignCenter);
@@ -129,7 +136,8 @@ const char *const kBeforeOpening = "before opening date, not in balance";
 // Adds the fixed opening row and marks entries dated before it. Entries are
 // ordered by date, so earlier entries appear above the opening row.
 void addOpeningRow(QTableWidget *t, const Account &a, const QVector<QDate> &dates) {
-  const bool bank = a.type == AccountType::Bank;
+  const bool card = isCreditCard(a.type);
+  const bool bank = a.type == AccountType::Bank || card;
   const QString before = QString::fromLatin1(kBeforeOpening);
   int openingRow = -1;
   for (int i = 0; i < dates.size(); ++i) {
@@ -138,8 +146,9 @@ void addOpeningRow(QTableWidget *t, const Account &a, const QVector<QDate> &date
       auto *description = t->item(i, descriptionColumn);
       // Keep the original description; the delegate draws a short marker before it.
       description->setData(theme::kPreOpeningMarkerRole, true);
-      delete t->takeItem(i, bank ? 8 : 10);
-      t->setItem(i, bank ? 8 : 10, ro(QStringLiteral("—"), Qt::AlignRight | Qt::AlignVCenter));
+      const int preBalance = card ? 7 : bank ? 8 : 10;
+      delete t->takeItem(i, preBalance);
+      t->setItem(i, preBalance, ro(QStringLiteral("—"), Qt::AlignRight | Qt::AlignVCenter));
       const QString tip = QStringLiteral("Dated before the opening balance on %1: %2. "
                                          "The opening balance already includes this entry.")
                               .arg(a.openingDate.toString(Qt::ISODate), before);
@@ -170,22 +179,30 @@ void addOpeningRow(QTableWidget *t, const Account &a, const QVector<QDate> &date
   t->item(openingRow, 0)->setText(date);
   // Span the columns before the amount so the full opening label is visible
   // without widening the register.
-  const int span = bank ? 3 : 4;
-  t->item(openingRow, 1)->setText(text);
+  const int span = card ? 2 : bank ? 3 : 4;
+  if (card && !date.isEmpty())
+    t->item(openingRow, 1)->setText(QStringLiteral("Opening balance owed, %1").arg(date));
+  else if (card)
+    t->item(openingRow, 1)->setText(QStringLiteral("Opening balance owed"));
+  else
+    t->item(openingRow, 1)->setText(text);
   t->setSpan(openingRow, 1, 1, span);
-  const int amountColumn = bank ? 4 : 8;
-  delete t->takeItem(openingRow, amountColumn);
-  t->setItem(openingRow, amountColumn, money(a.startingBalance));
-  const int balanceColumn = bank ? 8 : 10;
+  if (!card) {
+    const int amountColumn = bank ? 4 : 8;
+    delete t->takeItem(openingRow, amountColumn);
+    t->setItem(openingRow, amountColumn, money(a.startingBalance));
+  }
+  const int balanceColumn = card ? 7 : bank ? 8 : 10;
   delete t->takeItem(openingRow, balanceColumn);
-  t->setItem(openingRow, balanceColumn, money(a.startingBalance));
+  t->setItem(openingRow, balanceColumn, card ? owed(a.startingBalance) : money(a.startingBalance));
   for (int c = 0; c < t->columnCount(); ++c) {
     auto *item = t->item(openingRow, c);
     QFont f = theme::font();
     f.setBold(true);
     item->setFont(f);
     item->setData(theme::kOpeningRole, true);
-    item->setToolTip(a.type == AccountType::Bank
+    item->setToolTip(card ? QStringLiteral("Opening balance owed. Running balances owed start from this amount.")
+                     : a.type == AccountType::Bank
                          ? QStringLiteral("Opening balance. Running balances start from this amount.")
                          : QStringLiteral("Opening cash balance. Cash and holdings are calculated from this date onward."));
   }
@@ -975,16 +992,21 @@ QWidget *MainWindow::buildSummaryPage() {
 }
 
 QWidget *MainWindow::buildAccountPage(const Account &a) {
-  const bool bank = a.type == AccountType::Bank;
+  const bool card = isCreditCard(a.type);
+  const bool bank = a.type == AccountType::Bank || card;
   auto *page = new QWidget(this);
-  page->setObjectName(bank ? QStringLiteral("bankPage") : QStringLiteral("brokeragePage"));
+  page->setObjectName(card ? QStringLiteral("creditCardPage")
+                           : bank ? QStringLiteral("bankPage") : QStringLiteral("brokeragePage"));
   page->setProperty("accountId", a.id);
   page->setAutoFillBackground(true);
   auto *layout = new QVBoxLayout(page);
   layout->setContentsMargins(18, 14, 18, 14);
-  auto *header = new QLabel(QStringLiteral("<h2>%1</h2><p>%2 account &nbsp; Starting balance: %3 &nbsp; Opening balance date: %4</p>")
-                                .arg(a.name.toHtmlEscaped(), bank ? QStringLiteral("Bank") : QStringLiteral("Brokerage"),
-                                     theme::amountHtml(a.startingBalance), a.openingDate.toString(Qt::ISODate)),
+  auto *header = new QLabel(QStringLiteral("<h2>%1</h2><p>%2 account &nbsp; %5: %3 &nbsp; Opening balance date: %4</p>")
+                                .arg(a.name.toHtmlEscaped(), accountTypeLabel(a.type),
+                                     card ? formatOwed(a.startingBalance).toHtmlEscaped()
+                                          : theme::amountHtml(a.startingBalance),
+                                     a.openingDate.toString(Qt::ISODate),
+                                     card ? QStringLiteral("Opening balance owed") : QStringLiteral("Starting balance")),
                             page);
   header->setObjectName(QStringLiteral("accountHeader"));
   header->setProperty("accountType", accountTypeName(a.type));
@@ -1004,8 +1026,52 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
   connect(editButton, &QPushButton::clicked, this, [this, accountId] { editAccountById(accountId); });
   layout->addWidget(headerBar);
 
-  if (bank) {
-    auto *t = readOnlyTable({QStringLiteral("Date"), QStringLiteral("Type"), QStringLiteral("Number"),
+  if (card) {
+    auto *t = readOnlyTable({QStringLiteral("Date"), QStringLiteral("Type"), QStringLiteral("Payee/Description"),
+                             QStringLiteral("Charge"), QStringLiteral("Payment/Credit"), QStringLiteral("C"),
+                             QStringLiteral("Notes"), QStringLiteral("Balance Owed")},
+                            page);
+    t->setObjectName(QStringLiteral("creditCardEntries"));
+    const auto entries = m_db.bankEntries(a.id);
+    const auto running = runningBalances(a, entries);
+    for (int i = 0; i < entries.size(); ++i) {
+      const auto &e = entries.at(i);
+      t->insertRow(i);
+      t->setItem(i, 0, ro(e.date.toString(Qt::ISODate)));
+      t->item(i, 0)->setData(kEntryIdRole, e.id);
+      t->setItem(i, 1, ro(creditCardKindLabel(e.type)));
+      t->setItem(i, 2, ro(e.description));
+      // The stored amount is the change in the amount owed: positive amounts
+      // are charges, negative amounts are payments and credits.
+      t->setItem(i, 3, e.amount > 0 ? money(e.amount) : ro(QString()));
+      t->setItem(i, 4, e.amount < 0 ? money(-e.amount) : ro(QString()));
+      t->setItem(i, 5, markerItem(e));
+      QString notes = e.notes;
+      if (!e.number.isEmpty())
+        notes = e.number + (notes.isEmpty() ? QString() : QStringLiteral(" ") + notes);
+      if (e.transferId)
+        notes += (notes.isEmpty() ? QString() : QStringLiteral(" ")) + QStringLiteral("[transfer %1]").arg(*e.transferId);
+      t->setItem(i, 6, ro(notes));
+      t->setItem(i, 7, owed(running.at(i)));
+    }
+    {
+      QVector<QDate> dates;
+      for (const auto &e : entries)
+        dates << e.date;
+      addOpeningRow(t, a, dates);
+    }
+    t->horizontalHeaderItem(3)->setToolTip(QStringLiteral("Charges, fees and interest: these increase the amount owed."));
+    t->horizontalHeaderItem(4)->setToolTip(QStringLiteral("Payments and refunds: these decrease the amount owed."));
+    t->horizontalHeaderItem(5)->setToolTip(
+        QStringLiteral("Blank: not cleared. c: cleared, not yet reconciled. R: reconciled."));
+    t->horizontalHeaderItem(7)->setToolTip(
+        QStringLiteral("Amount owed after this entry. "Credit" means the card is overpaid."));
+    connect(t, &QTableWidget::cellDoubleClicked, this, [this](int, int) { editEntry(); });
+    t->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(t, &QWidget::customContextMenuRequested, this,
+            [this, t](const QPoint &pos) { showRegisterContextMenu(t, pos); });
+    layout->addWidget(t);
+  } else if (bank) {
                              QStringLiteral("Description"), QStringLiteral("Amount"), QStringLiteral("C"),
                              QStringLiteral("Category"), QStringLiteral("Notes"),
                              QStringLiteral("Balance")},
@@ -1144,11 +1210,15 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
     }
   }
   for (auto *table : page->findChildren<QTableWidget *>()) {
-    theme::fitRegisterColumns(table, bank ? 3 : 2);
+    theme::fitRegisterColumns(table, card ? 2 : bank ? 3 : 2);
   }
   auto *note = new QLabel(QStringLiteral("Ctrl+N or Insert adds an entry. Double-click an entry to edit it."), page);
   note->setObjectName(QStringLiteral("accountNote"));
-  if (bank)
+  if (card)
+    note->setText(QStringLiteral("Ctrl+N or Insert adds an entry. Double-click an entry to edit it. "
+                                 "Charge and Fee/Interest increase the balance owed; Payment and Refund decrease it. "
+                                 "C: blank = not cleared, c = cleared, R = reconciled."));
+  else if (bank)
     note->setText(QStringLiteral("Ctrl+N or Insert adds an entry. Double-click an entry to edit it. "
                                  "C: blank = not cleared, c = cleared, R = reconciled."));
   layout->addWidget(note);
@@ -1177,22 +1247,49 @@ void MainWindow::refresh() {
   const Summary s = valuator.summary(now);
   int row = 0;
   for (const AccountValue &v : s.accounts) {
+    const bool card = isCreditCard(v.account.type);
     const bool bank = v.account.type == AccountType::Bank;
     m_summaryTable->insertRow(row);
     auto *accountItem = ro(v.account.name);
     accountItem->setData(kAccountIdRole, v.account.id);
     m_summaryTable->setItem(row, 0, accountItem);
-    m_summaryTable->setItem(row, 1, ro(bank ? QStringLiteral("Bank") : QStringLiteral("Brokerage")));
-    m_summaryTable->setItem(row, 2, money(v.value));
-    m_summaryTable->item(row, 0)->setData(theme::kAccentRole, theme::accountAccent(bank));
-    m_summaryTable->item(row, 1)->setBackground(QColor(QLatin1String(bank ? kBankColor : kBrokerageColor)));
+    m_summaryTable->setItem(row, 1, ro(accountTypeLabel(v.account.type)));
+    if (card) {
+      // A liability: show the amount owed in words, not as a negative number.
+      auto *value = ro(formatOwed(v.value), Qt::AlignRight | Qt::AlignVCenter);
+      value->setToolTip(QStringLiteral("Amount owed on this credit card. It is subtracted in the net worth."));
+      m_summaryTable->setItem(row, 2, value);
+    } else {
+      m_summaryTable->setItem(row, 2, money(v.value));
+    }
+    m_summaryTable->item(row, 0)->setData(theme::kAccentRole, theme::accountAccent(v.account.type));
+    m_summaryTable->item(row, 1)->setBackground(QColor(QLatin1String(
+        card ? kCreditCardColor : bank ? kBankColor : kBrokerageColor)));
     ++row;
 
     QWidget *page = buildAccountPage(v.account);
     m_pages->addWidget(page);
     auto *item = new QListWidgetItem(v.account.name, m_sidebar);
     item->setData(Qt::UserRole, v.account.id);
-    item->setData(theme::kAccentRole, theme::accountAccent(bank));
+    item->setData(theme::kAccentRole, theme::accountAccent(v.account.type));
+  }
+  if (s.hasCreditCards) {
+    const auto addTotalRow = [&](const QString &label, QTableWidgetItem *value) {
+      m_summaryTable->insertRow(row);
+      auto *name = ro(label);
+      QFont f = theme::font();
+      f.setBold(true);
+      name->setFont(f);
+      value->setFont(f);
+      m_summaryTable->setItem(row, 0, name);
+      m_summaryTable->setItem(row, 1, ro(QString()));
+      m_summaryTable->setItem(row, 2, value);
+      ++row;
+    };
+    addTotalRow(QStringLiteral("Assets (bank and brokerage)"), money(s.assets));
+    auto *owedItem = ro(formatOwed(s.liabilities), Qt::AlignRight | Qt::AlignVCenter);
+    owedItem->setToolTip(QStringLiteral("Total owed on credit cards. It is subtracted from assets to give the net worth."));
+    addTotalRow(QStringLiteral("Liabilities (credit cards)"), owedItem);
   }
   m_sidebar->blockSignals(false);
   m_summaryTable->setColumnWidth(0, theme::scaled(240));
@@ -1200,7 +1297,8 @@ void MainWindow::refresh() {
   m_summaryTable->setColumnWidth(2, theme::scaled(180));
   m_emptyHint->setVisible(s.accounts.isEmpty());
 
-  QString total = QStringLiteral("Total = %1").arg(formatCents(s.total));
+  QString total = s.hasCreditCards ? QStringLiteral("Net worth = %1").arg(formatCents(s.total))
+                                   : QStringLiteral("Total = %1").arg(formatCents(s.total));
   if (s.incomplete)
     total += QStringLiteral("  (incomplete: a holding has no known price)");
   m_total->setText(total);

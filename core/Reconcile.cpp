@@ -45,8 +45,8 @@ ReconcileStatus reconcileStatus(const Account &account, const QVector<BankEntry>
     s.difference = s.statementBalance - s.clearedBalance;
   }
 
-  if (account.type != AccountType::Bank)
-    s.blockReason = QStringLiteral("Reconcile is available for bank accounts only.");
+  if (!usesBankEntries(account.type))
+    s.blockReason = QStringLiteral("Reconcile is available for bank and credit card accounts only.");
   else if (!statementDate.isValid())
     s.blockReason = QStringLiteral("Enter the statement date.");
   else if (account.openingDate.isValid() && statementDate < account.openingDate)

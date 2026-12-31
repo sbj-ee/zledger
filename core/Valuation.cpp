@@ -120,7 +120,8 @@ Cents brokerageCash(const Account &a, const QVector<BrokerageEntry> &entries) {
 AccountValue Valuator::valueAccount(const Account &a, const QDateTime &now) {
   AccountValue v;
   v.account = a;
-  if (a.type == AccountType::Bank) {
+  if (usesBankEntries(a.type)) {
+    // For a credit card, value is the amount owed.
     v.value = bankBalance(a, m_db.bankEntries(a.id));
     return v;
   }
@@ -168,7 +169,14 @@ Summary Valuator::summary(const QDateTime &now) {
   Summary s;
   for (const Account &a : m_db.accounts()) {
     AccountValue v = valueAccount(a, now);
-    s.total += v.value;
+    if (isCreditCard(v.account.type)) {
+      s.hasCreditCards = true;
+      s.liabilities += v.value;
+      s.total -= v.value;
+    } else {
+      s.assets += v.value;
+      s.total += v.value;
+    }
     s.stale = s.stale || v.stale;
     s.incomplete = s.incomplete || v.incomplete;
     s.accounts.append(v);

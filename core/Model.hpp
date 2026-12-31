@@ -6,14 +6,84 @@
 #include <QDateTime>
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 #include <optional>
 
 namespace zledger {
 
-enum class AccountType { Bank, Brokerage };
+enum class AccountType { Bank, Brokerage, CreditCard };
+
+// Credit card entries are stored in bank_entries (same cleared/reconciled
+// flags, transfer link and history). Their amount is the change in the amount
+// owed: charges, fees and interest are positive; payments and refunds are
+// negative.
 
 inline QString accountTypeName(AccountType t) {
-  return t == AccountType::Bank ? QStringLiteral("bank") : QStringLiteral("brokerage");
+  switch (t) {
+  case AccountType::Brokerage:
+    return QStringLiteral("brokerage");
+  case AccountType::CreditCard:
+    return QStringLiteral("credit_card");
+  case AccountType::Bank:
+    break;
+  }
+  return QStringLiteral("bank");
+}
+
+inline AccountType accountTypeFromName(const QString &name) {
+  if (name == QLatin1String("brokerage"))
+    return AccountType::Brokerage;
+  if (name == QLatin1String("credit_card"))
+    return AccountType::CreditCard;
+  return AccountType::Bank;
+}
+
+// Display name: "Bank", "Brokerage", "Credit Card".
+inline QString accountTypeLabel(AccountType t) {
+  switch (t) {
+  case AccountType::Brokerage:
+    return QStringLiteral("Brokerage");
+  case AccountType::CreditCard:
+    return QStringLiteral("Credit Card");
+  case AccountType::Bank:
+    break;
+  }
+  return QStringLiteral("Bank");
+}
+
+// Bank and credit card accounts keep their entries in bank_entries.
+inline bool usesBankEntries(AccountType t) { return t != AccountType::Brokerage; }
+inline bool isCreditCard(AccountType t) { return t == AccountType::CreditCard; }
+
+// Credit card entry kinds, stored in BankEntry::type.
+inline QStringList creditCardKinds() {
+  return {QStringLiteral("charge"), QStringLiteral("payment"), QStringLiteral("refund"), QStringLiteral("fee")};
+}
+inline bool isCreditCardKind(const QString &kind) { return creditCardKinds().contains(kind); }
+// Charges, fees and interest increase the amount owed; payments and refunds decrease it.
+inline bool creditCardKindIncreasesOwed(const QString &kind) {
+  return kind == QLatin1String("charge") || kind == QLatin1String("fee");
+}
+inline QString creditCardKindLabel(const QString &kind) {
+  if (kind == QLatin1String("charge"))
+    return QStringLiteral("Charge");
+  if (kind == QLatin1String("payment"))
+    return QStringLiteral("Payment");
+  if (kind == QLatin1String("refund"))
+    return QStringLiteral("Refund");
+  if (kind == QLatin1String("fee"))
+    return QStringLiteral("Fee/Interest");
+  return kind;
+}
+
+// "Owed $1,234.56" for a positive amount owed, "Credit $12.34" when the card
+// has been overpaid (negative amount owed), and "$0.00" when nothing is owed.
+inline QString formatOwed(Cents owed) {
+  if (owed > 0)
+    return QStringLiteral("Owed ") + formatCents(owed);
+  if (owed < 0)
+    return QStringLiteral("Credit ") + formatCents(-owed);
+  return formatCents(0);
 }
 
 struct Account {

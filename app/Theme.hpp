@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Model.hpp"
 #include "Money.hpp"
 
 #include <QColor>
@@ -17,6 +18,7 @@ namespace zledger {
 // Muted accent bands; the account pages themselves stay cream.
 inline constexpr const char *kBankColor = "#d9e1df";      // muted blue-gray
 inline constexpr const char *kBrokerageColor = "#dce2c8"; // muted sage
+inline constexpr const char *kCreditCardColor = "#ead9c4"; // muted tan
 
 namespace theme {
 
@@ -47,6 +49,7 @@ inline QString preOpeningMarker() { return QStringLiteral("Not in balance"); }
 
 QColor ink(Cents amount);
 QColor accountAccent(bool bank);
+QColor accountAccent(AccountType type);
 QFont font();
 QPalette palette();
 QString styleSheet();

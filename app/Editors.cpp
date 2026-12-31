@@ -90,6 +90,7 @@ AccountDialog::AccountDialog(QWidget *parent) : QDialog(parent) {
   m_type->setObjectName(QStringLiteral("accountType"));
   m_type->addItem(QStringLiteral("Bank"), static_cast<int>(AccountType::Bank));
   m_type->addItem(QStringLiteral("Brokerage"), static_cast<int>(AccountType::Brokerage));
+  m_type->addItem(QStringLiteral("Credit Card"), static_cast<int>(AccountType::CreditCard));
   m_balance = new QLineEdit(this);
   m_balance->setObjectName(QStringLiteral("startingBalance"));
   m_balance->setPlaceholderText(QStringLiteral("0.00"));
@@ -101,7 +102,9 @@ AccountDialog::AccountDialog(QWidget *parent) : QDialog(parent) {
   m_typeNote->setContentsMargins(0, theme::scaled(2), 0, theme::scaled(3));
   m_typeNote->hide();
   form->addRow(QString(), m_typeNote);
-  form->addRow(QStringLiteral("Starting balance:"), m_balance);
+  m_balanceLabel = new QLabel(QStringLiteral("Starting balance:"), this);
+  form->addRow(m_balanceLabel, m_balance);
+  connect(m_type, &QComboBox::currentIndexChanged, this, [this] { updateBalanceLabel(); });
   m_openingDate = new QDateEdit(QDate::currentDate(), this);
   m_openingDate->setObjectName(QStringLiteral("openingDate"));
   m_openingDate->setCalendarPopup(true);
@@ -124,7 +127,8 @@ void AccountDialog::setAccount(const Account &account) {
   setWindowTitle(QStringLiteral("Edit Account"));
   setMinimumWidth(560);
   m_name->setText(account.name);
-  m_type->setCurrentIndex(account.type == AccountType::Brokerage ? 1 : 0);
+  m_type->setCurrentIndex(qMax(0, m_type->findData(static_cast<int>(account.type))));
+  updateBalanceLabel();
   m_balance->setText(centsText(account.startingBalance));
   m_openingDate->setDate(account.openingDate.isValid() ? account.openingDate : QDate::currentDate());
   m_openingDate->setEnabled(true);
@@ -133,6 +137,14 @@ void AccountDialog::setAccount(const Account &account) {
   m_name->setReadOnly(false);
   m_balance->setEnabled(true);
   m_balance->setReadOnly(false);
+}
+
+void AccountDialog::updateBalanceLabel() {
+  const bool card = static_cast<AccountType>(m_type->currentData().toInt()) == AccountType::CreditCard;
+  m_balanceLabel->setText(card ? QStringLiteral("Amount owed:") : QStringLiteral("Starting balance:"));
+  m_balance->setToolTip(card ? QStringLiteral("Amount owed on the opening balance date, from the statement. "
+                                             "Enter it as a positive amount.")
+                             : QString());
 }
 
 void AccountDialog::setTypeLocked(int entries) {
@@ -158,16 +170,16 @@ void AccountDialog::tryAccept() {
     return;
   }
   m_account.name = m_name->text().trimmed();
-  m_account.type = m_type->currentIndex() == 1 ? AccountType::Brokerage : AccountType::Bank;
+  m_account.type = static_cast<AccountType>(m_type->currentData().toInt());
   m_account.startingBalance = balance;
   m_account.openingDate = m_openingDate->date();
   accept();
 }
 
-BankEntryDialog::BankEntryDialog(qint64 accountId, bool adding, SaveFn save, QWidget *parent)
-    : QDialog(parent), m_accountId(accountId), m_adding(adding), m_save(std::move(save)) {
+BankEntryDialog::BankEntryDialog(qint64 accountId, bool adding, SaveFn save, QWidget *parent, bool creditCard)
+    : QDialog(parent), m_accountId(accountId), m_adding(adding), m_creditCard(creditCard), m_save(std::move(save)) {
   theme::apply(this);
-  setObjectName(QStringLiteral("bankEntryDialog"));
+  setObjectName(creditCard ? QStringLiteral("creditCardEntryDialog") : QStringLiteral("bankEntryDialog"));
   setWindowTitle(adding ? QStringLiteral("New Entry") : QStringLiteral("Edit Entry"));
   setModal(true);
   setMinimumWidth(460);
@@ -180,6 +192,14 @@ BankEntryDialog::BankEntryDialog(qint64 accountId, bool adding, SaveFn save, QWi
   m_date->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
   m_type = new QLineEdit(this);
   m_type->setObjectName(QStringLiteral("entryType"));
+  if (m_creditCard) {
+    m_kind = new QComboBox(this);
+    m_kind->setObjectName(QStringLiteral("entryKind"));
+    for (const QString &kind : creditCardKinds())
+      m_kind->addItem(creditCardKindLabel(kind), kind);
+    m_kind->setToolTip(QStringLiteral("Charge, and Fee/Interest, increase the amount owed. "
+                                      "Payment, and Refund, decrease it."));
+  }
   m_number = new QLineEdit(this);
   m_number->setObjectName(QStringLiteral("entryNumber"));
   m_description = new QLineEdit(this);
@@ -202,10 +222,20 @@ BankEntryDialog::BankEntryDialog(qint64 accountId, bool adding, SaveFn save, QWi
   m_transfer->setPlaceholderText(QStringLiteral("Optional transfer number"));
 
   form->addRow(QStringLiteral("Date:"), m_date);
-  form->addRow(QStringLiteral("Type:"), m_type);
+  if (m_creditCard) {
+    m_type->hide();
+    form->addRow(QStringLiteral("Type:"), m_kind);
+  } else {
+    form->addRow(QStringLiteral("Type:"), m_type);
+  }
   form->addRow(QStringLiteral("Number:"), m_number);
-  form->addRow(QStringLiteral("Description:"), m_description);
+  form->addRow(m_creditCard ? QStringLiteral("Payee/Description:") : QStringLiteral("Description:"), m_description);
   form->addRow(QStringLiteral("Amount:"), m_amount);
+  if (m_creditCard) {
+    m_amount->setPlaceholderText(QStringLiteral("0.00"));
+    m_amount->setToolTip(QStringLiteral("Enter the amount as a positive number. The type decides whether it "
+                                        "increases or decreases the amount owed."));
+  }
   form->addRow(QStringLiteral("Category:"), m_category);
   form->addRow(QString(), m_cleared);
   form->addRow(QString(), m_reconciled);
@@ -236,9 +266,13 @@ void BankEntryDialog::setEntry(const BankEntry &entry) {
   m_entry = entry;
   m_date->setDate(entry.date);
   m_type->setText(entry.type);
+  if (m_creditCard) {
+    const int index = m_kind->findData(entry.type);
+    m_kind->setCurrentIndex(index >= 0 ? index : 0);
+  }
   m_number->setText(entry.number);
   m_description->setText(entry.description);
-  m_amount->setText(centsText(entry.amount));
+  m_amount->setText(centsText(m_creditCard ? (entry.amount < 0 ? -entry.amount : entry.amount) : entry.amount));
   m_category->setText(entry.category);
   m_cleared->setChecked(entry.cleared);
   m_reconciled->setChecked(entry.reconciled);
@@ -258,6 +292,13 @@ bool BankEntryDialog::collect(BankEntry *entry, QString *error) {
     return false;
   }
   message = validateBankAmount(m_amount->text(), &entry->amount);
+  if (message.isEmpty() && m_creditCard) {
+    if (entry->amount < 0)
+      message = QStringLiteral("Enter the amount as a positive number. The type decides whether it increases "
+                               "or decreases the amount owed.");
+    else if (entry->amount == 0)
+      message = QStringLiteral("Enter an amount greater than $0.00.");
+  }
   if (!message.isEmpty()) {
     *error = message;
     m_amount->setFocus();
@@ -269,7 +310,13 @@ bool BankEntryDialog::collect(BankEntry *entry, QString *error) {
     m_transfer->setFocus();
     return false;
   }
-  entry->type = m_type->text().trimmed();
+  if (m_creditCard) {
+    entry->type = m_kind->currentData().toString();
+    if (!creditCardKindIncreasesOwed(entry->type))
+      entry->amount = -entry->amount;
+  } else {
+    entry->type = m_type->text().trimmed();
+  }
   entry->number = m_number->text().trimmed();
   entry->description = m_description->text().trimmed();
   entry->category = m_category->text().trimmed();
@@ -305,6 +352,8 @@ void BankEntryDialog::resetForNext() {
   m_entry.accountId = m_accountId;
   m_date->setDate(QDate::currentDate());
   m_type->clear();
+  if (m_creditCard)
+    m_kind->setCurrentIndex(0);
   m_number->clear();
   m_description->clear();
   m_amount->clear();

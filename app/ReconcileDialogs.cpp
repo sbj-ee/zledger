@@ -83,9 +83,22 @@ public:
     form->addRow(QStringLiteral("Statement ending balance:"), m_ending);
     layout->addLayout(form);
 
-    m_table = listTable({QStringLiteral("Cleared"), QStringLiteral("Date"), QStringLiteral("Number"),
-                         QStringLiteral("Description"), QStringLiteral("Amount")},
-                        this);
+    const bool card = isCreditCard(account.type);
+    if (card) {
+      intro->setText(QStringLiteral("Compare each entry with the card statement and tick it when it has cleared. "
+                                    "Enter the statement balance owed as a positive amount (negative if the card "
+                                    "has a credit balance). Charges, fees and interest increase the amount owed; "
+                                    "payments and refunds decrease it. Finish is available only when the difference is $0.00."));
+      m_ending->setPlaceholderText(QStringLiteral("Statement balance owed"));
+      if (auto *label = qobject_cast<QLabel *>(form->labelForField(m_ending)))
+        label->setText(QStringLiteral("Statement balance owed:"));
+    }
+    m_table = card ? listTable({QStringLiteral("Cleared"), QStringLiteral("Date"), QStringLiteral("Type"),
+                                QStringLiteral("Payee/Description"), QStringLiteral("Change in amount owed")},
+                               this)
+                   : listTable({QStringLiteral("Cleared"), QStringLiteral("Date"), QStringLiteral("Number"),
+                                QStringLiteral("Description"), QStringLiteral("Amount")},
+                               this);
     m_table->setObjectName(QStringLiteral("reconcileEntries"));
     layout->addWidget(m_table, 1);
 
@@ -96,8 +109,8 @@ public:
     m_difference = amountLabel(this, "reconcileDifference");
     m_startingLabel = new QLabel(QStringLiteral("Starting reconciled balance:"), this);
     totals->addRow(m_startingLabel, m_starting);
-    totals->addRow(QStringLiteral("Cleared balance:"), m_cleared);
-    totals->addRow(QStringLiteral("Statement ending balance:"), m_statement);
+    totals->addRow(card ? QStringLiteral("Cleared balance owed:") : QStringLiteral("Cleared balance:"), m_cleared);
+    totals->addRow(card ? QStringLiteral("Statement balance owed:") : QStringLiteral("Statement ending balance:"), m_statement);
     totals->addRow(QStringLiteral("Difference:"), m_difference);
     auto *totalsRow = new QHBoxLayout;
     totalsRow->addStretch(1);
@@ -147,7 +160,7 @@ private:
       check->setData(kEntryIdRole, e.id);
       m_table->setItem(i, 0, check);
       m_table->setItem(i, 1, ro(e.date.toString(Qt::ISODate)));
-      m_table->setItem(i, 2, ro(e.number));
+      m_table->setItem(i, 2, ro(isCreditCard(m_account.type) ? creditCardKindLabel(e.type) : e.number));
       m_table->setItem(i, 3, ro(e.description));
       m_table->setItem(i, 4, money(e.amount));
     }
@@ -189,9 +202,18 @@ private:
       m_startingLabel->setText(status.last ? QStringLiteral("Starting reconciled balance (%1):")
                                                  .arg(status.last->statementDate.toString(Qt::ISODate))
                                            : QStringLiteral("Starting reconciled balance (opening):"));
-    m_starting->setText(theme::amountHtml(status.startingBalance));
-    m_cleared->setText(theme::amountHtml(status.clearedBalance));
-    m_statement->setText(statement ? theme::amountHtml(*statement) : QStringLiteral("—"));
+    if (isCreditCard(m_account.type)) {
+      m_startingLabel->setText(status.last ? QStringLiteral("Starting reconciled balance owed (%1):")
+                                                 .arg(status.last->statementDate.toString(Qt::ISODate))
+                                           : QStringLiteral("Starting reconciled balance owed (opening):"));
+      m_starting->setText(formatOwed(status.startingBalance).toHtmlEscaped());
+      m_cleared->setText(formatOwed(status.clearedBalance).toHtmlEscaped());
+      m_statement->setText(statement ? formatOwed(*statement).toHtmlEscaped() : QStringLiteral("—"));
+    } else {
+      m_starting->setText(theme::amountHtml(status.startingBalance));
+      m_cleared->setText(theme::amountHtml(status.clearedBalance));
+      m_statement->setText(statement ? theme::amountHtml(*statement) : QStringLiteral("—"));
+    }
     m_difference->setText(statement ? theme::amountHtml(status.difference) : QStringLiteral("—"));
     if (invalid)
       m_status->setText(QStringLiteral("Enter the statement ending balance in dollars and cents, such as 1234.56."));
@@ -258,7 +280,9 @@ void showReconcileHistory(QWidget *parent, Database &db, qint64 accountId) {
   dialog.setWindowTitle(QStringLiteral("Reconcile History — %1").arg(account->name));
   theme::apply(&dialog);
   auto *layout = new QVBoxLayout(&dialog);
-  auto *table = listTable({QStringLiteral("Statement date"), QStringLiteral("Ending balance"),
+  const bool card = isCreditCard(account->type);
+  auto *table = listTable({QStringLiteral("Statement date"),
+                           card ? QStringLiteral("Ending balance owed") : QStringLiteral("Ending balance"),
                            QStringLiteral("Finished")},
                           &dialog);
   table->setObjectName(QStringLiteral("reconcileHistory"));
@@ -267,7 +291,8 @@ void showReconcileHistory(QWidget *parent, Database &db, qint64 accountId) {
     const auto &r = history.at(i);
     table->insertRow(i);
     table->setItem(i, 0, ro(r.statementDate.toString(Qt::ISODate)));
-    table->setItem(i, 1, money(r.endingBalance));
+    table->setItem(i, 1, card ? ro(formatOwed(r.endingBalance), Qt::AlignRight | Qt::AlignVCenter)
+                              : money(r.endingBalance));
     table->setItem(i, 2, ro(r.finishedAt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd h:mm AP"))));
   }
   layout->addWidget(table, 1);

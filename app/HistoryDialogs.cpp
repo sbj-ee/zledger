@@ -74,8 +74,38 @@ struct Field {
   QString value;
 };
 
+bool isCardSnapshot(EntryKind kind, const QJsonObject &o) {
+  return kind == EntryKind::Bank && o.value(QStringLiteral("account_type")).toString() == QLatin1String("credit_card");
+}
+
+// "Charge $12.34", "Payment $50.00": the card entry kind and its positive amount.
+QString cardAmount(const QJsonObject &o) {
+  const QJsonValue v = o.value(QStringLiteral("amount_cents"));
+  if (!v.isDouble())
+    return QStringLiteral("(none)");
+  const Cents amount = static_cast<Cents>(v.toInteger());
+  return creditCardKindLabel(text(o, "type")) + QLatin1Char(' ') + formatCents(amount < 0 ? -amount : amount);
+}
+
 QVector<Field> fields(EntryKind kind, const QJsonObject &o) {
   QVector<Field> f;
+  if (isCardSnapshot(kind, o)) {
+    f.append({QStringLiteral("Date"), text(o, "date")});
+    f.append({QStringLiteral("Type"), creditCardKindLabel(text(o, "type"))});
+    f.append({QStringLiteral("Number"), text(o, "number")});
+    f.append({QStringLiteral("Payee/Description"), text(o, "description")});
+    const QJsonValue v = o.value(QStringLiteral("amount_cents"));
+    const Cents amount = static_cast<Cents>(v.toInteger());
+    f.append({QStringLiteral("Amount"), v.isDouble() ? formatCents(amount < 0 ? -amount : amount)
+                                                     : QStringLiteral("(none)")});
+    f.append({QStringLiteral("Category"), text(o, "category")});
+    f.append({QStringLiteral("C"), flagText(o)});
+    const QJsonValue t = o.value(QStringLiteral("transfer_id"));
+    f.append({QStringLiteral("Transfer link"), t.isDouble() ? QString::number(static_cast<qint64>(t.toInteger()))
+                                                            : QStringLiteral("(none)")});
+    f.append({QStringLiteral("Notes"), text(o, "notes")});
+    return f;
+  }
   f.append({QStringLiteral("Date"), text(o, "date")});
   f.append({QStringLiteral("Type"), text(o, "type")});
   if (kind == EntryKind::Bank) {
@@ -215,7 +245,9 @@ QString entryLabel(EntryKind kind, const QJsonObject &o) {
   const QString d = text(o, "description");
   if (!d.isEmpty())
     label += QStringLiteral(" ") + d;
-  if (kind == EntryKind::Bank)
+  if (isCardSnapshot(kind, o))
+    label += QStringLiteral(" ") + cardAmount(o);
+  else if (kind == EntryKind::Bank)
     label += QStringLiteral(" ") + centsText(o.value(QStringLiteral("amount_cents")));
   return label;
 }
@@ -239,6 +271,9 @@ void showEntryHistory(QWidget *parent, Database &db, EntryKind kind, qint64 entr
       o.insert(QStringLiteral("notes"), e->notes);
       o.insert(QStringLiteral("category"), e->category);
       o.insert(QStringLiteral("transfer_id"), e->transferId ? QJsonValue(*e->transferId) : QJsonValue());
+      const auto a = db.account(e->accountId);
+      if (a && isCreditCard(a->type))
+        o.insert(QStringLiteral("account_type"), accountTypeName(a->type));
       current = o;
     }
   } else if (const auto e = db.brokerageEntry(entryId)) {
@@ -291,7 +326,9 @@ void showDeletedEntries(QWidget *parent, Database &db, qint64 accountId) {
     table->setItem(i, 0, date);
     table->setItem(i, 1, ro(text(r.snapshot, "description")));
     QString amount;
-    if (r.kind == EntryKind::Bank) {
+    if (isCardSnapshot(r.kind, r.snapshot)) {
+      amount = cardAmount(r.snapshot);
+    } else if (r.kind == EntryKind::Bank) {
       amount = centsText(r.snapshot.value(QStringLiteral("amount_cents")));
     } else if (const auto cash = brokerageCashEffect(r.snapshot)) {
       amount = formatCents(*cash);

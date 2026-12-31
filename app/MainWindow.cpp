@@ -1424,7 +1424,7 @@ void MainWindow::updateEditActions() {
   m_deletedEntries->setEnabled(hasAccount);
   const qint64 id = selectedAccount();
   const auto account = id != 0 ? m_db.account(id) : std::nullopt;
-  const bool bank = account && account->type == AccountType::Bank;
+  const bool bank = account && usesBankEntries(account->type);
   m_reconcile->setEnabled(bank);
   m_reconcileHistory->setEnabled(bank);
   m_holdings->setEnabled(onAccount && !bank);
@@ -1764,6 +1764,8 @@ QTableWidget *MainWindow::currentEntryTable() const {
     return nullptr;
   if (auto *t = page->findChild<QTableWidget *>(QStringLiteral("bankEntries")))
     return t;
+  if (auto *t = page->findChild<QTableWidget *>(QStringLiteral("creditCardEntries")))
+    return t;
   return page->findChild<QTableWidget *>(QStringLiteral("brokerageEntries"));
 }
 
@@ -1782,7 +1784,7 @@ void MainWindow::newEntry() {
                              QStringLiteral("Open an account before adding an entry."));
     return;
   }
-  if (account->type == AccountType::Bank) {
+  if (usesBankEntries(account->type)) {
     BankEntryDialog dialog(id, true, [this](BankEntry &entry, QString *error) {
       const auto saved = m_db.addBankEntry(entry);
       if (!saved) {
@@ -1795,7 +1797,7 @@ void MainWindow::newEntry() {
       warnIfBeforeOpening(entry.accountId, entry.date);
       revealEntry(entry.accountId, entry.id);
       return true;
-    }, this);
+    }, this, isCreditCard(account->type));
     dialog.setOpeningDate(account->openingDate);
     dialog.exec();
   } else {
@@ -1856,13 +1858,13 @@ void MainWindow::editEntry() {
   const qint64 entryId = selectedEntryId();
   if (!account || entryId == 0)
     return;
-  if (account->type == AccountType::Bank) {
+  if (usesBankEntries(account->type)) {
     const auto found = findBankEntry(m_db, accountId, entryId);
     if (found && found->reconciled && !confirmReconciledChange(this, QStringLiteral("Edit")))
       return;
   }
   bool saved = false;
-  if (account->type == AccountType::Bank) {
+  if (usesBankEntries(account->type)) {
     BankEntry found;
     bool ok = false;
     for (const auto &e : m_db.bankEntries(accountId)) {
@@ -1882,7 +1884,7 @@ void MainWindow::editEntry() {
       warnIfBeforeOpening(entry.accountId, entry.date);
       saved = true;
       return true;
-    }, this);
+    }, this, isCreditCard(account->type));
     dialog.setOpeningDate(account->openingDate);
     dialog.setEntry(found);
     dialog.exec();
@@ -1935,7 +1937,7 @@ void MainWindow::duplicateEntry() {
   const qint64 entryId = selectedEntryId();
   if (!account || entryId == 0 || m_pages->currentIndex() == 0)
     return;
-  if (account->type == AccountType::Bank) {
+  if (usesBankEntries(account->type)) {
     auto found = findBankEntry(m_db, accountId, entryId);
     if (!found)
       return;
@@ -1957,7 +1959,7 @@ void MainWindow::duplicateEntry() {
       warnIfBeforeOpening(entry.accountId, entry.date);
       revealEntry(entry.accountId, entry.id);
       return true;
-    }, this);
+    }, this, isCreditCard(account->type));
     dialog.setOpeningDate(account->openingDate);
     dialog.setEntry(copy);
     dialog.exec();
@@ -2001,7 +2003,7 @@ void MainWindow::deleteEntry() {
   const qint64 entryId = selectedEntryId();
   if (!account || entryId == 0)
     return;
-  if (account->type == AccountType::Bank) {
+  if (usesBankEntries(account->type)) {
     const auto found = findBankEntry(m_db, accountId, entryId);
     if (found && found->reconciled) {
       if (!confirmReconciledChange(this, QStringLiteral("Delete")))
@@ -2020,7 +2022,7 @@ void MainWindow::deleteEntry() {
     if (choice != QMessageBox::Yes)
       return;
   }
-  const bool ok = account->type == AccountType::Bank ? m_db.deleteBankEntry(entryId)
+  const bool ok = usesBankEntries(account->type) ? m_db.deleteBankEntry(entryId)
                                                      : m_db.deleteBrokerageEntry(entryId);
   if (!ok)
     QMessageBox::warning(this, QStringLiteral("zledger"), m_db.lastError());
@@ -2034,7 +2036,7 @@ void MainWindow::showEntryHistory() {
   const qint64 entryId = selectedEntryId();
   if (!account || entryId == 0 || m_pages->currentIndex() == 0)
     return;
-  zledger::showEntryHistory(this, m_db, account->type == AccountType::Bank ? EntryKind::Bank : EntryKind::Brokerage,
+  zledger::showEntryHistory(this, m_db, usesBankEntries(account->type) ? EntryKind::Bank : EntryKind::Brokerage,
                             entryId);
 }
 
@@ -2053,12 +2055,12 @@ void MainWindow::reconcileAccount() {
   const auto account = m_db.account(id);
   if (!account) {
     QMessageBox::information(this, QStringLiteral("Reconcile"),
-                             QStringLiteral("Select a bank account to reconcile."));
+                             QStringLiteral("Select a bank or credit card account to reconcile."));
     return;
   }
-  if (account->type != AccountType::Bank) {
+  if (!usesBankEntries(account->type)) {
     QMessageBox::information(this, QStringLiteral("Reconcile"),
-                             QStringLiteral("Reconcile is available for bank accounts only."));
+                             QStringLiteral("Reconcile is available for bank and credit card accounts only."));
     return;
   }
   const bool finished = runReconcileDialog(this, m_db, id);
@@ -2099,12 +2101,12 @@ void MainWindow::showReconcileHistory() {
   const auto account = m_db.account(id);
   if (!account) {
     QMessageBox::information(this, QStringLiteral("Reconcile History"),
-                             QStringLiteral("Select a bank account to see its reconcile history."));
+                             QStringLiteral("Select a bank or credit card account to see its reconcile history."));
     return;
   }
-  if (account->type != AccountType::Bank) {
+  if (!usesBankEntries(account->type)) {
     QMessageBox::information(this, QStringLiteral("Reconcile History"),
-                             QStringLiteral("Reconcile history is available for bank accounts only."));
+                             QStringLiteral("Reconcile history is available for bank and credit card accounts only."));
     return;
   }
   zledger::showReconcileHistory(this, m_db, id);

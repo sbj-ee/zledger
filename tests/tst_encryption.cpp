@@ -4,7 +4,9 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QSqlQuery>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -488,6 +490,71 @@ private slots:
       QCOMPARE(db.deletedEntries(bank).size(), 1);
       QCOMPARE(readAll(backup), original);
       QCOMPARE(QDir(dir.path()).entryList({QStringLiteral("*.bak")}, QDir::Files).size(), 1);
+    }
+    checkNoPlaintext(dir.path());
+  }
+
+  void migrationBackupCollisionUsesTimestampAndKeepsExisting() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("ledger.sqlite");
+    const auto makeSchema4 = [&](Database &db) {
+      QSqlQuery q(db.db());
+      QVERIFY(q.exec(QStringLiteral("DROP TABLE entry_history")));
+      QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 4")));
+      q.finish();
+      QVERIFY(db.save(true));
+      db.close();
+    };
+    {
+      Database db;
+      create(db, path);
+      makeSchema4(db);
+    }
+    // The backup of the previous migration, from schema 3 to schema 4.
+    const QString earlier = path + QStringLiteral(".pre-schema-3.bak");
+    const QByteArray earlierBytes("synthetic earlier schema 3 backup");
+    writeAll(earlier, earlierBytes);
+    const QString occupied = path + QStringLiteral(".pre-schema-4.bak");
+    const QByteArray occupiedBytes("synthetic existing schema 4 backup");
+    writeAll(occupied, occupiedBytes);
+
+    const QRegularExpression stamped(QStringLiteral(
+        "^ledger\\.sqlite\\.pre-schema-4-\\d{8}T\\d{6}Z(-\\d+)?\\.bak$"));
+    QHash<QString, QByteArray> saved;
+    for (int round = 0; round < 3; ++round) {
+      const QByteArray original = readAll(path);
+      {
+        Database db;
+        QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
+        QCOMPARE(db.schemaVersion(), 5);
+        db.close();
+      }
+      int fresh = 0;
+      const QStringList files = QDir(dir.path()).entryList({QStringLiteral("*.bak")}, QDir::Files);
+      for (const QString &name : files) {
+        if (name == QFileInfo(earlier).fileName() || name == QFileInfo(occupied).fileName())
+          continue;
+        QVERIFY2(stamped.match(name).hasMatch(), qPrintable(name));
+        const QByteArray bytes = readAll(dir.filePath(name));
+        if (saved.contains(name))
+          QCOMPARE(bytes, saved.value(name));
+        else {
+          QCOMPARE(bytes, original);
+          saved.insert(name, bytes);
+          ++fresh;
+        }
+      }
+      QCOMPARE(fresh, 1);
+      QCOMPARE(readAll(earlier), earlierBytes);
+      QCOMPARE(readAll(occupied), occupiedBytes);
+      if (round == 0) {
+        Database db;
+        QVERIFY(db.unlockEncrypted(path, kPassword));
+        makeSchema4(db);
+      } else if (round == 1) {
+        // Put the same old ledger back to repeat the identical migration.
+        writeAll(path, original);
+      }
     }
     checkNoPlaintext(dir.path());
   }

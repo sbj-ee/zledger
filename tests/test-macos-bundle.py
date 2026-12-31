@@ -167,6 +167,54 @@ print(value)
     expect_problem(run(app, "arm64", env=base), "expected " + repo_version)
     plist.write_bytes(valid_plist)
 
+    # Stapling adds the notarization ticket as a regular file after signing.
+    signature = app / "Contents/_CodeSignature"
+    signature.mkdir()
+    (signature / "CodeResources").write_bytes(b"signature")
+    expect_ok(run(app, "arm64", version, env=base))
+
+    ticket = app / "Contents/CodeResources"
+    ticket.write_bytes(b"fake notarization ticket")
+    expect_ok(run(app, "arm64", version, env=base))
+
+    unexpected = app / "Contents/unexpected.txt"
+    unexpected.write_text("data")
+    expect_problem(run(app, "arm64", version, env=base),
+                   "unexpected entry in Contents: unexpected.txt")
+    unexpected.unlink()
+
+    ticket.unlink()
+    ticket.mkdir()
+    expect_problem(run(app, "arm64", version, env=base),
+                   "Contents/CodeResources must be a regular file")
+    ticket.rmdir()
+
+    ticket.symlink_to(plist)
+    expect_problem(run(app, "arm64", version, env=base),
+                   "Contents/CodeResources must be a regular file")
+    ticket.unlink()
+
+    ticket.symlink_to(app / "Contents" / "missing-ticket")
+    expect_problem(run(app, "arm64", version, env=base),
+                   "Contents/CodeResources must be a regular file")
+    ticket.unlink()
+
+    # A bundle with a stapled ticket must still have a valid signature.
+    ticket.write_bytes(b"fake notarization ticket")
+    bad_sign_dir = tmp / "bad-codesign-bin"
+    bad_sign_dir.mkdir()
+    bad_sign = bad_sign_dir / "codesign"
+    with bad_sign.open("w") as f:
+        print("#!/usr/bin/env bash", file=f)
+        print("exit 1", file=f)
+    bad_sign.chmod(0o755)
+    expect_problem(run(app, "arm64", version,
+                       env=dict(base, PATH=str(bad_sign_dir) + os.pathsep + base["PATH"])),
+                   "code signature does not verify")
+    ticket.unlink()
+    (signature / "CodeResources").unlink()
+    signature.rmdir()
+
     expect_problem(run(app, "arm64", version, env=dict(base, FAKE_BAD="1")),
                    "links /opt/homebrew/lib/libbad.dylib")
     expect_problem(run(app, "arm64", env=dict(base, FAKE_NO_ARM="1")), "no arm64 slice")

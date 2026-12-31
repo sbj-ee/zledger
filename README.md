@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.9.1** — macOS Developer ID signing and notarization.
+**0.9.2** — macOS Developer ID signing and notarization.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps

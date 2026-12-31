@@ -11,7 +11,7 @@
 #     /usr/local/Cellar, a Qt install directory, ...) fails.
 #   - the main binary must search @executable_path/../Frameworks.
 # The cocoa platform plugin, the offscreen platform plugin, the qsqlite SQL
-# driver, qt.conf, and a bundled libsodium must exist, and the ad-hoc signature
+# driver, qt.conf, and a bundled libsodium must exist, and the code signature
 # must verify.
 set -euo pipefail
 # Parse saved otool -L or -D output from stdin or the named file.
@@ -191,6 +191,13 @@ fi
 while IFS= read -r -d '' entry; do
   case "$(basename "$entry")" in
     Info.plist|MacOS|Frameworks|PlugIns|Resources|PkgInfo|_CodeSignature) ;;
+    # stapler adds the notarization ticket here after signing. The app's
+    # signature is still verified below, as for every other bundle.
+    CodeResources)
+      if [[ ! -f "$entry" || -L "$entry" ]]; then
+        problem "Contents/CodeResources must be a regular file"
+      fi
+      ;;
     *) problem "unexpected entry in Contents: $(basename "$entry")" ;;
   esac
 done < <(find "$app/Contents" -mindepth 1 -maxdepth 1 -print0)
@@ -228,7 +235,7 @@ if (( $# >= 3 )); then expected_version="$3"; else expected_version="$(default_v
 check_plist "$app" "$expected_version"
 
 if ! codesign --verify --deep --strict "$app" 2>/dev/null; then
-  problem "ad-hoc signature does not verify"
+  problem "code signature does not verify"
 fi
 
 echo "check-macos-bundle: $n Mach-O files checked for ${arch} (main binary, frameworks, dylibs, plugins)"

@@ -497,6 +497,22 @@ Changes to cleared and reconciled marks are left out of that comparison.
 **Account > Deleted Entries…** is read-only; restoring a deleted entry is a
 possible follow-up.
 
+### Credit card accounts (schema 6, 0.9.0)
+
+Schema 6 rebuilds the `accounts` table in one transaction to allow the
+`credit_card` type. Foreign keys are disabled while the table is rebuilt so
+that dependent entries are kept, checked before the commit, and enabled again.
+Existing accounts are copied unchanged. The encrypted pre-upgrade copy is
+named after schema 5.
+
+Credit card entries, like bank entries, are rows of
+`bank_entries`. For a card, `amount_cents` is the change in the amount
+owed: `charge` and `fee` are positive, and `payment` and `refund` are
+negative. Cleared and reconciled flags, transfer links, and reconcile history
+are shared. Card history is stored with entry kind `bank`, because it uses
+the same row ids, and its snapshot adds `account_type: credit_card`; the
+entry kind of the card is the `type` field. Net worth subtracts card balances.
+
 ## Authentication
 
 The whole app is gated from day one (Stephen's requirement).

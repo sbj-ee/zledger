@@ -7,11 +7,11 @@
 
 # zledger
 
-**0.8.0** — entry edit history.
+**0.9.0** — credit card accounts.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
-bank and brokerage accounts in one encrypted local file and shows a read-only
+bank, brokerage, and credit card accounts in one encrypted local file and shows a read-only
 summary of every account's value and the grand total. Brokerage values use
 live quotes, or prices entered by hand. It is a single-entry ledger: you enter
 every transaction by hand, and every amount is exact to the cent.
@@ -24,7 +24,8 @@ Rockefeller began in 1855 while working as a teenage clerk.
 1. **First run.** zledger asks you to choose a password. There is no default
    password. Later starts ask for that password before any ledger data is shown.
 2. **Add an account.** Choose **Account > New Account…** or press Ctrl+Shift+N.
-   Enter the name, choose Bank or Brokerage, enter the starting balance, and
+   Enter the name, choose Bank, Brokerage, or Credit Card, enter the starting balance
+   (for a credit card, the amount owed on that statement), and
    choose the **Opening balance date** (today by default). For example, use
    December 31, 2026 for a year-end statement followed by entries starting
    January 1, 2027. The new account is added at the end of the account order and
@@ -40,7 +41,7 @@ Rockefeller began in 1855 while working as a teenage clerk.
 3. **Add entries.** Open the account, then choose **Entry > New Entry…**, or
    press Ctrl+N or Insert. The date starts as today. Tab moves through the
    fields. Enter saves the entry and starts the next one. Esc closes the editor.
-   Double-click an entry to edit it. On a bank account, the **C** column shows
+   Double-click an entry to edit it. On a bank or credit card account, the **C** column shows
    a blank for an entry that has not cleared, **c** for a cleared entry, and
    **R** for a reconciled entry.
 4. **Review changes.** Select an entry and choose **Entry > History…**, or
@@ -59,7 +60,7 @@ Ctrl.
 | **Help** | **Check for Updates…**, **Check for Updates at Startup** |
 
 On macOS, **Settings…** appears in the zledger application menu.
-**Reconcile…** and **Reconcile History…** are enabled for bank accounts.
+**Reconcile…** and **Reconcile History…** are enabled for bank and credit card accounts.
 **Holdings…** is enabled when a brokerage account is open. **Edit Entry…**,
 **Delete Entry…**, and **History…** are enabled when an entry is selected in an
 open register.
@@ -69,9 +70,66 @@ The toolbar has **New Account…**, **Summary**, **Refresh Quotes**, **Move Up**
 Summary offers **Edit Account…** and **Delete Account…**. An account can be
 deleted only after its entries have been deleted.
 
+## Credit card accounts
+
+A credit card is a liability: its balance is the **amount owed**. Choose
+**Account > New Account…**, select **Credit Card**, enter the **Amount owed**
+from a statement as a positive amount, and set **Opening balance date** to that
+statement's date. If the statement showed a credit balance (the card was
+overpaid), enter the amount owed as a negative number. The same fields appear
+under **Account > Edit Account…**. As with every account, the type can be
+changed only while the account has no entries.
+
+### Sign conventions
+
+| Entry type | Effect on the amount owed | Register column |
+| --- | --- | --- |
+| **Charge** | Increases | **Charge** |
+| **Fee/Interest** | Increases | **Charge** |
+| **Payment** | Decreases | **Payment/Credit** |
+| **Refund** | Decreases | **Payment/Credit** |
+
+Enter every card amount as a positive number; the type decides the direction.
+The card register shows **Date**, **Type**, **Payee/Description**, **Charge**,
+**Payment/Credit**, **C**, **Notes**, and **Balance Owed**. The **C** column
+uses the same cleared and reconciled marks as a bank register. Balances appear
+as **Owed $1,234.56**. If payments or refunds bring the card below zero, the
+balance appears as **Credit $12.34**. Bank accounts keep their own convention:
+deposits are positive and withdrawals are negative.
+
+On the **Summary**, each card shows its amount owed. Below the accounts,
+**Assets (bank and brokerage)** and **Liabilities (credit cards)** show the two
+totals, and **Net worth** is assets minus liabilities. Once the ledger has at
+least one credit card, this replaces the plain total.
+
+### Paying a credit card from checking
+
+Record each side by hand, and enter the same unused **Transfer link** number
+in both entries to link them:
+
+1. In the checking account, choose **Entry > New Entry…** and enter the
+   payment as a negative amount, for example `-500.00`.
+2. In the credit card account, choose **Entry > New Entry…**, choose
+   **Payment**, and enter `500.00`.
+
+Both the checking balance and the amount owed on the card go down by $500.00,
+so net worth does not change. The two entries are still independent: editing,
+deleting, or reconciling one does not change the other. You can also record a
+card payment without a transfer link.
+
+### Reconciling a credit card
+
+Open the card and choose **Account > Reconcile…**, as for a bank account.
+Enter the statement date and the **Statement balance owed**, which is the
+positive "new balance" on the card statement. If the statement shows a credit
+balance, enter a negative amount. Tick the entries that appear on the
+statement. Ticked charges, fees, and interest increase the cleared balance
+owed, and ticked payments and refunds decrease it. Choose **Finish** when the
+difference is exactly $0.00.
+
 ## Editing, deleting, and duplicating entries
 
-Right-click an entry in a bank or brokerage register. zledger selects that row
+Right-click an entry in a bank, brokerage, or credit card register. zledger selects that row
 and opens a menu with:
 
 - **Edit Entry…**: the same as double-clicking the entry or choosing
@@ -80,7 +138,7 @@ and opens a menu with:
 - **Duplicate Entry**: opens a new entry in the same account, dated today and
   filled in from the selected entry. Nothing is saved until you press Save.
   The duplicate starts uncleared and unreconciled and does not copy a bank
-  transfer link.
+  or credit card transfer link.
 - **History…**: shows the entry's recorded changes.
 
 The opening-balance row and empty space in the register show no menu. Editing
@@ -99,7 +157,8 @@ in UTC and shown in local time.
 - **Account > Deleted Entries…** lists the deleted entries of the account that
   is open, or of the account selected on the Summary. It shows each entry's
   date, description, amount, and when it was deleted. For a brokerage entry,
-  the amount is its effect on cash. Select a deleted entry and choose
+  the amount is its effect on cash. For a credit card entry, it shows the type
+  and the amount, for example **Refund $25.54**. Select a deleted entry and choose
   **History…** to see its full history and the values it had when deleted.
   This view is read-only; deleted entries cannot be restored from it.
 - Deleted entries leave the register. History and deleted entries are not
@@ -155,7 +214,7 @@ and nobody can reset it.**
 
 ## Moving around a register
 
-Bank and brokerage registers stay in date order, like a paper ledger.
+Bank, brokerage, and credit card registers stay in date order, like a paper ledger.
 
 - The first time you open an account in a session, the register selects the
   newest entry at the bottom and shows its running balance.
@@ -176,13 +235,13 @@ Bank and brokerage registers stay in date order, like a paper ledger.
 
 ## Reconcile
 
-Reconcile compares a bank account with a statement, one entry at a time.
+Reconcile compares a bank or credit card account with a statement, one entry at a time.
 Brokerage accounts are not reconciled.
 
-1. Open the bank account, or select it on the Summary, and choose
-   **Account > Reconcile…**. The action is available only for bank accounts.
+1. Open the bank or credit card account, or select it on the Summary, and choose
+   **Account > Reconcile…**. The action is available only for bank and credit card accounts.
 2. Enter the **statement date** and the **statement ending balance** from the
-   statement.
+   statement. For a credit card, the ending balance is the amount owed.
 3. The list shows the account's entries that are not yet reconciled and are
    dated on or before the statement date. Entries dated before the opening
    balance date are left out, because they are not in the balance. Tick each
@@ -202,7 +261,7 @@ The statement date must be on or after the opening balance date and after the
 last reconciled statement date.
 
 Cleared ticks are saved as they are made, so they are kept if you close the
-dialog. The **C** column in the bank register shows the result: blank for not
+dialog. The **C** column in the bank or credit card register shows the result: blank for not
 cleared, **c** for cleared, and **R** for reconciled.
 
 Reconciled entries are protected. Editing or deleting one asks for
@@ -211,7 +270,7 @@ statement it was reconciled against. The Reconciled checkbox in the entry
 editor is read-only; only Finish sets it.
 
 **Account > Reconcile History…** lists the finished reconciles for the
-selected bank account, with each statement date, ending balance, and the local
+selected bank or credit card account, with each statement date, ending balance, and the local
 time it was finished. Deleted entries are not offered for reconcile.
 
 
@@ -437,12 +496,12 @@ Amounts are stored as integer cents, never floating point. The font size
 preference is stored in `zledger/settings.ini` in the user's configuration
 folder.
 
-This version uses schema 5. Before upgrading an existing ledger, zledger saves
+This version uses schema 6. Before upgrading an existing ledger, zledger saves
 an encrypted copy of the previous file next to it, named after the schema it is
-upgrading from: a schema 4 ledger is saved as
-`zledger.sqlite.pre-schema-4.bak`. If that file already exists, zledger keeps it
+upgrading from: a schema 5 ledger is saved as
+`zledger.sqlite.pre-schema-5.bak`. If that file already exists, zledger keeps it
 and adds a UTC timestamp to the new copy's name, for example
-`zledger.sqlite.pre-schema-4-20261230T215400Z.bak`.
+`zledger.sqlite.pre-schema-5-20261230T215400Z.bak`.
 
 See [CHANGELOG.md](CHANGELOG.md) for the changes in each version and
 [docs/DESIGN.md](docs/DESIGN.md) for the design.

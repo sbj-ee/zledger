@@ -69,3 +69,9 @@ add_dependencies(tst_diff zledger-diff)
 target_compile_definitions(tst_diff PRIVATE ZLEDGER_DIFF_BINARY="$<TARGET_FILE:zledger-diff>")
 
 zledger_test(tst_schema7)
+
+if(UNIX AND NOT APPLE)
+  zledger_test(tst_server Qt6::Network)
+  add_dependencies(tst_server zledgerd)
+  target_compile_definitions(tst_server PRIVATE ZLEDGERD_BINARY="$<TARGET_FILE:zledgerd>")
+endif()

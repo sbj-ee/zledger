@@ -26,6 +26,7 @@
 #include <QSet>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QUrlQuery>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTextStream>
@@ -129,7 +130,9 @@ public:
     QString backupDir;
     quint16 port = 8789;
     QString allowedLogin;
-    QStringList allowedNodes;
+    // Optional hardening: when set, requests must carry this capability in
+    // the Tailscale-App-Capabilities header that tailscale serve forwards.
+    QString requiredCapability;
     bool requireIdentity = true;
     QString credentialName = QStringLiteral("zledger-password");
   };
@@ -287,6 +290,41 @@ private:
     }
   }
 
+  // Verifies the ledger password for pairing. When the ledger is locked this
+  // goes through sign-in, so the persisted lockout applies, and a correct
+  // password unlocks the ledger. When it is unlocked, the stored password
+  // hash is checked directly.
+  bool checkPassword(const QString &password, const QString &totp, QString *why) {
+    if (!m_unlocked)
+      return unlock(password, totp, why);
+    AuthManager auth(m_db);
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    if (auth.lockedUntil() > now) {
+      *why = QStringLiteral("too many failed attempts; try again later");
+      return false;
+    }
+    QSqlQuery q(m_db.db());
+    if (!q.exec(QStringLiteral("SELECT password_hash FROM auth_user WHERE id = 1")) || !q.next()) {
+      *why = QStringLiteral("cannot read the password hash");
+      return false;
+    }
+    if (!PasswordHasher::verify(q.value(0).toString(), password)) {
+      // Count the failure through sign-in is not possible while unlocked
+      // without side effects, so record it in the persisted lockout table.
+      QSqlQuery u(m_db.db());
+      u.prepare(QStringLiteral("UPDATE auth_lockout SET failed_attempts = failed_attempts + 1, last_failure_at = ? WHERE id = 1"));
+      u.addBindValue(now);
+      (void)u.exec();
+      *why = QStringLiteral("wrong password");
+      return false;
+    }
+    if (auth.totpEnabled()) {
+      *why = QStringLiteral("pairing while two-factor authentication is on is not supported yet");
+      return false;
+    }
+    return true;
+  }
+
   bool writeBackup(QString *error) {
     if (!m_unlocked)
       return false;
@@ -386,8 +424,40 @@ private:
     if (!m_opt.requireIdentity)
       return true;
     const QString login = QString::fromUtf8(req.headers.value("tailscale-user-login"));
-    return s->peerAddress().isLoopback() && !login.isEmpty() &&
-           (m_opt.allowedLogin.isEmpty() || login == m_opt.allowedLogin);
+    if (!(s->peerAddress().isLoopback() && !login.isEmpty() &&
+          (m_opt.allowedLogin.isEmpty() || login == m_opt.allowedLogin)))
+      return false;
+    if (!m_opt.requiredCapability.isEmpty()) {
+      QByteArray caps = req.headers.value("tailscale-app-capabilities");
+      // Serve may RFC 2047 "Q"-encode the JSON.
+      if (caps.startsWith("=?utf-8?q?") && caps.endsWith("?=")) {
+        QByteArray body = caps.mid(10, caps.size() - 12);
+        QByteArray decoded;
+        for (qsizetype i = 0; i < body.size(); ++i) {
+          if (body[i] == '=' && i + 2 < body.size()) {
+            decoded.append(static_cast<char>(body.mid(i + 1, 2).toInt(nullptr, 16)));
+            i += 2;
+          } else if (body[i] == '_') {
+            decoded.append(' ');
+          } else {
+            decoded.append(body[i]);
+          }
+        }
+        caps = decoded;
+      }
+      const QJsonObject o = QJsonDocument::fromJson(caps).object();
+      if (!o.contains(m_opt.requiredCapability))
+        return false;
+    }
+    return true;
+  }
+
+  // Protocol check: clients send X-Zledger-Protocol with the protocol major
+  // version they speak. GET /v1/status answers without it so a client can
+  // learn the server's protocol first.
+  static bool protocolOk(const Request &req) {
+    const QByteArray h = req.headers.value("x-zledger-protocol").trimmed();
+    return !h.isEmpty() && h.toInt() == kProtocolVersion;
   }
 
   bool authorize(const Request &req, Device *device, Response *fail) {
@@ -404,10 +474,6 @@ private:
           *fail = errorResponse(401, "revoked", "this device was revoked");
           return false;
         }
-        if (!m_opt.allowedNodes.isEmpty() && !m_opt.allowedNodes.contains(d.name)) {
-          *fail = errorResponse(403, "node", "this device is not on the allowlist");
-          return false;
-        }
         *device = d;
         return true;
       }
@@ -422,6 +488,13 @@ private:
 
     if (!identityOk(s, req)) {
       send(s, errorResponse(403, "identity", "request is not from an allowed Tailscale user through tailscale serve"));
+      return;
+    }
+
+    if (!(p == "/v1/status" && m == "GET") && !protocolOk(req)) {
+      Response r = errorResponse(400, "protocol", "unsupported or missing client protocol version; update zledger");
+      r.json.insert("protocol", kProtocolVersion);
+      send(s, r);
       return;
     }
 
@@ -491,6 +564,18 @@ private:
       send(s, accounts(req, dev));
       return;
     }
+    if (p.startsWith("/v1/holdings")) {
+      send(s, holdings(req, dev));
+      return;
+    }
+    if (p == "/v1/transfers" && m == "GET") {
+      send(s, transfers());
+      return;
+    }
+    if (p == "/v1/quotes" && m == "GET") {
+      send(s, quotes());
+      return;
+    }
     if (p.startsWith("/v1/history")) {
       send(s, history(req));
       return;
@@ -501,10 +586,9 @@ private:
   Response pair(const Request &req) {
     const QString code = req.json.value("code").toString().trimmed();
     const QString name = req.json.value("device").toString().trimmed();
-    if (code.isEmpty() || name.isEmpty())
-      return errorResponse(400, "bad_request", "code and device are required");
-    if (!m_opt.allowedNodes.isEmpty() && !m_opt.allowedNodes.contains(name))
-      return errorResponse(403, "node", "this device name is not on the allowlist");
+    const QString password = req.json.value("password").toString();
+    if (code.isEmpty() || name.isEmpty() || password.isEmpty())
+      return errorResponse(400, "bad_request", "code, device and password are required");
     QFile f(pairingFile());
     if (!f.open(QIODevice::ReadOnly))
       return errorResponse(403, "no_pairing", "no pairing code is active");
@@ -514,6 +598,9 @@ private:
       return errorResponse(403, "expired", "the pairing code has expired");
     if (pc.value("code_hash").toString() != sha256Hex(code))
       return errorResponse(403, "bad_code", "wrong pairing code");
+    QString why;
+    if (!checkPassword(password, req.json.value("totp").toString(), &why))
+      return errorResponse(why.contains("later") ? 429 : 401, "wrong_password", why);
     QFile::remove(pairingFile());
     const QString token = randomToken();
     Device d;
@@ -601,15 +688,29 @@ private:
                                   {"manual_price_e4", h.manualPriceValue ? QJsonValue(*h.manualPriceValue) : QJsonValue()},
                                   {"manual_price_as_of",
                                    h.manualPriceAsOf.isValid() ? h.manualPriceAsOf.toString(Qt::ISODate) : QString()}});
+    Response tr = transfers();
+    Response qt = quotes();
     Response r;
     r.json = QJsonObject{{"revision", m_revision}, {"schema", m_db.schemaVersion()},
                          {"taken_at", nowIso()},   {"accounts", accounts},
                          {"bank_entries", bank},   {"brokerage_entries", brokerage},
-                         {"holdings", holdings},   {"reconcile_history", reconciles}};
+                         {"holdings", holdings},   {"reconcile_history", reconciles},
+                         {"transfers", tr.array},     {"quotes", qt.array}};
     return r;
   }
 
-  void recordChange(const QString &kind, const QString &table, qint64 id, const QString &device) {
+  // Writes the encrypted ledger file before a mutating response is sent, so
+  // durability never depends on the one-second autosave timer.
+  bool persist(Response *fail) {
+    if (m_db.save(true))
+      return true;
+    *fail = errorResponse(500, "save_failed", m_db.lastError());
+    return false;
+  }
+
+  bool recordChange(const QString &kind, const QString &table, qint64 id, const QString &device, Response *fail) {
+    if (!persist(fail))
+      return false;
     ++m_revision;
     saveRevision();
     m_changes.append(QJsonObject{{"revision", m_revision}, {"change", kind}, {"table", table}, {"id", id},
@@ -621,6 +722,7 @@ private:
     for (const Waiter &w : waiters)
       if (w.socket)
         sendChanges(w.socket, w.since);
+    return true;
   }
 
   void sendChanges(QTcpSocket *s, qint64 since) {
@@ -725,6 +827,7 @@ private:
   }
 
   Response entries(const Request &req, const Device &dev) {
+    Response saved;
     const QStringList parts = req.path.split('/', Qt::SkipEmptyParts);
     if (parts.size() < 3)
       return errorResponse(404, "not_found", "no such endpoint");
@@ -744,7 +847,8 @@ private:
         const auto newId = m_db.addBankEntry(e);
         if (!newId)
           return errorResponse(400, "rejected", m_db.lastError());
-        recordChange("create", "bank_entries", *newId, dev.name);
+        if (!recordChange("create", "bank_entries", *newId, dev.name, &saved))
+        return saved;
         r.json = bankJson(m_db, *m_db.bankEntry(*newId));
       } else {
         const BrokerageEntry e = brokerageFromJson(req.json, BrokerageEntry{});
@@ -753,7 +857,8 @@ private:
         const auto newId = m_db.addBrokerageEntry(e);
         if (!newId)
           return errorResponse(400, "rejected", m_db.lastError());
-        recordChange("create", "brokerage_entries", *newId, dev.name);
+        if (!recordChange("create", "brokerage_entries", *newId, dev.name, &saved))
+        return saved;
         r.json = brokerageJson(m_db, *m_db.brokerageEntry(*newId));
       }
       r.json.insert("revision", m_revision);
@@ -793,7 +898,8 @@ private:
           if (!m_db.updateBrokerageEntry(e))
             return errorResponse(400, "rejected", m_db.lastError());
         }
-        recordChange("update", table, id, dev.name);
+        if (!recordChange("update", table, id, dev.name, &saved))
+          return saved;
         Response r;
         r.json = kind == "bank" ? bankJson(m_db, *m_db.bankEntry(id)) : brokerageJson(m_db, *m_db.brokerageEntry(id));
         r.json.insert("revision", m_revision);
@@ -802,13 +908,15 @@ private:
       const bool ok = kind == "bank" ? m_db.deleteBankEntry(id) : m_db.deleteBrokerageEntry(id);
       if (!ok)
         return errorResponse(400, "rejected", m_db.lastError());
-      recordChange("delete", table, id, dev.name);
+      if (!recordChange("delete", table, id, dev.name, &saved))
+        return saved;
       return Response{200, QJsonObject{{"deleted", true}, {"revision", m_revision}}};
     }
     return errorResponse(405, "method", "method not allowed");
   }
 
   Response accounts(const Request &req, const Device &dev) {
+    Response saved;
     const QStringList parts = req.path.split('/', Qt::SkipEmptyParts);
     m_db.setHistoryDevice(dev.name);
     if (parts.size() == 2 && req.method == "POST") {
@@ -820,7 +928,8 @@ private:
       const auto id = m_db.addAccount(a);
       if (!id)
         return errorResponse(400, "rejected", m_db.lastError());
-      recordChange("create", "accounts", *id, dev.name);
+      if (!recordChange("create", "accounts", *id, dev.name, &saved))
+        return saved;
       Response r;
       r.status = 201;
       r.json = accountJson(m_db, *m_db.account(*id));
@@ -850,7 +959,8 @@ private:
         a.openingDate = QDate::fromString(req.json.value("opening_date").toString(), Qt::ISODate);
       if (!m_db.updateAccount(a))
         return errorResponse(400, "rejected", m_db.lastError());
-      recordChange("update", "accounts", id, dev.name);
+      if (!recordChange("update", "accounts", id, dev.name, &saved))
+        return saved;
       return Response{200, accountJson(m_db, *m_db.account(id))};
     }
     if (parts.size() == 3 && req.method == "DELETE") {
@@ -860,13 +970,15 @@ private:
         return fail;
       if (!m_db.deleteAccount(id))
         return errorResponse(400, "rejected", m_db.lastError());
-      recordChange("delete", "accounts", id, dev.name);
+      if (!recordChange("delete", "accounts", id, dev.name, &saved))
+        return saved;
       return Response{200, QJsonObject{{"deleted", true}}};
     }
     return errorResponse(405, "method", "method not allowed");
   }
 
   Response reconcile(const Request &req, const Device &dev, const Account &acct) {
+    Response saved;
     if (!usesBankEntries(acct.type))
       return errorResponse(400, "rejected", "reconcile is available for bank and credit card accounts only");
     const QDate statementDate = QDate::fromString(req.json.value("statement_date").toString(), Qt::ISODate);
@@ -900,8 +1012,120 @@ private:
       return errorResponse(400, "rejected", "the difference must be $0.00 to finish");
     if (!m_db.finishReconcile(acct.id, statementDate, statement, ids))
       return errorResponse(409, "conflict", m_db.lastError());
-    recordChange("reconcile", "accounts", acct.id, dev.name);
+    if (!recordChange("reconcile", "accounts", acct.id, dev.name, &saved))
+        return saved;
     return Response{200, QJsonObject{{"ok", true}, {"revision", m_revision}}};
+  }
+
+
+  static QJsonObject holdingJson(Database &db, const Security &h) {
+    return QJsonObject{{"id", h.id},
+                       {"version", db.rowVersion("securities", h.id)},
+                       {"ticker", h.ticker},
+                       {"name", h.name},
+                       {"manual_price", h.manualPrice},
+                       {"manual_price_e4", h.manualPriceValue ? QJsonValue(*h.manualPriceValue) : QJsonValue()},
+                       {"manual_price_as_of",
+                        h.manualPriceAsOf.isValid() ? h.manualPriceAsOf.toString(Qt::ISODate) : QString()}};
+  }
+
+  // Holdings are created by brokerage entries; the server lets clients edit
+  // them (ticker, name, manual price) with If-Match, like the desktop app.
+  Response holdings(const Request &req, const Device &dev) {
+    Response saved;
+    const QStringList parts = req.path.split('/', Qt::SkipEmptyParts);
+    if (parts.size() == 2 && req.method == "GET") {
+      Response r;
+      r.isArray = true;
+      for (const Security &h : m_db.securities())
+        r.array.append(holdingJson(m_db, h));
+      return r;
+    }
+    if (parts.size() != 3)
+      return errorResponse(404, "not_found", "holding id required");
+    const qint64 id = parts[2].toLongLong();
+    const auto h = m_db.security(id);
+    if (!h)
+      return errorResponse(404, "not_found", "no such holding");
+    if (req.method == "GET")
+      return Response{200, holdingJson(m_db, *h)};
+    if (req.method != "PUT")
+      return errorResponse(405, "method", "method not allowed");
+    const qint64 current = m_db.rowVersion("securities", id);
+    Response fail;
+    if (!ifMatch(req, current, &fail, holdingJson(m_db, *h)))
+      return fail;
+    Security n = *h;
+    if (req.json.contains("ticker"))
+      n.ticker = req.json.value("ticker").toString().trimmed();
+    if (req.json.contains("name"))
+      n.name = req.json.value("name").toString().trimmed();
+    if (req.json.contains("manual_price"))
+      n.manualPrice = req.json.value("manual_price").toBool();
+    if (req.json.contains("manual_price_e4")) {
+      if (req.json.value("manual_price_e4").isNull())
+        n.manualPriceValue.reset();
+      else
+        n.manualPriceValue = req.json.value("manual_price_e4").toInteger();
+    }
+    if (req.json.contains("manual_price_as_of"))
+      n.manualPriceAsOf = QDate::fromString(req.json.value("manual_price_as_of").toString(), Qt::ISODate);
+    m_db.setHistoryDevice(dev.name);
+    if (!m_db.updateSecurity(n))
+      return errorResponse(400, "rejected", m_db.lastError());
+    if (!recordChange("update", "securities", id, dev.name, &saved))
+      return saved;
+    Response r;
+    r.json = holdingJson(m_db, *m_db.security(id));
+    r.json.insert("revision", m_revision);
+    return r;
+  }
+
+  // Transfer links: each transfer id with the bank entries that share it.
+  // Links are created and changed through the entries' transfer_id field.
+  Response transfers() {
+    QJsonArray arr;
+    QSqlQuery q(m_db.db());
+    if (!q.exec(QStringLiteral("SELECT t.id, t.created_at, t.version FROM transfers t ORDER BY t.id")))
+      return errorResponse(500, "query", q.lastError().text());
+    while (q.next()) {
+      const qint64 id = q.value(0).toLongLong();
+      QJsonArray linked;
+      QSqlQuery e(m_db.db());
+      e.prepare(QStringLiteral("SELECT id FROM bank_entries WHERE transfer_id = ? ORDER BY id"));
+      e.addBindValue(id);
+      if (e.exec())
+        while (e.next())
+          linked.append(e.value(0).toLongLong());
+      arr.append(QJsonObject{{"id", id},
+                             {"created_at", q.value(1).toLongLong()},
+                             {"version", q.value(2).toLongLong()},
+                             {"entry_ids", linked}});
+    }
+    Response r;
+    r.isArray = true;
+    r.array = arr;
+    return r;
+  }
+
+  // Cached quotes as the server ledger holds them. Quote refresh stays on
+  // the clients for now; refreshed prices reach the ledger through entries
+  // and holdings.
+  Response quotes() {
+    QJsonArray arr;
+    QSqlQuery q(m_db.db());
+    if (!q.exec(QStringLiteral("SELECT symbol, price_e4, quote_time, fetched_at, source FROM quotes ORDER BY symbol")))
+      return errorResponse(500, "query", q.lastError().text());
+    while (q.next())
+      arr.append(QJsonObject{{"symbol", q.value(0).toString()},
+                             {"price_e4", q.value(1).toLongLong()},
+                             {"quote_time", q.value(2).toLongLong()},
+                             {"fetched_at", q.value(3).toLongLong()},
+                             {"source", q.value(4).toString()}});
+    Response r;
+    r.isArray = true;
+    r.array = arr;
+    return r;
   }
 
   Response history(const Request &req) {
@@ -996,7 +1220,8 @@ int main(int argc, char *argv[]) {
   parser.addOption({"port", "Port on 127.0.0.1.", "port", "8789"});
   parser.addOption({"backup-dir", "Backup outbox directory.", "dir"});
   parser.addOption({"allowed-login", "Tailscale login allowed to connect.", "login"});
-  parser.addOption({"allow-node", "Device name allowed to pair and connect (repeatable).", "name"});
+  parser.addOption({"require-app-capability",
+                    "Optional: require this Tailscale app capability (see the server docs).", "capability"});
   parser.addOption({"password-stdin", "Read the password for init or import from standard input."});
   parser.addPositionalArgument("command", "Command.");
   parser.addPositionalArgument("args", "Command arguments.", "[args...]");
@@ -1026,7 +1251,7 @@ int main(int argc, char *argv[]) {
     db.attachEncryptedPath(ledger);
     AuthManager auth(db);
     QString e;
-    if (!auth.setUp(pw, &e) || !db.finishCreation()) {
+    if (!auth.setUp(pw, &e)) {
       err() << "zledgerd: cannot create the ledger: " << (e.isEmpty() ? db.lastError() : e) << "\n";
       return 1;
     }
@@ -1132,10 +1357,8 @@ int main(int argc, char *argv[]) {
   o.backupDir = parser.isSet("backup-dir") ? parser.value("backup-dir") : QDir(stateDir).filePath("backups-outbox");
   o.port = static_cast<quint16>(parser.value("port").toUShort());
   o.allowedLogin = parser.value("allowed-login");
-  o.allowedNodes = parser.values("allow-node");
-  if (qEnvironmentVariableIsSet("ZLEDGERD_TEST_NO_IDENTITY"))
-    o.requireIdentity = false;
-  if (o.allowedLogin.isEmpty() && o.requireIdentity) {
+  o.requiredCapability = parser.value("require-app-capability");
+  if (o.allowedLogin.isEmpty()) {
     err() << "zledgerd: --allowed-login is required\n";
     return 2;
   }

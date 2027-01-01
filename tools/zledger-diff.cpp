@@ -236,7 +236,7 @@ QString readPasswordFromStdin(bool *ok) {
   static bool loaded = false;
   if (!loaded) {
     QFile in;
-    in.open(stdin, QIODevice::ReadOnly);
+    (void)in.open(stdin, QIODevice::ReadOnly);
     QTextStream ts(&in);
     while (!ts.atEnd())
       lines << ts.readLine();

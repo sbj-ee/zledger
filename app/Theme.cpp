@@ -11,6 +11,10 @@
 #include <QStandardPaths>
 #include <QEvent>
 #include <QFontDatabase>
+#include <QRawFont>
+#include <QSet>
+#include <QHash>
+#include <QtGlobal>
 #include <QFontInfo>
 #include <QFontMetrics>
 #include <QHeaderView>
@@ -28,6 +32,7 @@ const QColor kPaperDark("#ece2c8");
 const QColor kField("#fbf6e8");
 const QColor kBlack("#2b2721");
 const QColor kRed("#a62922");
+const QColor kStrongInk("#14110d"); // Net worth line: darker than the body ink
 const QColor kRule("#d5ccb4");
 const QColor kMargin("#e0b4a6");
 const QColor kSelected("#e6d9b8");
@@ -374,6 +379,359 @@ QColor accountAccent(AccountType type) {
   return QColor(type == AccountType::Bank ? QStringLiteral("#52748c") : QStringLiteral("#5d7d50"));
 }
 
+
+// ---------------------------------------------------------------------------
+// Money figures.
+//
+// The ledger typeface is whichever serif the system offers first (EB Garamond
+// on a typical Linux desktop, Georgia on macOS). Some of these faces default to
+// old-style figures, where 3, 4, 5, 7 and 9 drop below the baseline, so a 4 can
+// look like a 1. Money is drawn with lining, tabular figures instead.
+
+enum class FigureStyle { Lining, Oldstyle, Unknown };
+
+struct FaceFigures {
+  bool lnum = false; // the face has an 'lnum' feature that changes its digits
+  bool tnum = false; // the face has a 'tnum' feature
+  FigureStyle style = FigureStyle::Unknown;
+};
+
+quint16 be16(const QByteArray &d, qsizetype at) {
+  if (at < 0 || at + 2 > d.size())
+    return 0;
+  return static_cast<quint16>((static_cast<quint8>(d.at(at)) << 8) | static_cast<quint8>(d.at(at + 1)));
+}
+
+quint32 be32(const QByteArray &d, qsizetype at) {
+  return (static_cast<quint32>(be16(d, at)) << 16) | be16(d, at + 2);
+}
+
+// Feature tags in an OpenType GSUB table.
+QSet<QByteArray> gsubFeatures(const QByteArray &gsub) {
+  QSet<QByteArray> tags;
+  if (gsub.size() < 10)
+    return tags;
+  const qsizetype list = be16(gsub, 6);
+  const quint16 count = be16(gsub, list);
+  for (quint16 i = 0; i < count; ++i) {
+    const qsizetype rec = list + 2 + 6 * i;
+    if (rec + 6 > gsub.size())
+      break;
+    tags.insert(gsub.mid(rec, 4));
+  }
+  return tags;
+}
+
+// Glyphs that the 'lnum' feature substitutes, from its single-substitution lookups.
+QHash<quint16, quint16> lnumSubstitutions(const QByteArray &gsub) {
+  QHash<quint16, quint16> map;
+  if (gsub.size() < 10)
+    return map;
+  const qsizetype features = be16(gsub, 6);
+  const qsizetype lookups = be16(gsub, 8);
+  const quint16 featureCount = be16(gsub, features);
+  QList<quint16> lookupIds;
+  for (quint16 i = 0; i < featureCount; ++i) {
+    const qsizetype rec = features + 2 + 6 * i;
+    if (rec + 6 > gsub.size())
+      break;
+    if (gsub.mid(rec, 4) != "lnum")
+      continue;
+    const qsizetype feature = features + be16(gsub, rec + 4);
+    const quint16 n = be16(gsub, feature + 2);
+    for (quint16 k = 0; k < n; ++k)
+      lookupIds.append(be16(gsub, feature + 4 + 2 * k));
+  }
+  const quint16 lookupCount = be16(gsub, lookups);
+  for (quint16 id : lookupIds) {
+    if (id >= lookupCount)
+      continue;
+    const qsizetype lookup = lookups + be16(gsub, lookups + 2 + 2 * id);
+    if (be16(gsub, lookup) != 1) // single substitution only
+      continue;
+    const quint16 subtables = be16(gsub, lookup + 4);
+    for (quint16 s = 0; s < subtables; ++s) {
+      const qsizetype sub = lookup + be16(gsub, lookup + 6 + 2 * s);
+      const quint16 format = be16(gsub, sub);
+      const qsizetype coverage = sub + be16(gsub, sub + 2);
+      QList<quint16> glyphs;
+      if (be16(gsub, coverage) == 1) {
+        const quint16 n = be16(gsub, coverage + 2);
+        for (quint16 k = 0; k < n; ++k)
+          glyphs.append(be16(gsub, coverage + 4 + 2 * k));
+      } else if (be16(gsub, coverage) == 2) {
+        const quint16 n = be16(gsub, coverage + 2);
+        for (quint16 k = 0; k < n; ++k) {
+          const qsizetype range = coverage + 4 + 6 * k;
+          const quint16 first = be16(gsub, range);
+          const quint16 last = be16(gsub, range + 2);
+          for (quint32 g = first; g <= last && g - first < 64; ++g)
+            glyphs.append(static_cast<quint16>(g));
+        }
+      }
+      if (format == 1) {
+        const qint16 delta = static_cast<qint16>(be16(gsub, sub + 4));
+        for (quint16 g : glyphs)
+          map.insert(g, static_cast<quint16>(g + delta));
+      } else if (format == 2) {
+        const quint16 n = be16(gsub, sub + 4);
+        for (qsizetype k = 0; k < glyphs.size() && k < n; ++k)
+          map.insert(glyphs.at(k), be16(gsub, sub + 6 + 2 * k));
+      }
+    }
+  }
+  return map;
+}
+
+// Glyphs for the digits 0-9 from the cmap table (formats 4 and 12).
+QHash<char32_t, quint16> cmapDigits(const QByteArray &cmap) {
+  QHash<char32_t, quint16> map;
+  if (cmap.size() < 4)
+    return map;
+  const quint16 n = be16(cmap, 2);
+  qsizetype chosen = -1;
+  int chosenScore = -1;
+  for (quint16 i = 0; i < n; ++i) {
+    const qsizetype rec = 4 + 8 * i;
+    const quint16 platform = be16(cmap, rec);
+    const quint16 encoding = be16(cmap, rec + 2);
+    int score = -1;
+    if (platform == 3 && encoding == 10)
+      score = 4;
+    else if (platform == 0 && encoding >= 4)
+      score = 3;
+    else if (platform == 3 && encoding == 1)
+      score = 2;
+    else if (platform == 0)
+      score = 1;
+    if (score > chosenScore) {
+      chosenScore = score;
+      chosen = be32(cmap, rec + 4);
+    }
+  }
+  if (chosen < 0 || chosenScore < 0)
+    return map;
+  const quint16 format = be16(cmap, chosen);
+  if (format == 4) {
+    const quint16 segs = be16(cmap, chosen + 6) / 2;
+    const qsizetype ends = chosen + 14;
+    const qsizetype starts = ends + 2 * segs + 2;
+    const qsizetype deltas = starts + 2 * segs;
+    const qsizetype ranges = deltas + 2 * segs;
+    for (quint16 s = 0; s < segs; ++s) {
+      const quint16 end = be16(cmap, ends + 2 * s);
+      const quint16 start = be16(cmap, starts + 2 * s);
+      const qint16 delta = static_cast<qint16>(be16(cmap, deltas + 2 * s));
+      const quint16 range = be16(cmap, ranges + 2 * s);
+      if (start > 0x39 || end < 0x30)
+        continue;
+      for (quint32 c = qMax<quint32>(start, 0x30); c <= qMin<quint32>(end, 0x39); ++c) {
+        quint16 g = 0;
+        if (range == 0) {
+          g = static_cast<quint16>(c + delta);
+        } else {
+          g = be16(cmap, ranges + 2 * s + range + 2 * (c - start));
+          if (g)
+            g = static_cast<quint16>(g + delta);
+        }
+        if (g)
+          map.insert(c, g);
+      }
+    }
+  } else if (format == 12) {
+    const quint32 groups = be32(cmap, chosen + 12);
+    for (quint32 k = 0; k < groups; ++k) {
+      const qsizetype at = chosen + 16 + 12 * k;
+      const quint32 start = be32(cmap, at);
+      const quint32 end = be32(cmap, at + 4);
+      if (start > 0x39 || end < 0x30)
+        continue;
+      for (quint32 c = qMax<quint32>(start, 0x30); c <= qMin<quint32>(end, 0x39); ++c)
+        map.insert(c, static_cast<quint16>(be32(cmap, at + 8) + (c - start)));
+    }
+  }
+  return map;
+}
+
+// Classifies the default digits of a face as lining or old-style by comparing
+// their outlines with the face's own lining forms (the 'lnum' substitutes).
+FigureStyle classifyDigits(const QRawFont &raw, const QHash<quint16, quint16> &lnum) {
+  const QHash<char32_t, quint16> cmap = cmapDigits(raw.fontTable("cmap"));
+  const qreal em = raw.unitsPerEm();
+  if (cmap.isEmpty() || em <= 0)
+    return FigureStyle::Unknown;
+  if (!lnum.isEmpty()) {
+    int compared = 0;
+    int changed = 0;
+    for (char32_t c = U'0'; c <= U'9'; ++c) {
+      if (!cmap.contains(c) || !lnum.contains(cmap.value(c)))
+        continue;
+      ++compared;
+      if (lnum.value(cmap.value(c)) != cmap.value(c))
+        ++changed;
+    }
+    if (compared == 0)
+      return FigureStyle::Lining; // 'lnum' does not touch the digits
+    return changed * 2 >= compared ? FigureStyle::Oldstyle : FigureStyle::Lining;
+  }
+  // No 'lnum': old-style figures drop below the baseline (3, 4, 5, 7, 9),
+  // lining figures sit on it. QRawFont coordinates point downward in pixels.
+  int descenders = 0;
+  for (char32_t c : {U'3', U'4', U'5', U'7', U'9'}) {
+    if (!cmap.contains(c))
+      continue;
+    const QRectF box = raw.boundingRect(cmap.value(c));
+    if (box.y() + box.height() > 0.04 * raw.pixelSize())
+      ++descenders;
+  }
+  return descenders >= 2 ? FigureStyle::Oldstyle : FigureStyle::Lining;
+}
+
+FaceFigures faceFigures(const QFont &font) {
+  static QHash<QString, FaceFigures> cache;
+  const QRawFont raw = QRawFont::fromFont(font);
+  const QString key = raw.familyName() + QLatin1Char('|') + raw.styleName() + QLatin1Char('|') +
+                      QString::number(raw.weight());
+  if (cache.contains(key))
+    return cache.value(key);
+  FaceFigures info;
+  if (raw.isValid()) {
+    const QByteArray gsub = raw.fontTable("GSUB");
+    const QSet<QByteArray> features = gsubFeatures(gsub);
+    info.tnum = features.contains("tnum");
+    const QHash<quint16, quint16> lnum =
+        features.contains("lnum") ? lnumSubstitutions(gsub) : QHash<quint16, quint16>{};
+    info.style = classifyDigits(raw, lnum);
+    info.lnum = features.contains("lnum") && info.style == FigureStyle::Oldstyle;
+  }
+  cache.insert(key, info);
+  return info;
+}
+
+QString bundledFiguresFamily() {
+  static QString family;
+  static bool loaded = false;
+  if (!loaded) {
+    loaded = true;
+    for (const char *file : {":/zledger/fonts/zledgerFigures-Regular.ttf", ":/zledger/fonts/zledgerFigures-Italic.ttf"}) {
+      const int id = QFontDatabase::addApplicationFont(QLatin1String(file));
+      if (id >= 0 && family.isEmpty()) {
+        const QStringList families = QFontDatabase::applicationFontFamilies(id);
+        if (!families.isEmpty())
+          family = families.first();
+      }
+    }
+  }
+  return family;
+}
+
+// A serif with lining figures that is installed on this system.
+QString liningSerifFamily() {
+  const QStringList chain = {
+#ifdef Q_OS_MACOS
+      QStringLiteral("Times New Roman"), QStringLiteral("Times"),
+#endif
+      QStringLiteral("Liberation Serif"), QStringLiteral("Nimbus Roman"), QStringLiteral("DejaVu Serif"),
+      QStringLiteral("Times New Roman"), QStringLiteral("Times")};
+  const QStringList installed = QFontDatabase::families();
+  for (const QString &candidate : chain) {
+    if (!installed.contains(candidate, Qt::CaseInsensitive))
+      continue;
+    QFont probe(candidate);
+    probe.setPointSizeF(12);
+    if (faceFigures(probe).style != FigureStyle::Oldstyle)
+      return candidate;
+  }
+  return QString();
+}
+
+bool forceFallback() {
+  static const bool forced = qEnvironmentVariableIntValue("ZLEDGER_FORCE_MONEY_FONT_FALLBACK") == 1;
+  return forced;
+}
+
+constexpr bool kHasFontFeatures =
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    true;
+#else
+    false;
+#endif
+
+
+QFont moneyFont(const QFont &base) {
+  QFont f = base;
+  const QRawFont raw = QRawFont::fromFont(base);
+  const FaceFigures figures = faceFigures(base);
+  bool fallback = figures.style == FigureStyle::Oldstyle;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+  if (!forceFallback() && figures.lnum)
+    fallback = false;
+#endif
+  if (fallback) {
+    // Qt cannot switch figures, or this face (such as EB Garamond Bold) has no
+    // lining figures. The bundled family has no bold face, so Qt synthesizes
+    // bold from its Regular lining outlines.
+    const QString family = raw.familyName();
+    const QString bundled = bundledFiguresFamily();
+    if (!bundled.isEmpty() && family.startsWith(QLatin1String("EB Garamond"), Qt::CaseInsensitive)) {
+      f.setStyleName(QString());
+      f.setFamily(bundled);
+    } else {
+      const QString lining = liningSerifFamily();
+      if (!lining.isEmpty()) {
+        f.setStyleName(QString());
+        f.setFamily(lining);
+      }
+    }
+  }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+  if (!forceFallback()) {
+    f.setFeature(QFont::Tag("lnum"), 1);
+    f.setFeature(QFont::Tag("tnum"), 1);
+  }
+#endif
+  return f;
+}
+
+QFont moneyFont() { return moneyFont(font()); }
+
+bool moneyFontUsesFallback() { return !kHasFontFeatures || forceFallback(); }
+
+// Keeps a money widget's font in step with font size changes and restyles.
+class MoneyFontFilter : public QObject {
+public:
+  using QObject::QObject;
+
+protected:
+  bool eventFilter(QObject *object, QEvent *event) override {
+    if (object->isWidgetType() &&
+        (event->type() == QEvent::FontChange || event->type() == QEvent::Polish ||
+         event->type() == QEvent::StyleChange)) {
+      auto *widget = static_cast<QWidget *>(object);
+      if (!widget->property("zledgerMoneyFontBusy").toBool()) {
+        const QFont want = moneyFont(widget->font());
+        if (want != widget->font()) {
+          widget->setProperty("zledgerMoneyFontBusy", true);
+          widget->setFont(want);
+          widget->setProperty("zledgerMoneyFontBusy", false);
+        }
+      }
+    }
+    return QObject::eventFilter(object, event);
+  }
+};
+
+void applyMoneyFont(QWidget *widget) {
+  if (!widget)
+    return;
+  if (!widget->property("zledgerMoneyFont").toBool()) {
+    widget->setProperty("zledgerMoneyFont", true);
+    static MoneyFontFilter *filter = new MoneyFontFilter(qApp);
+    widget->installEventFilter(filter);
+  }
+  widget->setFont(moneyFont(widget->font()));
+}
+
 QFont font() {
   QFont f(resolvedFamily());
   f.setPointSizeF(11.0 * factor());
@@ -491,9 +849,14 @@ QLabel#idleLockNoticeLabel { background: transparent; color: @red; font-weight: 
 QLabel#idleLockCountdown { color: @ink; }
 QLabel#summaryHint, QLabel#quoteStatus, QLabel#accountNote { color: #665b48; font-style: italic; }
 QLabel#quoteStatus[stale="true"] { color: @red; font-weight: bold; }
+QLabel[zledgerMoneyFont="true"], QLineEdit[zledgerMoneyFont="true"] {
+  font-family: "@moneyfont";
+}
 QLabel#summaryTotal {
+  font-family: "@moneyfont";
   font-weight: bold;
   font-size: @totalfont@;
+  color: @strongink;
   border-top: 1px solid #8f8064;
   border-bottom: 3px double #8f8064;
   padding: @8px@ @6px@;
@@ -543,16 +906,18 @@ QToolTip { background-color: #fbf6e8; color: @ink; border: 1px solid #a89570; }
   scaledCss += css.mid(last);
   css = scaledCss;
   css.replace(QStringLiteral("@basefont@"), QStringLiteral("%1pt").arg(11.0 * factor()));
-  css.replace(QStringLiteral("@totalfont@"), QStringLiteral("%1pt").arg(14.0 * factor()));
+  css.replace(QStringLiteral("@totalfont@"), QStringLiteral("%1pt").arg(17.0 * factor()));
   css.replace(QStringLiteral("@paper"), kPaper.name());
   css.replace(QStringLiteral("@dark"), kPaperDark.name());
   css.replace(QStringLiteral("@ink"), kBlack.name());
+  css.replace(QStringLiteral("@strongink"), kStrongInk.name());
   css.replace(QStringLiteral("@red"), kRed.name());
   css.replace(QStringLiteral("@rule"), kRule.name());
   css.replace(QStringLiteral("@margin"), kMargin.name());
   css.replace(QStringLiteral("@bank"), QLatin1String(kBankColor));
   css.replace(QStringLiteral("@brokerage"), QLatin1String(kBrokerageColor));
   css.replace(QStringLiteral("@creditcard"), QLatin1String(kCreditCardColor));
+  css.replace(QStringLiteral("@moneyfont"), moneyFont().family());
   css.replace(QStringLiteral("@font"), resolvedFamily());
   return css;
 }
@@ -573,7 +938,8 @@ void apply(QWidget *widget) {
 }
 
 QString amountHtml(Cents amount) {
-  return QStringLiteral("<span style='color:%1;'>%2</span>").arg(ink(amount).name(), formatCents(amount).toHtmlEscaped());
+  return QStringLiteral("<span style='color:%1; font-family:&quot;%2&quot;;'>%3</span>")
+      .arg(ink(amount).name(), moneyFont().family().toHtmlEscaped(), formatCents(amount).toHtmlEscaped());
 }
 
 QTableWidget *createTable(const QStringList &headers, QWidget *parent) {
@@ -625,14 +991,16 @@ void fitRegisterColumns(QTableWidget *table, int description) {
     if (c == 0)
       width = qMax(width, textWidth(bold, QStringLiteral("2026-12-28")) + padding);
     if (monetary.contains(title))
-      width = qMax(width, textWidth(bold, QStringLiteral("$0,000.00")) + padding);
+      width = qMax(width, textWidth(QFontMetrics(moneyFont(boldFont)), QStringLiteral("$0,000.00")) + padding);
     int flexibleMinimum = width;
     for (int row = 0; row < table->rowCount(); ++row) {
       const auto *item = table->item(row, c);
       if (!item || item->data(Qt::CheckStateRole).isValid())
         continue;
       const QFontMetrics &metrics = item->data(kOpeningRole).toBool() ? bold : cells;
-      int content = textWidth(metrics, item->text()) + padding;
+      const bool moneyCell = item->data(kAmountRole).isValid() || item->data(kMoneyTextRole).isValid();
+      int content = moneyCell ? textWidth(QFontMetrics(moneyFont(item->data(kOpeningRole).toBool() ? boldFont : cellFont)), item->text()) + padding
+                              : textWidth(metrics, item->text()) + padding;
       // The opening label spans several columns.
       if (item->data(kOpeningRole).toBool() && c == 1)
         continue;
@@ -713,6 +1081,12 @@ void LedgerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
   painter->fillRect(r, background);
 
   const QVariant amount = index.data(kAmountRole);
+  static const QRegularExpression currency(QStringLiteral("-?[$][0-9]"));
+  if (amount.isValid() || index.data(kMoneyTextRole).isValid() ||
+      (!index.data(kPreOpeningMarkerRole).toBool() && opt.text.contains(currency))) {
+    opt.font = moneyFont(opt.font);
+    opt.fontMetrics = QFontMetrics(opt.font);
+  }
   painter->setFont(opt.font);
   if ((index.flags() & Qt::ItemIsUserCheckable) && index.data(Qt::CheckStateRole).isValid()) {
     const int half = px(7);

@@ -67,3 +67,23 @@ zledger_test(tst_reconcile)
 zledger_test(tst_diff)
 add_dependencies(tst_diff zledger-diff)
 target_compile_definitions(tst_diff PRIVATE ZLEDGER_DIFF_BINARY="$<TARGET_FILE:zledger-diff>")
+
+# All test targets that compile the theme embed the same money fonts as the app.
+set(ZLEDGER_MONEY_FONTS
+  "${CMAKE_SOURCE_DIR}/assets/fonts/zledgerFigures-Regular.ttf"
+  "${CMAKE_SOURCE_DIR}/assets/fonts/zledgerFigures-Italic.ttf"
+  "${CMAKE_SOURCE_DIR}/assets/fonts/OFL.txt")
+foreach(target tst_ui tst_update tst_idle)
+  qt_add_resources(${target} zledger_${target}_money_fonts
+    BASE "${CMAKE_SOURCE_DIR}/assets"
+    PREFIX "/zledger"
+    FILES ${ZLEDGER_MONEY_FONTS})
+endforeach()
+
+# Also run the money-font check on the path used by Qt older than 6.7.
+add_test(NAME tst_money_font_fallback COMMAND tst_ui moneyFontUsesLiningFigures)
+get_test_property(tst_ui ENVIRONMENT zledger_ui_env)
+set_tests_properties(tst_money_font_fallback PROPERTIES
+  ENVIRONMENT "${zledger_ui_env};ZLEDGER_FORCE_MONEY_FONT_FALLBACK=1")
+
+target_compile_definitions(tst_ui PRIVATE ZLEDGER_MONEY_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/fonts")

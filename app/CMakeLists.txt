@@ -53,6 +53,15 @@ qt_add_resources(zledger zledger_icons
   PREFIX "/zledger"
   FILES ${ZLEDGER_ICON_PNGS})
 
+# Lining, tabular figures of EB Garamond for money on Qt older than 6.7.
+qt_add_resources(zledger zledger_money_fonts
+  BASE "${CMAKE_SOURCE_DIR}/assets"
+  PREFIX "/zledger"
+  FILES
+    "${CMAKE_SOURCE_DIR}/assets/fonts/zledgerFigures-Regular.ttf"
+    "${CMAKE_SOURCE_DIR}/assets/fonts/zledgerFigures-Italic.ttf"
+    "${CMAKE_SOURCE_DIR}/assets/fonts/OFL.txt")
+
 if(APPLE)
   set(ZLEDGER_MAC_ICON "${CMAKE_SOURCE_DIR}/assets/icons/zledger.icns")
   set_source_files_properties("${ZLEDGER_MAC_ICON}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)

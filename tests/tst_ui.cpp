@@ -1,3 +1,8 @@
+#include <QFontDatabase>
+#include <QVBoxLayout>
+#include <QRawFont>
+#include <QTextLayout>
+#include <QGlyphRun>
 #include "Database.hpp"
 #include "QuoteFreshness.hpp"
 #include "Valuation.hpp"
@@ -4640,6 +4645,176 @@ private slots:
       QVERIFY(e.reconciled);
     // Reconciling the card does not reconcile the checking side of the payment.
     QVERIFY(!db.bankEntries(bank).first().reconciled);
+  }
+
+  void moneyFigureScreenshot() {
+    const QString shots = qEnvironmentVariable("ZLEDGER_SCREENSHOT_DIR");
+    if (shots.isEmpty())
+      QSKIP("Set ZLEDGER_SCREENSHOT_DIR to save screenshots.");
+    QVERIFY(QDir().mkpath(shots));
+    const QString extraFonts = qEnvironmentVariable("ZLEDGER_SCREENSHOT_FONTS");
+    QList<int> loadedFonts;
+    for (const QString &file : extraFonts.split(QLatin1Char('|'), Qt::SkipEmptyParts)) {
+      const int id = QFontDatabase::addApplicationFont(file);
+      QVERIFY2(id >= 0, qPrintable(file));
+      loadedFonts << id;
+    }
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    {
+      Database db;
+      const QString path = dir.filePath(QStringLiteral("synthetic.zledger"));
+      const QString password = QStringLiteral("test-password-for-example.com");
+      QVERIFY(db.createEncrypted(path, password));
+      const QDate opening(2026, 12, 1);
+      // 3,000,000.00 + 1,114,114.11 checking, savings, deposit 114... 
+      // Final net worth: $4,229,104.19.
+      const qint64 bank = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 111411411, 0, opening});
+      db.addAccount({0, QStringLiteral("Sample Savings"), AccountType::Bank, 300000000, 1, opening});
+      db.addAccount({0, QStringLiteral("Example Card"), AccountType::CreditCard, 144114, 2, opening});
+      const struct { int day; const char *description; qint64 amount; } entries[] = {
+          {2, "Example deposit", 14141414},
+          {3, "Example rent", -141414},
+          {4, "Contact billing@example.com", -11441},
+      };
+      qint64 sum = 111411411 + 300000000 - 144114;
+      for (const auto &row : entries) {
+        BankEntry e;
+        e.accountId = bank;
+        e.date = QDate(2026, 12, row.day);
+        e.description = QString::fromLatin1(row.description);
+        e.amount = row.amount;
+        QVERIFY(db.addBankEntry(e));
+        sum += row.amount;
+      }
+      BankEntry last;
+      last.accountId = bank;
+      last.date = QDate(2026, 12, 5);
+      last.description = QStringLiteral("Example adjustment");
+      last.amount = 422910419 - sum;
+      QVERIFY(db.addBankEntry(last));
+
+      theme::loadFontSize();
+      theme::apply(*qApp);
+      FakeQuoteProvider fake;
+      QuoteService quotes(db, fake);
+      MainWindow w(db, quotes);
+      w.resize(1400, 850);
+      w.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&w));
+      w.refresh();
+      w.showSummary();
+      scrolltest::settle();
+      QCOMPARE(w.summaryTotal()->text(), QStringLiteral("Net worth = $4,229,104.19"));
+      QVERIFY(w.grab().save(shots + QStringLiteral("/summary.png")));
+      qInfo().noquote() << "Qt" << qVersion() << "theme font" << QFontInfo(theme::font()).family()
+                        << "total font" << QFontInfo(w.summaryTotal()->font()).family()
+                        << w.summaryTotal()->font().pointSizeF() << w.summaryTotal()->font().bold();
+      w.showAccount(bank);
+      scrolltest::settle();
+      QVERIFY(w.grab().save(shots + QStringLiteral("/register.png")));
+    }
+    for (int id : loadedFonts)
+      QFontDatabase::removeApplicationFont(id);
+  }
+
+  void moneyFontUsesLiningFigures() {
+    QList<int> ids;
+    for (const char *name : {"EBGaramond12-Regular.ttf", "EBGaramond12-Bold.ttf"}) {
+      const QString path = QStringLiteral(ZLEDGER_MONEY_FIXTURES "/") + QLatin1String(name);
+      const int id = QFontDatabase::addApplicationFont(path);
+      QVERIFY2(id >= 0, qPrintable(path));
+      ids << id;
+    }
+
+    const bool fallback = theme::moneyFontUsesFallback();
+    const QFont current = theme::moneyFont();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    if (!fallback) {
+      QVERIFY(current.isFeatureSet(QFont::Tag("lnum")));
+      QVERIFY(current.isFeatureSet(QFont::Tag("tnum")));
+      QCOMPARE(current.featureValue(QFont::Tag("lnum")), 1u);
+      QCOMPARE(current.featureValue(QFont::Tag("tnum")), 1u);
+    }
+#else
+    QVERIFY(fallback);
+#endif
+
+    for (bool bold : {false, true}) {
+      QFont base(QStringLiteral("EB Garamond"));
+      base.setPixelSize(100);
+      base.setBold(bold);
+      const QFont money = theme::moneyFont(base);
+      QCOMPARE(money.bold(), bold);
+      QCOMPARE(money.pixelSize(), base.pixelSize());
+      // Newer releases of EB Garamond already use lining figures by default.
+      bool originalOldstyle = false;
+      QTextLayout original(QStringLiteral("013"), base);
+      original.beginLayout();
+      original.createLine();
+      original.endLayout();
+      for (const QGlyphRun &run : original.glyphRuns()) {
+        const QRawFont raw = run.rawFont();
+        for (quint32 glyph : run.glyphIndexes()) {
+          if (-raw.boundingRect(glyph).top() < 50)
+            originalOldstyle = true;
+        }
+      }
+      if (originalOldstyle && (fallback || bold))
+        QCOMPARE(QFontInfo(money).family(), QStringLiteral("zledger Figures"));
+      else
+        QCOMPARE(QFontInfo(money).family(), QStringLiteral("EB Garamond"));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+      if (!fallback) {
+        QVERIFY(money.isFeatureSet(QFont::Tag("lnum")));
+        QVERIFY(money.isFeatureSet(QFont::Tag("tnum")));
+      }
+#endif
+      QTextLayout layout(QStringLiteral("0123456789"), money);
+      layout.beginLayout();
+      layout.createLine();
+      layout.endLayout();
+      int digits = 0;
+      for (const QGlyphRun &run : layout.glyphRuns()) {
+        const QRawFont raw = run.rawFont();
+        for (quint32 glyph : run.glyphIndexes()) {
+          const QRectF box = raw.boundingRect(glyph);
+          // Lining figures are close to capital height and sit on the baseline.
+          QVERIFY2(-box.top() > 55, qPrintable(QStringLiteral("digit %1 top %2").arg(digits).arg(box.top())));
+          QVERIFY2(box.bottom() < 10, qPrintable(QStringLiteral("digit %1 bottom %2").arg(digits).arg(box.bottom())));
+          ++digits;
+        }
+      }
+      QCOMPARE(digits, 10);
+    }
+
+    QWidget window;
+    auto *layout = new QVBoxLayout(&window);
+    auto *label = new QLabel(QStringLiteral("Net worth = $4,229,104.19"), &window);
+    label->setObjectName(QStringLiteral("summaryTotal"));
+    auto *edit = new QLineEdit(QStringLiteral("1114.41"), &window);
+    layout->addWidget(label);
+    layout->addWidget(edit);
+    theme::apply(&window);
+    theme::applyMoneyFont(label);
+    theme::applyMoneyFont(edit);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.grab();
+    const QFont expected = theme::moneyFont();
+    QCOMPARE(QFontInfo(edit->font()).family(), QFontInfo(expected).family());
+    QFont boldBase = theme::font();
+    boldBase.setBold(true);
+    QCOMPARE(QFontInfo(label->font()).family(), QFontInfo(theme::moneyFont(boldBase)).family());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    if (!fallback) {
+      QVERIFY(label->font().isFeatureSet(QFont::Tag("lnum")));
+      QVERIFY(edit->font().isFeatureSet(QFont::Tag("tnum")));
+    }
+#endif
+    QVERIFY(QFile::exists(QStringLiteral(":/zledger/fonts/OFL.txt")));
+    for (int id : ids)
+      QFontDatabase::removeApplicationFont(id);
   }
 
 };

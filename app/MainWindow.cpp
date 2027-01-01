@@ -979,6 +979,7 @@ QWidget *MainWindow::buildSummaryPage() {
   f.setBold(true);
   f.setPointSizeF(f.pointSizeF() * 1.2);
   m_total->setFont(f);
+  theme::applyMoneyFont(m_total);
   m_total->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
   layout->addWidget(m_total);
 
@@ -1009,6 +1010,7 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
                                      card ? QStringLiteral("Opening balance owed") : QStringLiteral("Starting balance")),
                             page);
   header->setObjectName(QStringLiteral("accountHeader"));
+  theme::applyMoneyFont(header); // shows the starting balance
   header->setProperty("accountType", accountTypeName(a.type));
   header->setWordWrap(true);
   auto *headerBar = new QWidget(page);
@@ -1128,8 +1130,10 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
       t->setItem(i, 2, ro(e.description));
       t->setItem(i, 3, ro(e.symbol.isEmpty() ? e.holdingName : e.symbol));
       t->setItem(i, 4, ro(formatSharesE6(e.shares), Qt::AlignRight | Qt::AlignVCenter));
-      t->setItem(i, 5, ro(e.pricePerShare ? formatPriceE4(*e.pricePerShare) : QString(),
-                          Qt::AlignRight | Qt::AlignVCenter));
+      auto *priceItem = ro(e.pricePerShare ? formatPriceE4(*e.pricePerShare) : QString(),
+                           Qt::AlignRight | Qt::AlignVCenter);
+      priceItem->setData(theme::kMoneyTextRole, true);
+      t->setItem(i, 5, priceItem);
       t->setItem(i, 6, money(e.costBasis));
       t->setItem(i, 7, money(e.fees));
       if (e.cashAmount)
@@ -1155,6 +1159,7 @@ QWidget *MainWindow::buildAccountPage(const Account &a) {
     if (!holdings.isEmpty()) {
       auto *holdingsLabel = new QLabel(page);
       holdingsLabel->setObjectName(QStringLiteral("holdingsSummary"));
+      theme::applyMoneyFont(holdingsLabel); // share prices and market values
       QStringList lines;
       QStringList holdingTips;
       Valuator valuator(m_db, m_quotes);
@@ -1259,6 +1264,7 @@ void MainWindow::refresh() {
     if (card) {
       // A liability: show the amount owed in words, not as a negative number.
       auto *value = ro(formatOwed(v.value), Qt::AlignRight | Qt::AlignVCenter);
+      value->setData(theme::kMoneyTextRole, true);
       value->setToolTip(QStringLiteral("Amount owed on this credit card. It is subtracted in the net worth."));
       m_summaryTable->setItem(row, 2, value);
     } else {
@@ -1290,6 +1296,7 @@ void MainWindow::refresh() {
     };
     addTotalRow(QStringLiteral("Assets (bank and brokerage)"), money(s.assets));
     auto *owedItem = ro(formatOwed(s.liabilities), Qt::AlignRight | Qt::AlignVCenter);
+    owedItem->setData(theme::kMoneyTextRole, true);
     owedItem->setToolTip(QStringLiteral("Total owed on credit cards. It is subtracted from assets to give the net worth."));
     addTotalRow(QStringLiteral("Liabilities (credit cards)"), owedItem);
   }

@@ -4,6 +4,10 @@
 #include "Backup.hpp"
 #include "MainWindow.hpp"
 #include "QuoteService.hpp"
+#include "ServerMode.hpp"
+
+#include <QInputDialog>
+#include <QLineEdit>
 
 #include <QApplication>
 #include <QEvent>
@@ -101,6 +105,8 @@ AppController::~AppController() {
 }
 
 bool AppController::start() {
+  if (ServerConfig::load().configured())
+    return startServerMode();
   if (!m_auth.isSetUp()) {
     SetupDialog setup(m_auth);
     if (setup.exec() != QDialog::Accepted)
@@ -110,6 +116,51 @@ bool AppController::start() {
     return false;
   showMain();
   return true;
+}
+
+bool AppController::startServerMode() {
+  const ServerConfig config = ServerConfig::load();
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    bool ok = false;
+    const QString password = QInputDialog::getText(nullptr, QStringLiteral("zledger"),
+                                                   QStringLiteral("Ledger password for the server:"), QLineEdit::Password,
+                                                   QString(), &ok);
+    if (!ok)
+      return false;
+    delete m_server;
+    m_server = new ServerSession(m_db, config, this);
+    QString message;
+    const ServerSession::Start result = m_server->start(password, &message);
+    if (result == ServerSession::Start::Failed) {
+      QMessageBox::warning(nullptr, QStringLiteral("zledger"), message);
+      continue;
+    }
+    showMain();
+    m_window->setReadOnlyMode(result == ServerSession::Start::OfflineCache);
+    m_window->setServerBanner(m_server->bannerText());
+    connect(m_server, &ServerSession::bannerChanged, m_window, &MainWindow::setServerBanner);
+    connect(m_server, &ServerSession::ledgerChanged, this, [this] {
+      if (m_window && !QApplication::activeModalWidget())
+        m_window->refresh();
+    });
+    connect(m_server, &ServerSession::conflict, this, [this](const QString &text) {
+      QMessageBox::warning(m_window, QStringLiteral("Changed on another device"), text);
+    });
+    if (result == ServerSession::Start::Online) {
+      m_serverTimer = new QTimer(this);
+      m_serverTimer->setInterval(2000);
+      connect(m_serverTimer, &QTimer::timeout, this, [this] {
+        if (!m_server || QApplication::activeModalWidget())
+          return;
+        QString msg;
+        m_server->syncLocalChanges(&msg);
+        m_server->pollChanges();
+      });
+      m_serverTimer->start();
+    }
+    return true;
+  }
+  return false;
 }
 
 bool AppController::promptSignIn() {

@@ -35,6 +35,10 @@ public:
   ~MainWindow() override;
 
   void refresh();
+  // Server mode: banner text (empty hides it) and read-only offline view.
+  void setServerBanner(const QString &text);
+  void setReadOnlyMode(bool readOnly);
+  bool readOnlyMode() const { return m_readOnlyMode; }
   void showSummary();
   void showAccount(qint64 accountId);
 
@@ -79,7 +83,9 @@ public:
 protected:
   void showEvent(QShowEvent *event) override;
 
+
 signals:
+  void serverSettingsChanged();
   void lockRequested();
   void stayUnlockedRequested();
   void idleLockSettingChanged(int minutes);
@@ -131,6 +137,9 @@ private:
   quint64 m_registerGeneration = 0;
 
   Database &m_db;
+  QLabel *m_serverBanner = nullptr;
+  bool m_readOnlyMode = false;
+  bool refuseReadOnly();
   QuoteService &m_quotes;
   QListWidget *m_sidebar = nullptr;
   QStackedWidget *m_pages = nullptr;

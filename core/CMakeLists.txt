@@ -7,6 +7,8 @@ add_library(zledger_core STATIC
   EntryRules.hpp
   EncryptedDatabase.cpp
   Backup.cpp
+  ServerClient.cpp
+  ServerClient.hpp
   Backup.hpp
   Database.hpp
   Reconcile.cpp

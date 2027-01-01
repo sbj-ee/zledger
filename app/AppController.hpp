@@ -18,6 +18,7 @@ class MainWindow;
 class QuoteService;
 class QuoteProvider;
 class ActivityFilter;
+class ServerSession;
 
 // Owns the sign-in gate: nothing from the ledger is shown until the single
 // user has signed in. Lock (explicit or idle timeout) hides the main window
@@ -45,6 +46,7 @@ public:
 
 private:
   bool promptSignIn();
+  bool startServerMode();
   void showMain();
   QDateTime now() const;
   void updateIdle();
@@ -60,6 +62,8 @@ private:
   ActivityFilter *m_filter = nullptr;
   BackupScheduler *m_backups = nullptr;
   std::function<QDateTime()> m_clock;
+  ServerSession *m_server = nullptr;
+  QTimer *m_serverTimer = nullptr;
 };
 
 } // namespace zledger

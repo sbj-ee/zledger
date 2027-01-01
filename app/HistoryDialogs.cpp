@@ -333,7 +333,9 @@ void showDeletedEntries(QWidget *parent, Database &db, qint64 accountId) {
     } else if (const auto cash = brokerageCashEffect(r.snapshot)) {
       amount = formatCents(*cash);
     }
-    table->setItem(i, 2, ro(amount, Qt::AlignRight | Qt::AlignVCenter));
+    auto *amountItem = ro(amount, Qt::AlignRight | Qt::AlignVCenter);
+    amountItem->setData(theme::kMoneyTextRole, true);
+    table->setItem(i, 2, amountItem);
     table->setItem(i, 3, ro(localTime(r.changedAt)));
   }
   Q_UNUSED(bank);

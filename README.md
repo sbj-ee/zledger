@@ -9,7 +9,6 @@
 
 **0.10.0** — shared ledger server.
 
-
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
 bank, brokerage, and credit card accounts in one encrypted local file and shows a read-only
@@ -603,3 +602,13 @@ See [CHANGELOG.md](CHANGELOG.md) for the changes in each version and
 ## License
 
 zledger is available under the [MIT License](LICENSE).
+
+### Fonts
+
+zledger bundles **zledger Figures**, a renamed, modified copy of EB Garamond 12
+(Regular and Italic) by Georg A. Duffner and contributors, with lining, tabular
+figures. Copyright 2010–2013, Georg A. Duffner
+(<http://www.georgduffner.at/ebgaramond/>), 2013 Siva Kalyan. The fonts are
+licensed under the [SIL Open Font License 1.1](assets/fonts/OFL.txt), not under
+zledger's MIT License. The font files and this license are included in the Linux
+and macOS packages.

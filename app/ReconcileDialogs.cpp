@@ -51,6 +51,7 @@ QLabel *amountLabel(QWidget *parent, const char *name) {
   label->setTextFormat(Qt::RichText);
   label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
   label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  theme::applyMoneyFont(label);
   return label;
 }
 
@@ -77,6 +78,7 @@ public:
     m_date->setDate(QDate::currentDate());
     form->addRow(QStringLiteral("Statement date:"), m_date);
     m_ending = new QLineEdit(this);
+    theme::applyMoneyFont(m_ending);
     m_ending->setObjectName(QStringLiteral("reconcileStatementBalance"));
     m_ending->setPlaceholderText(QStringLiteral("Statement ending balance"));
     m_ending->setAlignment(Qt::AlignRight);
@@ -291,8 +293,10 @@ void showReconcileHistory(QWidget *parent, Database &db, qint64 accountId) {
     const auto &r = history.at(i);
     table->insertRow(i);
     table->setItem(i, 0, ro(r.statementDate.toString(Qt::ISODate)));
-    table->setItem(i, 1, card ? ro(formatOwed(r.endingBalance), Qt::AlignRight | Qt::AlignVCenter)
-                              : money(r.endingBalance));
+    auto *ending = card ? ro(formatOwed(r.endingBalance), Qt::AlignRight | Qt::AlignVCenter)
+                        : money(r.endingBalance);
+    ending->setData(theme::kMoneyTextRole, true);
+    table->setItem(i, 1, ending);
     table->setItem(i, 2, ro(r.finishedAt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd h:mm AP"))));
   }
   layout->addWidget(table, 1);

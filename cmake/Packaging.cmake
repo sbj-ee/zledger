@@ -28,6 +28,7 @@ if(UNIX AND NOT APPLE)
           DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
           RENAME zledger.svg)
   install(FILES ${CMAKE_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/zledger RENAME copyright)
+  install(FILES ${CMAKE_SOURCE_DIR}/assets/fonts/zledgerFigures-Regular.ttf ${CMAKE_SOURCE_DIR}/assets/fonts/zledgerFigures-Italic.ttf ${CMAKE_SOURCE_DIR}/assets/fonts/OFL.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/zledger/fonts)
   set(CPACK_GENERATOR "DEB")
   set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
   set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
@@ -39,6 +40,8 @@ elseif(APPLE)
   set(CPACK_DMG_SLA_USE_RESOURCE_FILE_LICENSE OFF)
   set(CPACK_PACKAGE_FILE_NAME "zledger-${PROJECT_VERSION}-Darwin")
   install(TARGETS zledger BUNDLE DESTINATION .)
+  # Stage the fonts before macdeployqt signs the bundle.
+  install(FILES ${CMAKE_SOURCE_DIR}/assets/fonts/zledgerFigures-Regular.ttf ${CMAKE_SOURCE_DIR}/assets/fonts/zledgerFigures-Italic.ttf ${CMAKE_SOURCE_DIR}/assets/fonts/OFL.txt DESTINATION zledger.app/Contents/Resources/fonts)
   # macdeployqt and the bundle fixes run on the staged zledger.app (zwriter approach).
   install(SCRIPT "${CMAKE_BINARY_DIR}/MacDeploy.cmake")
 endif()

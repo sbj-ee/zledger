@@ -1235,6 +1235,12 @@ private:
     q.addBindValue(source);
     if (!q.exec())
       return errorResponse(500, "query", q.lastError().text());
+    {
+      QSqlQuery clear(m_db.db());
+      clear.prepare(QStringLiteral("DELETE FROM settings WHERE key = ?"));
+      clear.addBindValue(QStringLiteral("quote_refresh_failure:") + symbol);
+      (void)clear.exec();
+    }
     if (!recordChange("quote", "quotes", 0, dev.name, &saved))
       return saved;
     return Response{200, QJsonObject{{"symbol", symbol}, {"price_e4", price}, {"revision", m_revision}}};

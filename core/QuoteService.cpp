@@ -94,11 +94,7 @@ bool QuoteService::storeQuote(const Quote &q, const QDateTime &fetchedAt) {
   if (!s.exec())
     return false;
   const QString key = failureKey(q.symbol);
-  if (m_db.ledgerWriter()) {
-    // Clear the shared failure note on the server; an empty value means none.
-    if (!m_db.setting(key).isEmpty() && !m_db.setSetting(key, QString()))
-      return false;
-  } else if (!m_db.setting(key).isEmpty()) {
+  if (!m_db.setting(key).isEmpty()) {
     QSqlQuery clear(m_db.db());
     clear.prepare(QStringLiteral("DELETE FROM settings WHERE key = ?"));
     clear.addBindValue(key);

@@ -4,7 +4,10 @@
 #include "Database.hpp"
 
 #include <QDateTime>
+#include <QByteArray>
 #include <QObject>
+#include <QPair>
+#include <QVector>
 
 #include <functional>
 
@@ -39,6 +42,7 @@ public:
 
   void setClockForTests(std::function<QDateTime()> clock) { m_clock = std::move(clock); }
   QTimer *idleTimerForTests() const { return m_idleTimer; }
+  void setServerExtraHeaderForTests(const QByteArray &name, const QByteArray &value) { m_serverExtraHeaders.append({name, value}); }
 
   BackupScheduler &backups();
   // Backup on close, while the ledger is still open. Does nothing if locked.
@@ -63,6 +67,7 @@ private:
   BackupScheduler *m_backups = nullptr;
   std::function<QDateTime()> m_clock;
   ServerSession *m_server = nullptr;
+  QVector<QPair<QByteArray, QByteArray>> m_serverExtraHeaders;
   QTimer *m_serverTimer = nullptr;
 };
 

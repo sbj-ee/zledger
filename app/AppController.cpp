@@ -129,6 +129,8 @@ bool AppController::startServerMode() {
       return false;
     delete m_server;
     m_server = new ServerSession(m_db, config, this);
+    for (const auto &h : m_serverExtraHeaders)
+      m_server->client().setExtraHeader(h.first, h.second);
     QString message;
     const ServerSession::Start result = m_server->start(password, &message);
     if (result == ServerSession::Start::Failed) {

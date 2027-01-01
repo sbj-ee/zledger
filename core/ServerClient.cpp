@@ -37,9 +37,9 @@ ServerReply ServerClient::request(const QByteArray &method, const QString &path,
   ServerReply out;
   QUrl url = m_base;
   const qsizetype q = path.indexOf('?');
-  url.setPath(url.path() + (q < 0 ? path : path.left(q)));
+  url.setPath(url.path(QUrl::FullyEncoded) + (q < 0 ? path : path.left(q)), QUrl::TolerantMode);
   if (q >= 0)
-    url.setQuery(path.mid(q + 1));
+    url.setQuery(path.mid(q + 1), QUrl::TolerantMode);
   QNetworkRequest req(url);
   req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
   req.setRawHeader("X-Zledger-Protocol", QByteArray::number(kClientProtocolVersion));

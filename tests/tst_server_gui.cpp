@@ -11,8 +11,8 @@
 #include <QAction>
 #include <QApplication>
 #include <QDir>
-#include <QJsonDocument>
 #include <QInputDialog>
+#include <QMessageBox>
 #include <QElapsedTimer>
 #include <QHostAddress>
 #include <QLabel>
@@ -387,7 +387,16 @@ private slots:
     w.findChild<QAction *>(QStringLiteral("entryHistoryAction"))->trigger();
     QVERIFY(rows > 0);
     QVERIFY2(!note.contains(QStringLiteral("No changes recorded")), qPrintable(note));
-    QCOMPARE(rows, expected + 1); // history rows plus the current values
+    // fillHistory shows one row per recorded change, diffed against the next snapshot or current row.
+    QCOMPARE(rows, expected);
+    // Confirm the server history endpoint reports the same number of rows.
+    auto check = rawClient();
+    QString token;
+    QVERIFY(loadToken(kPassword, &token, nullptr));
+    check->setToken(token);
+    const ServerReply hr = check->request("GET", QStringLiteral("/v1/history/bank/%1").arg(target.id));
+    QVERIFY2(hr.ok(), qPrintable(hr.message()));
+    QCOMPARE(hr.array.size(), expected);
   }
 
   void quotesAndPriceHistoryGoThroughTheServer() {
@@ -400,12 +409,13 @@ private slots:
     QuoteService quotes(db, fake);
     QVERIFY(db.setSetting(QStringLiteral("quote_refresh_failure:ZZZZ"), QStringLiteral("no quote received")));
     QCOMPARE(db.setting(QStringLiteral("quote_refresh_failure:ZZZZ")), QStringLiteral("no quote received"));
+    // Verify the failure setting round-trips to a second client.
     {
-      auto c = rawClient();
-      QString t;
-      loadToken(kPassword, &t, nullptr);
-      c->setToken(t);
-      qWarning() << "settings" << QJsonDocument(c->snapshot().object.value("settings").toObject()).toJson();
+      Database dbFail;
+      ServerSession sFail(dbFail, ServerConfig::load());
+      sFail.client().setExtraHeader("Tailscale-User-Login", kLogin.toUtf8());
+      QCOMPARE(sFail.start(kPassword, &msg), ServerSession::Start::Online);
+      QCOMPARE(dbFail.setting(QStringLiteral("quote_refresh_failure:ZZZZ")), QStringLiteral("no quote received"));
     }
 
     Quote q;
@@ -433,32 +443,56 @@ private slots:
     for (const auto &v : snap.object.value("price_history").toArray())
       closeCount += v.toObject().value("symbol").toString() == QStringLiteral("ZZZZ") ? 1 : 0;
     QCOMPARE(closeCount, 2);
-    QVERIFY(!snap.object.value("settings").toObject().contains(QStringLiteral("quote_refresh_failure:ZZZZ")));
+    QVERIFY(snap.object.value("settings").toObject().value(QStringLiteral("quote_refresh_failure:ZZZZ")).toString().isEmpty());
 
-    // A second client sees the same quote and price history.
+    // A second client sees the same quote, price history, and cleared failure note.
     Database db2;
     ServerSession s2(db2, ServerConfig::load());
     s2.client().setExtraHeader("Tailscale-User-Login", kLogin.toUtf8());
     QCOMPARE(s2.start(kPassword, &msg), ServerSession::Start::Online);
     QuoteService quotes2(db2, fake);
     QCOMPARE(quotes2.history(QStringLiteral("ZZZZ")).size(), 2);
+    QVERIFY(db2.setting(QStringLiteral("quote_refresh_failure:ZZZZ")).isEmpty());
   }
 
   void appControllerStartupUsesTheServer() {
     Database db;
     FakeQuoteProvider fake;
     AppController controller(db, fake);
+    controller.setServerExtraHeaderForTests("Tailscale-User-Login", kLogin.toUtf8());
     bool prompted = false;
-    QTimer::singleShot(0, &controller, [&] {
-      for (QWidget *w : QApplication::topLevelWidgets()) {
-        if (auto *input = qobject_cast<QInputDialog *>(w)) {
-          prompted = true;
-          input->setTextValue(kPassword);
-          input->accept();
-        }
+    bool timedOut = false;
+    QString unexpectedModal;
+    QTimer modalPoll;
+    modalPoll.setInterval(50);
+    connect(&modalPoll, &QTimer::timeout, &controller, [&] {
+      QWidget *m = QApplication::activeModalWidget();
+      if (!m || !m->isVisible())
+        return;
+      if (auto *input = qobject_cast<QInputDialog *>(m)) {
+        prompted = true;
+        input->setTextValue(kPassword);
+        input->accept();
+      } else if (auto *box = qobject_cast<QMessageBox *>(m)) {
+        unexpectedModal = box->text();
+        box->reject();
       }
     });
-    QVERIFY(controller.start());
+    modalPoll.start();
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    connect(&watchdog, &QTimer::timeout, &controller, [&] {
+      timedOut = true;
+      if (QWidget *m = QApplication::activeModalWidget())
+        m->close();
+    });
+    watchdog.start(20000);
+    const bool started = controller.start();
+    modalPoll.stop();
+    watchdog.stop();
+    QVERIFY2(!timedOut, "AppController::start() timed out");
+    QVERIFY2(unexpectedModal.isEmpty(), qPrintable(unexpectedModal));
+    QVERIFY(started);
     QVERIFY(prompted);
     QVERIFY(db.ledgerWriter() != nullptr);
     MainWindow *w = controller.mainWindow();

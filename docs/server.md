@@ -98,10 +98,13 @@ All bodies are JSON. Amounts are integer cents.
 | `POST /v1/entries/{bank\|brokerage}` | Create an entry |
 | `GET/PUT/DELETE /v1/entries/{bank\|brokerage}/{id}` | Read, edit, delete; edits and deletes need `If-Match: <version>` |
 | `POST /v1/accounts`, `PUT/DELETE /v1/accounts/{id}` | Accounts; edits and deletes need `If-Match` |
+| `POST /v1/accounts/{id}/move` | Reorder an account; needs `If-Match` |
 | `POST /v1/accounts/{id}/reconcile` | Finish a reconcile in one server transaction |
 | `GET /v1/holdings`, `GET/PUT /v1/holdings/{id}` | Holdings; edits need `If-Match` |
 | `GET /v1/transfers` | Transfer links and the entries that share them |
-| `GET /v1/quotes` | Cached quotes |
+| `GET/POST /v1/quotes` | Cached quotes; clients fetch and post them |
+| `POST /v1/price-history` | Daily close history posted by clients |
+| `GET /v1/settings`, `PUT /v1/settings/{key}` | Shared ledger settings (idle lock, backup folder, quote refresh failures) |
 | `GET /v1/history/{bank\|brokerage}/{id}` | Entry history, including the device |
 | `POST /v1/backup` | Back up now to the outbox |
 
@@ -111,6 +114,16 @@ written to the encrypted ledger file before the response is sent.
 Reconcile recomputes the cleared balance on the server. It refuses with
 `409` if the revision or the set of cleared entries changed, and with
 `400` unless the difference is exactly $0.00.
+
+## Quotes and price history
+
+Clients fetch quotes and daily close history from the quote provider on
+their normal refresh schedule and post the results to the server
+(`POST /v1/quotes` and `POST /v1/price-history`). Quote refresh failure
+notes are saved through `PUT /v1/settings/{key}` and cleared when a quote
+succeeds. The server never contacts quote providers itself, so `zledgerd`
+needs no outbound internet access while every paired device sees the same
+cached prices, history, and failure notes.
 
 ## Install on the server (run with sudo)
 

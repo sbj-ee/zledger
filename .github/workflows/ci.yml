@@ -72,6 +72,12 @@ jobs:
           cpack -G DEB
           dpkg-deb -c zledger_*_amd64.deb | grep -q './usr/bin/zledger$'
 
+      - name: Package server .deb
+        run: |
+          scripts/package-server-deb.sh build
+          dpkg-deb -c build/zledger-server_*_amd64.deb | grep -q './usr/bin/zledgerd$'
+          dpkg-deb -c build/zledger-server_*_amd64.deb | grep -q './usr/lib/systemd/system/zledgerd.service$'
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zledger-linux

@@ -12,6 +12,14 @@ All notable changes to zledger are documented here. The format follows
   that starts at 1 and goes up by one on each update, for optimistic
   concurrency in the shared server. Entry history records the device that
   made a change.
+- `zledgerd`, the shared ledger server (in progress): JSON API under `/v1`
+  on `127.0.0.1:8789` behind `tailscale serve`, pairing with a one-time code
+  and the ledger password, per-device tokens that `zledgerd revoke` can
+  revoke, the Tailscale login check, `If-Match` version checks with `409`
+  conflicts, long-poll changes, server-side reconcile, backups, and unlock
+  from a systemd credential with client unlock as the fallback.
+- A separate `zledger-server` .deb with a hardened systemd unit and a
+  backup copy timer. See `docs/server.md`.
 
 ## [0.9.3] — 2027-01-01
 

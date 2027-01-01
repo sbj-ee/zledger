@@ -1,0 +1,24 @@
+[Unit]
+Description=Copy zledger server backups into the Box backups folder
+Documentation=https://github.com/sbj-ee/zledger/blob/main/docs/server.md
+
+[Service]
+Type=oneshot
+# Runs as root because the outbox is private to the zledger user. Copied
+# files are given to the owner of the destination folder. Edit the
+# destination before enabling the timer.
+ExecStart=/usr/lib/zledger-server/zledger-backup-copy /var/lib/zledger/backups-outbox /home/desktop-user/Box/zledger-backups
+Nice=10
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/desktop-user/Box/zledger-backups
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes

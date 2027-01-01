@@ -1,0 +1,233 @@
+# zledger shared server (zledgerd)
+
+Status: in progress for 0.10.0. Nothing here has been deployed.
+
+`zledgerd` keeps one encrypted ledger and lets the zledger apps on your
+devices read and edit it over the tailnet. It listens on `127.0.0.1:8789`
+only. `tailscale serve` terminates TLS on tailnet port 8789 and forwards to
+it. The server package is Linux only.
+
+## Security model
+
+Every request must pass these checks:
+
+1. **Tailnet and login.** The request must arrive from `tailscale serve` on
+   the local machine and carry `Tailscale-User-Login` equal to
+   `--allowed-login`. Serve removes any identity headers a client sends, so
+   the header cannot be spoofed through serve. The server binds to localhost,
+   so nothing else can reach it.
+2. **Device token.** Every request except `GET /v1/status` and
+   `POST /v1/pair` needs `Authorization: Bearer <token>` from a paired
+   device. Tokens are 256-bit random values. The server stores only their
+   SHA-256 hashes in `devices.json`, which is mode 0600 inside the 0700
+   state directory.
+3. **Password.** Pairing requires the ledger password as well as a one-time
+   code. If the server is locked, the password is checked through the normal
+   sign-in, so the persisted lockout applies.
+
+### Why paired devices are the device allowlist
+
+`tailscale serve` identifies the user, not the device: it sets
+`Tailscale-User-Login`, `Tailscale-User-Name`, and
+`Tailscale-User-Profile-Pic`, but no node name. So "only my devices" is
+enforced by pairing. A device gets a token only when someone on the server
+runs `zledgerd pair` and the ledger password is entered. `zledgerd devices`
+lists paired devices, and `zledgerd revoke ID` revokes one. A revoked token
+is refused on its next request.
+
+### Optional hardening: Tailscale app capabilities
+
+If you want tailnet policy to limit which devices can reach the server, you
+can grant an app capability and have the server require it. This is optional
+and off by default.
+
+In the tailnet policy file, grant a capability to the devices that may
+connect, for example:
+
+```json
+"grants": [
+  {
+    "src": ["device-a", "device-b"],
+    "dst": ["server-device"],
+    "ip": ["tcp:8789"],
+    "app": { "example.com/cap/zledger": [{ "access": "use" }] }
+  }
+]
+```
+
+Start serve with `--accept-app-caps=example.com/cap/zledger`, and start
+`zledgerd` with `--require-app-capability example.com/cap/zledger`. The
+server then refuses requests whose `Tailscale-App-Capabilities` header does
+not contain that capability.
+
+## Unlock after a reboot
+
+The server unlocks itself from a systemd credential named
+`zledger-password`. systemd puts it in `%d/zledger-password`
+(`$CREDENTIALS_DIRECTORY`), readable only by the service. If the credential
+is missing or wrong, the server starts locked and a paired client can unlock
+it with `POST /v1/unlock` and the password. The password is never stored in
+the repository, logs, backups, core dumps (`LimitCORE=0`), or the
+environment.
+
+## Device storage
+
+Paired devices are kept in `devices.json` rather than a separate
+`server.sqlite`. The list is small, it is written atomically with mode
+0600 in a 0700 directory owned by `zledger`, and keeping it outside the
+encrypted ledger means devices can be listed and revoked while the ledger is
+locked.
+
+## Protocol
+
+Clients send `X-Zledger-Protocol: 1`. `GET /v1/status` answers without it
+so a client can learn the server protocol. Any other request with a missing
+or different version gets `400` with `"error": "protocol"`.
+
+## API summary
+
+All bodies are JSON. Amounts are integer cents.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /v1/status` | Server version, protocol, locked state, revision |
+| `POST /v1/pair` | `code`, `device`, `password` (and `totp` if used); returns the device token once |
+| `POST /v1/unlock` | Unlock a locked server with the password |
+| `GET /v1/snapshot` | Full ledger plus revision |
+| `GET /v1/changes?since=REV` | Long poll, up to 25 s; `wait=0` returns immediately |
+| `POST /v1/entries/{bank\|brokerage}` | Create an entry |
+| `GET/PUT/DELETE /v1/entries/{bank\|brokerage}/{id}` | Read, edit, delete; edits and deletes need `If-Match: <version>` |
+| `POST /v1/accounts`, `PUT/DELETE /v1/accounts/{id}` | Accounts; edits and deletes need `If-Match` |
+| `POST /v1/accounts/{id}/reconcile` | Finish a reconcile in one server transaction |
+| `GET /v1/holdings`, `GET/PUT /v1/holdings/{id}` | Holdings; edits need `If-Match` |
+| `GET /v1/transfers` | Transfer links and the entries that share them |
+| `GET /v1/quotes` | Cached quotes |
+| `GET /v1/history/{bank\|brokerage}/{id}` | Entry history, including the device |
+| `POST /v1/backup` | Back up now to the outbox |
+
+A stale `If-Match` returns `409` with the current row. Every change is
+written to the encrypted ledger file before the response is sent.
+
+Reconcile recomputes the cleared balance on the server. It refuses with
+`409` if the revision or the set of cleared entries changed, and with
+`400` unless the difference is exactly $0.00.
+
+## Install on the server (run with sudo)
+
+These steps are for the always-on Linux machine. Placeholders:
+`owner@example.com` is the Tailscale login, and `desktop-user` is the
+account whose Box folder receives backups.
+
+1. Install the server package:
+
+   ```sh
+   sudo apt install ./zledger-server_0.10.0_amd64.deb
+   ```
+
+   This creates the `zledger` system user if needed and installs
+   `/usr/bin/zledgerd`, the units, and the backup copy script. The service
+   is not started.
+
+2. Store the ledger password as a credential. Preferred, encrypted with the
+   host key:
+
+   ```sh
+   sudo install -d -m 0700 /etc/credstore.encrypted
+   systemd-ask-password -n | sudo systemd-creds encrypt --name=zledger-password - /etc/credstore.encrypted/zledger-password
+   sudo chmod 0600 /etc/credstore.encrypted/zledger-password
+   ```
+
+   Then in `/etc/systemd/system/zledgerd.service.d/credential.conf`:
+
+   ```ini
+   [Service]
+   LoadCredentialEncrypted=zledger-password:/etc/credstore.encrypted/zledger-password
+   ```
+
+   Alternative, a root-only plaintext file:
+
+   ```sh
+   sudo install -d -m 0700 /etc/zledger
+   systemd-ask-password -n | sudo tee /etc/zledger/password >/dev/null
+   sudo chmod 0600 /etc/zledger/password
+   ```
+
+   with:
+
+   ```ini
+   [Service]
+   LoadCredential=zledger-password:/etc/zledger/password
+   ```
+
+   Skip this step to use client unlock only.
+
+3. Set the allowed login. Copy the unit and edit the login:
+
+   ```sh
+   sudo systemctl edit --full zledgerd
+   ```
+
+   Change `--allowed-login owner@example.com`. If you used
+   `systemctl edit --full`, it writes `/etc/systemd/system/zledgerd.service`;
+   keep the credential drop-in.
+
+4. Create or import the ledger as the `zledger` user. To import a copy of an
+   existing ledger:
+
+   ```sh
+   sudo install -m 0600 -o zledger -g zledger /path/to/ledger-copy.sqlite /var/lib/zledger/zledger.sqlite.import
+   sudo -u zledger zledgerd --state-dir /var/lib/zledger import /var/lib/zledger/zledger.sqlite.import
+   sudo rm /var/lib/zledger/zledger.sqlite.import
+   ```
+
+   `import` refuses to replace an existing server ledger. For a new empty
+   ledger use `sudo -u zledger zledgerd --state-dir /var/lib/zledger init`.
+
+   Note: `import` opens the copy with the normal unlock, which upgrades an
+   older schema in that copy. Import a copy, never the original.
+
+5. Start the service:
+
+   ```sh
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now zledgerd
+   systemctl status zledgerd
+   sudo journalctl -u zledgerd -n 20
+   ```
+
+6. Publish it on the tailnet, on port 8789 only:
+
+   ```sh
+   sudo tailscale serve --bg --https=8789 http://127.0.0.1:8789
+   tailscale serve status
+   ```
+
+7. Optional backup copy to the Box folder. Edit the destination in
+   `/etc/systemd/system/zledger-backup-copy.service` or a drop-in, then:
+
+   ```sh
+   sudo systemctl enable --now zledger-backup-copy.timer
+   ```
+
+8. Pair a device:
+
+   ```sh
+   sudo -u zledger zledgerd --state-dir /var/lib/zledger pair
+   ```
+
+   Enter the code and the password in the app within 10 minutes.
+
+   ```sh
+   sudo -u zledger zledgerd --state-dir /var/lib/zledger devices
+   sudo -u zledger zledgerd --state-dir /var/lib/zledger revoke DEVICE_ID
+   ```
+
+## Building the server package
+
+```sh
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+scripts/package-server-deb.sh build
+```
+
+The package is written to `build/zledger-server_<version>_amd64.deb`.

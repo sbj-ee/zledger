@@ -853,7 +853,7 @@ QLabel[zledgerMoneyFont="true"], QLineEdit[zledgerMoneyFont="true"] {
   font-family: "@moneyfont";
 }
 QLabel#summaryTotal {
-  font-family: "@moneyfont";
+  font-family: "@boldmoneyfont";
   font-weight: bold;
   font-size: @totalfont@;
   color: @strongink;
@@ -917,6 +917,9 @@ QToolTip { background-color: #fbf6e8; color: @ink; border: 1px solid #a89570; }
   css.replace(QStringLiteral("@bank"), QLatin1String(kBankColor));
   css.replace(QStringLiteral("@brokerage"), QLatin1String(kBrokerageColor));
   css.replace(QStringLiteral("@creditcard"), QLatin1String(kCreditCardColor));
+  QFont boldBase = font();
+  boldBase.setBold(true);
+  css.replace(QStringLiteral("@boldmoneyfont"), moneyFont(boldBase).family());
   css.replace(QStringLiteral("@moneyfont"), moneyFont().family());
   css.replace(QStringLiteral("@font"), resolvedFamily());
   return css;

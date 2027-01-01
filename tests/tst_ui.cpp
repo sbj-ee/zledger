@@ -4667,7 +4667,6 @@ private slots:
       const QString password = QStringLiteral("test-password-for-example.com");
       QVERIFY(db.createEncrypted(path, password));
       const QDate opening(2026, 12, 1);
-      // 3,000,000.00 + 1,114,114.11 checking, savings, deposit 114... 
       // Final net worth: $4,229,104.19.
       const qint64 bank = *db.addAccount({0, QStringLiteral("Sample Checking"), AccountType::Bank, 111411411, 0, opening});
       db.addAccount({0, QStringLiteral("Sample Savings"), AccountType::Bank, 300000000, 1, opening});

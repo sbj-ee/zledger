@@ -67,3 +67,5 @@ zledger_test(tst_reconcile)
 zledger_test(tst_diff)
 add_dependencies(tst_diff zledger-diff)
 target_compile_definitions(tst_diff PRIVATE ZLEDGER_DIFF_BINARY="$<TARGET_FILE:zledger-diff>")
+
+zledger_test(tst_schema7)

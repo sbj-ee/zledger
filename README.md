@@ -7,7 +7,8 @@
 
 # zledger
 
-**0.9.3** — zledger-diff, a command-line tool that compares two encrypted ledgers.
+**0.10.0** — shared ledger server (in progress).
+
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps

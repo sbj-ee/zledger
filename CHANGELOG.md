@@ -4,6 +4,15 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] — Unreleased
+
+### Added
+
+- Schema 7: every account, entry, transfer, and holding has a row version
+  that starts at 1 and goes up by one on each update, for optimistic
+  concurrency in the shared server. Entry history records the device that
+  made a change.
+
 ## [0.9.3] — 2027-01-01
 
 ### Added

@@ -452,6 +452,64 @@ bool Database::migrate() {
       }
     }
   }
+  if (version < 7) {
+    // Schema 7: optimistic concurrency for the shared server. Every mutable
+    // row gets a version that starts at 1 and goes up by one on each update
+    // (triggers below), and entry history records which device made a change
+    // (NULL for changes made before schema 7 or by a local app). Columns are
+    // added only when missing.
+    auto rollback7 = [this, &restoreForeignKeys](const QString &error) {
+      m_db.rollback();
+      restoreForeignKeys();
+      setError(error);
+      return false;
+    };
+    auto hasColumn = [this](const QString &table, const QString &column, bool *found, QString *error) {
+      QSqlQuery info(m_db);
+      if (!info.exec(QStringLiteral("PRAGMA table_info(%1)").arg(table))) {
+        *error = info.lastError().text();
+        return false;
+      }
+      *found = false;
+      while (info.next())
+        if (info.value(1).toString() == column)
+          *found = true;
+      return true;
+    };
+    for (const char *table : {"accounts", "bank_entries", "brokerage_entries", "transfers", "securities"}) {
+      const QString t = QString::fromLatin1(table);
+      bool found = false;
+      QString error;
+      if (!hasColumn(t, QStringLiteral("version"), &found, &error)) {
+        rollback7(error);
+        return false;
+      }
+      if (!found && !exec(QStringLiteral("ALTER TABLE %1 ADD COLUMN version INTEGER NOT NULL DEFAULT 1").arg(t))) {
+        m_db.rollback();
+        restoreForeignKeys();
+        return false;
+      }
+      if (!exec(QStringLiteral("CREATE TRIGGER IF NOT EXISTS %1_bump_version AFTER UPDATE ON %1 "
+                               "WHEN NEW.version = OLD.version "
+                               "BEGIN UPDATE %1 SET version = OLD.version + 1 WHERE id = NEW.id; END")
+                    .arg(t))) {
+        m_db.rollback();
+        restoreForeignKeys();
+        return false;
+      }
+    }
+    bool found = false;
+    QString error;
+    if (!hasColumn(QStringLiteral("entry_history"), QStringLiteral("device"), &found, &error)) {
+      rollback7(error);
+      return false;
+    }
+    if (!found && !exec(QStringLiteral("ALTER TABLE entry_history ADD COLUMN device TEXT"))) {
+      m_db.rollback();
+      restoreForeignKeys();
+      return false;
+    }
+  }
   if (!exec(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion)) || !m_db.commit()) {
     setError(m_db.lastError().text());
     m_db.rollback();
@@ -1386,7 +1444,7 @@ bool Database::recordEntryHistory(EntryKind kind, qint64 entryId, qint64 account
     stored.insert(QStringLiteral("account_type"), accountType);
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("INSERT INTO entry_history (entry_id, account_id, account_name, entry_kind, change_type, "
-                           "changed_at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)"));
+                           "changed_at, snapshot, device) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"));
   q.addBindValue(entryId);
   q.addBindValue(accountId);
   q.addBindValue(accountName);
@@ -1394,6 +1452,7 @@ bool Database::recordEntryHistory(EntryKind kind, qint64 entryId, qint64 account
   q.addBindValue(changeType);
   q.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
   q.addBindValue(QString::fromUtf8(QJsonDocument(stored).toJson(QJsonDocument::Compact)));
+  q.addBindValue(m_historyDevice.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(m_historyDevice));
   if (!q.exec()) {
     setError(q.lastError().text());
     return false;
@@ -1415,13 +1474,15 @@ QVector<EntryHistoryRecord> readHistory(QSqlQuery &q) {
     r.changedAt = QDateTime::fromString(q.value(6).toString(), Qt::ISODate).toUTC();
     r.changedAt.setTimeZone(QTimeZone::utc());
     r.snapshot = QJsonDocument::fromJson(q.value(7).toString().toUtf8()).object();
+    r.device = q.value(8).toString();
     out.append(r);
   }
   return out;
 }
 
 const QString kHistorySelect = QStringLiteral(
-    "SELECT id, entry_id, account_id, account_name, entry_kind, change_type, changed_at, snapshot FROM entry_history ");
+    "SELECT id, entry_id, account_id, account_name, entry_kind, change_type, changed_at, snapshot, device "
+    "FROM entry_history ");
 } // namespace
 
 QVector<EntryHistoryRecord> Database::entryHistory(EntryKind kind, qint64 entryId) {
@@ -1479,4 +1540,25 @@ QVector<EntryHistoryRecord> Database::liveEntryHistory(EntryKind kind, qint64 en
   return out;
 }
 
+qint64 Database::rowVersion(const QString &table, qint64 id) {
+  static const QStringList allowed = {QStringLiteral("accounts"), QStringLiteral("bank_entries"),
+                                      QStringLiteral("brokerage_entries"), QStringLiteral("transfers"),
+                                      QStringLiteral("securities")};
+  if (!allowed.contains(table)) {
+    setError(QStringLiteral("Unknown table for row versions."));
+    return -1;
+  }
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("SELECT version FROM %1 WHERE id = ?").arg(table));
+  q.addBindValue(id);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return -1;
+  }
+  if (!q.next())
+    return 0;
+  return q.value(0).toLongLong();
+}
+
 } // namespace zledger
+

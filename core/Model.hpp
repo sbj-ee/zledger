@@ -179,6 +179,7 @@ struct EntryHistoryRecord {
   bool deleted = false; // false = edit, true = delete
   QDateTime changedAt;  // UTC
   QJsonObject snapshot; // the full prior row; money as integer cents, prices e4, shares e6
+  QString device;       // schema 7: device that made the change; empty if unknown
 };
 
 } // namespace zledger

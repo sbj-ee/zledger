@@ -20,7 +20,7 @@ namespace zledger {
 // authenticated ciphertext on disk. open(":memory:") is for transient use.
 class Database {
 public:
-  static constexpr int kSchemaVersion = 6;
+  static constexpr int kSchemaVersion = 7;
 
   Database();
   ~Database();
@@ -58,6 +58,14 @@ public:
   int schemaVersion();
 
   QSqlDatabase db() { return m_db; }
+
+  // Schema 7: optimistic concurrency. Row versions of mutable tables.
+  // Returns 0 when the row does not exist, -1 on error.
+  qint64 rowVersion(const QString &table, qint64 id);
+  // Device name recorded in entry history rows written from now on (server
+  // use). Empty means NULL.
+  void setHistoryDevice(const QString &device) { m_historyDevice = device; }
+  QString historyDevice() const { return m_historyDevice; }
 
   // Lockout state must be readable before decryption; encrypted ledgers keep
   // these counters in a small sidecar file containing no ledger data.
@@ -169,6 +177,7 @@ private:
   int m_savedChanges = 0;
   std::unique_ptr<class QTimer> m_autosave;
   std::unique_ptr<QLockFile> m_lockFile;
+  QString m_historyDevice;
 
 public:
   // First save of a newly created ledger happens once the user exists.

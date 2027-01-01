@@ -74,6 +74,11 @@ QString QuoteService::refreshSummaryText(int updated, int manualSkipped, int fai
 }
 
 bool QuoteService::storeQuote(const Quote &q, const QDateTime &fetchedAt) {
+  if (m_db.ledgerWriter()) {
+    if (q.price <= 0)
+      return false;
+    return m_db.ledgerWriter()->storeQuote(q.symbol, q.price, q.time, m_provider.name());
+  }
   if (q.price <= 0)
     return false;
   QSqlQuery s(m_db.db());

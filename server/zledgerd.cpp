@@ -319,8 +319,28 @@ private:
       return false;
     }
     if (auth.totpEnabled()) {
-      *why = QStringLiteral("pairing while two-factor authentication is on is not supported yet");
-      return false;
+      if (totp.trimmed().isEmpty()) {
+        *why = QStringLiteral("authenticator code required");
+        return false;
+      }
+      QSqlQuery t(m_db.db());
+      if (!t.exec(QStringLiteral("SELECT totp_secret, totp_last_step FROM auth_user WHERE id = 1")) || !t.next()) {
+        *why = QStringLiteral("cannot read the authenticator settings");
+        return false;
+      }
+      const qint64 step = Totp::verify(t.value(0).toByteArray(), totp, now, t.value(1).toLongLong());
+      if (step < 0) {
+        QSqlQuery u(m_db.db());
+        u.prepare(QStringLiteral("UPDATE auth_lockout SET failed_attempts = failed_attempts + 1, last_failure_at = ? WHERE id = 1"));
+        u.addBindValue(now);
+        (void)u.exec();
+        *why = QStringLiteral("wrong authenticator code");
+        return false;
+      }
+      QSqlQuery w(m_db.db());
+      w.prepare(QStringLiteral("UPDATE auth_user SET totp_last_step = ? WHERE id = 1"));
+      w.addBindValue(step);
+      (void)w.exec();
     }
     return true;
   }
@@ -526,7 +546,10 @@ private:
       if (!m_unlocked) {
         QString why;
         if (!unlock(req.json.value("password").toString(), req.json.value("totp").toString(), &why)) {
-          send(s, errorResponse(why.contains("later") ? 429 : 401, "unlock_failed", why));
+          Response r = errorResponse(why.contains("later") ? 429 : 401, "unlock_failed", why);
+          if (why.contains("authenticator code required"))
+            r.json.insert("totp_required", true);
+          send(s, r);
           return;
         }
       }
@@ -568,6 +591,14 @@ private:
       send(s, holdings(req, dev));
       return;
     }
+    if (p == "/v1/quotes" && m == "POST") {
+      send(s, postQuote(req, dev));
+      return;
+    }
+    if (p.startsWith("/v1/settings")) {
+      send(s, settings(req, dev));
+      return;
+    }
     if (p == "/v1/transfers" && m == "GET") {
       send(s, transfers());
       return;
@@ -599,8 +630,12 @@ private:
     if (pc.value("code_hash").toString() != sha256Hex(code))
       return errorResponse(403, "bad_code", "wrong pairing code");
     QString why;
-    if (!checkPassword(password, req.json.value("totp").toString(), &why))
-      return errorResponse(why.contains("later") ? 429 : 401, "wrong_password", why);
+    if (!checkPassword(password, req.json.value("totp").toString(), &why)) {
+      Response bad = errorResponse(why.contains("later") ? 429 : 401, "wrong_password", why);
+      if (why.contains("authenticator code required"))
+        bad.json.insert("totp_required", true);
+      return bad;
+    }
     QFile::remove(pairingFile());
     const QString token = randomToken();
     Device d;
@@ -688,6 +723,30 @@ private:
                                   {"manual_price_e4", h.manualPriceValue ? QJsonValue(*h.manualPriceValue) : QJsonValue()},
                                   {"manual_price_as_of",
                                    h.manualPriceAsOf.isValid() ? h.manualPriceAsOf.toString(Qt::ISODate) : QString()}});
+    QJsonArray historyRows;
+    {
+      QSqlQuery hq(m_db.db());
+      if (hq.exec(QStringLiteral("SELECT id, entry_id, account_id, account_name, entry_kind, change_type, changed_at, snapshot, device "
+                                 "FROM entry_history ORDER BY id"))) {
+        while (hq.next())
+          historyRows.append(QJsonObject{{"id", hq.value(0).toLongLong()},
+                                         {"entry_id", hq.value(1).toLongLong()},
+                                         {"account_id", hq.value(2).toLongLong()},
+                                         {"account_name", hq.value(3).toString()},
+                                         {"entry_kind", hq.value(4).toString()},
+                                         {"change_type", hq.value(5).toString()},
+                                         {"changed_at", hq.value(6).toString()},
+                                         {"snapshot", hq.value(7).toString()},
+                                         {"device", hq.value(8).toString()}});
+      }
+    }
+    QJsonArray closes;
+    {
+      QSqlQuery cq(m_db.db());
+      if (cq.exec(QStringLiteral("SELECT symbol, price_date, close_e4 FROM price_history ORDER BY symbol, price_date")))
+        while (cq.next())
+          closes.append(QJsonObject{{"symbol", cq.value(0).toString()}, {"date", cq.value(1).toString()}, {"close_e4", cq.value(2).toLongLong()}});
+    }
     Response tr = transfers();
     Response qt = quotes();
     Response r;
@@ -695,7 +754,9 @@ private:
                          {"taken_at", nowIso()},   {"accounts", accounts},
                          {"bank_entries", bank},   {"brokerage_entries", brokerage},
                          {"holdings", holdings},   {"reconcile_history", reconciles},
-                         {"transfers", tr.array},     {"quotes", qt.array}};
+                         {"transfers", tr.array},     {"quotes", qt.array},
+                         {"entry_history", historyRows},
+                         {"price_history", closes}};
     return r;
   }
 
@@ -944,6 +1005,24 @@ private:
 
     if (parts.size() == 4 && parts[3] == "reconcile" && req.method == "POST")
       return reconcile(req, dev, *acct);
+    if (parts.size() == 4 && parts[3] == "move" && req.method == "POST") {
+      Response savedMove;
+      const int direction = req.json.value("direction").toInt();
+      if (direction != -1 && direction != 1)
+        return errorResponse(400, "bad_request", "direction must be -1 or 1");
+      const qint64 current = m_db.rowVersion("accounts", id);
+      Response fail;
+      if (!ifMatch(req, current, &fail, accountJson(m_db, *acct)))
+        return fail;
+      if (!m_db.moveAccount(id, direction))
+        return errorResponse(400, "rejected", m_db.lastError().isEmpty() ? QStringLiteral("cannot move the account") : m_db.lastError());
+      if (!recordChange("move", "accounts", id, dev.name, &savedMove))
+        return savedMove;
+      Response r;
+      r.json = accountJson(m_db, *m_db.account(id));
+      r.json.insert("revision", m_revision);
+      return r;
+    }
 
     if (parts.size() == 3 && req.method == "PUT") {
       const qint64 current = m_db.rowVersion("accounts", id);
@@ -1126,6 +1205,58 @@ private:
     r.isArray = true;
     r.array = arr;
     return r;
+  }
+
+
+  // Quotes are fetched by a client (which already has the quote provider and
+  // its refresh schedule) and posted here, so every device sees the same
+  // cached prices. The server does not contact quote providers itself.
+  Response postQuote(const Request &req, const Device &dev) {
+    Response saved;
+    const QString symbol = req.json.value("symbol").toString().trimmed().toUpper();
+    const qint64 price = req.json.value("price_e4").toInteger();
+    if (symbol.isEmpty() || price <= 0)
+      return errorResponse(400, "bad_request", "symbol and a positive price_e4 are required");
+    const qint64 quoteTime = req.json.value("quote_time").toInteger(QDateTime::currentSecsSinceEpoch());
+    const QString source = req.json.value("source").toString();
+    QSqlQuery q(m_db.db());
+    q.prepare(QStringLiteral("INSERT INTO quotes (symbol, price_e4, quote_time, fetched_at, source) VALUES (?, ?, ?, ?, ?) "
+                             "ON CONFLICT(symbol) DO UPDATE SET price_e4 = excluded.price_e4, quote_time = excluded.quote_time, "
+                             "fetched_at = excluded.fetched_at, source = excluded.source"));
+    q.addBindValue(symbol);
+    q.addBindValue(price);
+    q.addBindValue(quoteTime);
+    q.addBindValue(QDateTime::currentSecsSinceEpoch());
+    q.addBindValue(source);
+    if (!q.exec())
+      return errorResponse(500, "query", q.lastError().text());
+    if (!recordChange("quote", "quotes", 0, dev.name, &saved))
+      return saved;
+    return Response{200, QJsonObject{{"symbol", symbol}, {"price_e4", price}, {"revision", m_revision}}};
+  }
+
+  // Ledger settings (idle lock, backup folder). GET lists them, PUT /v1/settings/{key} sets one.
+  Response settings(const Request &req, const Device &dev) {
+    Response saved;
+    const QStringList parts = req.path.split('/', Qt::SkipEmptyParts);
+    if (parts.size() == 2 && req.method == "GET") {
+      QJsonObject o;
+      QSqlQuery q(m_db.db());
+      if (q.exec(QStringLiteral("SELECT key, value FROM settings ORDER BY key")))
+        while (q.next())
+          o.insert(q.value(0).toString(), q.value(1).toString());
+      return Response{200, o};
+    }
+    if (parts.size() != 3 || req.method != "PUT")
+      return errorResponse(405, "method", "method not allowed");
+    const QString key = QUrl::fromPercentEncoding(parts[2].toUtf8());
+    if (!req.json.contains("value"))
+      return errorResponse(400, "bad_request", "value is required");
+    if (!m_db.setSetting(key, req.json.value("value").toString()))
+      return errorResponse(400, "rejected", m_db.lastError());
+    if (!recordChange("setting", "settings", 0, dev.name, &saved))
+      return saved;
+    return Response{200, QJsonObject{{"key", key}, {"value", req.json.value("value").toString()}}};
   }
 
   Response history(const Request &req) {

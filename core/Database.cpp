@@ -550,6 +550,12 @@ std::optional<Account> Database::account(qint64 id) {
 }
 
 std::optional<qint64> Database::addAccount(const Account &a) {
+  if (m_writer) {
+    auto r = m_writer->addAccount(a);
+    if (!r) setError(m_writer->lastError());
+    return r;
+  }
+
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("INSERT INTO accounts (name, type, starting_balance_cents, sort_order, opening_date) "
                            "VALUES (?, ?, ?, ?, ?)"));
@@ -575,6 +581,12 @@ std::optional<qint64> Database::addAccount(const Account &a) {
 }
 
 bool Database::moveAccount(qint64 id, int direction) {
+  if (m_writer) {
+    const bool ok = m_writer->moveAccount(id, direction);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   if (direction != -1 && direction != 1)
     return false;
   QVector<Account> list = accounts();
@@ -646,6 +658,12 @@ QVector<BankEntry> Database::bankEntries(qint64 accountId) {
 }
 
 std::optional<qint64> Database::addBankEntry(const BankEntry &e) {
+  if (m_writer) {
+    auto r = m_writer->addBankEntry(e);
+    if (!r) setError(m_writer->lastError());
+    return r;
+  }
+
   QString transferError;
   if (!ensureTransfer(m_db, e.transferId, &transferError)) {
     setError(transferError);
@@ -772,6 +790,12 @@ std::optional<qint64> Database::resolveSecurity(const BrokerageEntry &e) {
 }
 
 std::optional<qint64> Database::addBrokerageEntry(const BrokerageEntry &e) {
+  if (m_writer) {
+    auto r = m_writer->addBrokerageEntry(e);
+    if (!r) setError(m_writer->lastError());
+    return r;
+  }
+
   const auto securityId = resolveSecurity(e);
   if (!securityId)
     return std::nullopt;
@@ -824,6 +848,12 @@ bool ensureTransfer(QSqlDatabase &db, const std::optional<qint64> &id, QString *
 } // namespace
 
 bool Database::updateAccount(const Account &a) {
+  if (m_writer) {
+    const bool ok = m_writer->updateAccount(a);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   const auto existing = account(a.id);
   if (!existing) {
     setError(QStringLiteral("The account no longer exists."));
@@ -864,6 +894,12 @@ int Database::entryCount(qint64 accountId) {
 }
 
 bool Database::deleteAccount(qint64 id) {
+  if (m_writer) {
+    const bool ok = m_writer->deleteAccount(id);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   if (!account(id)) {
     setError(QStringLiteral("The account no longer exists."));
     return false;
@@ -887,6 +923,12 @@ bool Database::deleteAccount(qint64 id) {
 }
 
 bool Database::updateBankEntry(const BankEntry &e) {
+  if (m_writer) {
+    const bool ok = m_writer->updateBankEntry(e);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   const auto prior = bankEntry(e.id);
   if (!prior || prior->accountId != e.accountId) {
     setError(QStringLiteral("The entry no longer exists."));
@@ -944,6 +986,12 @@ bool Database::updateBankEntry(const BankEntry &e) {
 }
 
 bool Database::deleteBankEntry(qint64 id) {
+  if (m_writer) {
+    const bool ok = m_writer->deleteBankEntry(id);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   const auto prior = bankEntry(id);
   if (!prior) {
     setError(QStringLiteral("The entry no longer exists."));
@@ -981,6 +1029,12 @@ bool Database::deleteBankEntry(qint64 id) {
 }
 
 bool Database::setBankEntryFlags(qint64 id, bool cleared, bool reconciled) {
+  if (m_writer) {
+    const bool ok = m_writer->setBankEntryFlags(id, cleared, reconciled);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("UPDATE bank_entries SET cleared = ?, reconciled = ? WHERE id = ?"));
   q.addBindValue(cleared ? 1 : 0);
@@ -1000,6 +1054,12 @@ bool Database::setBankEntryFlags(qint64 id, bool cleared, bool reconciled) {
 }
 
 bool Database::updateBrokerageEntry(const BrokerageEntry &e) {
+  if (m_writer) {
+    const bool ok = m_writer->updateBrokerageEntry(e);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   const auto prior = brokerageEntry(e.id);
   if (!prior || prior->accountId != e.accountId) {
     setError(QStringLiteral("The entry no longer exists."));
@@ -1061,6 +1121,12 @@ bool Database::updateBrokerageEntry(const BrokerageEntry &e) {
 }
 
 bool Database::deleteBrokerageEntry(qint64 id) {
+  if (m_writer) {
+    const bool ok = m_writer->deleteBrokerageEntry(id);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   const auto prior = brokerageEntry(id);
   if (!prior) {
     setError(QStringLiteral("The entry no longer exists."));
@@ -1107,6 +1173,12 @@ QString Database::setting(const QString &key, const QString &fallback) {
 }
 
 bool Database::setSetting(const QString &key, const QString &value) {
+  if (m_writer) {
+    const bool ok = m_writer->setSetting(key, value);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
       "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"));
@@ -1121,6 +1193,12 @@ bool Database::setSetting(const QString &key, const QString &value) {
 }
 
 bool Database::setBankEntryCleared(qint64 id, bool cleared) {
+  if (m_writer) {
+    const bool ok = m_writer->setBankEntryCleared(id, cleared);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("UPDATE bank_entries SET cleared = ? WHERE id = ?"));
   q.addBindValue(cleared ? 1 : 0);
@@ -1182,6 +1260,11 @@ std::optional<ReconcileRecord> Database::lastReconcile(qint64 accountId) {
 
 bool Database::finishReconcile(qint64 accountId, QDate statementDate, Cents endingBalance,
                                const QVector<qint64> &entryIds, QDateTime finishedAt) {
+  if (m_writer) {
+    const bool ok = m_writer->finishReconcile(accountId, statementDate, endingBalance, entryIds);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
   if (!finishedAt.isValid())
     finishedAt = QDateTime::currentDateTimeUtc();
   if (!m_db.transaction()) {
@@ -1275,6 +1358,12 @@ std::optional<Security> Database::securityByTicker(const QString &ticker) {
 }
 
 bool Database::updateSecurity(const Security &in) {
+  if (m_writer) {
+    const bool ok = m_writer->updateSecurity(in);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   Security s = in;
   s.ticker = s.ticker.trimmed().toUpper();
   s.name = s.name.trimmed();

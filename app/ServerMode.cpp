@@ -1,5 +1,14 @@
 #include "ServerMode.hpp"
 
+#include <QApplication>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QLocale>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QTimer>
+#include <QUrl>
+
 #include "Model.hpp"
 
 #include <QDateTime>
@@ -93,8 +102,17 @@ bool loadToken(const QString &password, QString *token, QString *error) {
   return true;
 }
 
+
 ServerSession::ServerSession(Database &db, ServerConfig config, QObject *parent)
-    : QObject(parent), m_db(db), m_config(std::move(config)), m_client(QUrl(m_config.url)) {}
+    : QObject(parent), LedgerWriter(), m_db(db), m_config(std::move(config)), m_client(QUrl(m_config.url)) {
+  m_client.setTimeoutMs(10000);
+}
+
+ServerSession::~ServerSession() {
+  stopLongPoll();
+  if (m_db.ledgerWriter() == this)
+    m_db.setLedgerWriter(nullptr);
+}
 
 void ServerSession::setBanner(const QString &text) {
   if (m_banner == text)
@@ -103,10 +121,18 @@ void ServerSession::setBanner(const QString &text) {
   emit bannerChanged(text);
 }
 
+QString ServerSession::offlineBanner(const QString &takenAt) {
+  const QDateTime t = QDateTime::fromString(takenAt, Qt::ISODate).toLocalTime();
+  return QStringLiteral("Offline copy from %1. Read-only until the server is reachable.")
+      .arg(t.isValid() ? QLocale().toString(t, QStringLiteral("MMM d, yyyy h:mm AP")) : takenAt);
+}
+
 bool ServerSession::loadSnapshot(QString *message) {
   ServerReply r = m_client.snapshot();
   if (!r.ok()) {
     if (message) *message = r.message();
+    if (!r.reached())
+      goOffline();
     return false;
   }
   QString error;
@@ -118,9 +144,11 @@ bool ServerSession::loadSnapshot(QString *message) {
     if (message) *message = error;
     return false;
   }
-  m_base = r.object;
   m_revision = r.object.value(QStringLiteral("revision")).toInteger();
   m_takenAt = r.object.value(QStringLiteral("taken_at")).toString();
+  m_haveSnapshot = true;
+  QDir().mkpath(QFileInfo(OfflineCache::defaultPath()).absolutePath());
+  (void)OfflineCache::write(r.object, m_password, OfflineCache::defaultPath(), &error);
   return true;
 }
 
@@ -133,6 +161,7 @@ ServerSession::Start ServerSession::start(const QString &password, QString *mess
     return Start::Failed;
   }
   m_client.setToken(token);
+  m_db.setLedgerWriter(this);
   ServerReply st = m_client.status();
   if (st.reached() && st.ok()) {
     if (st.object.value(QStringLiteral("protocol")).toInt() != kClientProtocolVersion) {
@@ -141,25 +170,31 @@ ServerSession::Start ServerSession::start(const QString &password, QString *mess
     }
     if (st.object.value(QStringLiteral("locked")).toBool()) {
       ServerReply u = m_client.unlock(password);
+      if (!u.ok() && u.object.value(QStringLiteral("totp_required")).toBool()) {
+        bool ok = false;
+        const QString code = QInputDialog::getText(nullptr, QStringLiteral("zledger"),
+                                                   QStringLiteral("Authenticator code:"), QLineEdit::Normal, QString(), &ok);
+        if (!ok)
+          return Start::Failed;
+        u = m_client.unlock(password, code);
+      }
       if (!u.ok()) {
         if (message) *message = u.message();
         return Start::Failed;
       }
     }
-    if (loadSnapshot(message)) {
-      m_readOnly = false;
-      saveCache();
-      setBanner(QString());
-      return Start::Online;
-    }
-    return Start::Failed;
+    if (!loadSnapshot(message))
+      return Start::Failed;
+    m_readOnly = false;
+    setBanner(QString());
+    startLongPoll();
+    return Start::Online;
   }
   if (st.reached()) {
     if (message) *message = st.message();
     return Start::Failed;
   }
 
-  // Offline: read-only cached view.
   QString takenAt;
   m_db.close();
   if (!OfflineCache::open(m_db, OfflineCache::defaultPath(), password, &takenAt, &error)) {
@@ -169,39 +204,175 @@ ServerSession::Start ServerSession::start(const QString &password, QString *mess
     return Start::Failed;
   }
   m_readOnly = true;
-  const QDateTime t = QDateTime::fromString(takenAt, Qt::ISODate).toLocalTime();
-  setBanner(QStringLiteral("Offline copy from %1. Read-only until the server is reachable.")
-                .arg(t.isValid() ? QLocale().toString(t, QStringLiteral("MMM d, yyyy h:mm AP")) : takenAt));
+  m_takenAt = takenAt;
+  setBanner(offlineBanner(takenAt));
+  startReconnectTimer();
   return Start::OfflineCache;
 }
 
-void ServerSession::saveCache() {
-  if (m_readOnly || m_base.isEmpty())
+void ServerSession::goOffline() {
+  if (m_readOnly)
     return;
-  QString error;
-  QDir().mkpath(QFileInfo(OfflineCache::defaultPath()).absolutePath());
-  (void)OfflineCache::write(m_base, m_password, OfflineCache::defaultPath(), &error);
+  stopLongPoll();
+  // Keep showing the last snapshot, read-only. It is also what the cache holds.
+  m_readOnly = true;
+  setBanner(offlineBanner(m_takenAt));
+  emit readOnlyChanged(true);
+  startReconnectTimer();
 }
 
-namespace {
-
-QJsonObject findById(const QJsonArray &a, qint64 id) {
-  for (const auto &v : a)
-    if (v.toObject().value(QStringLiteral("id")).toInteger() == id)
-      return v.toObject();
-  return {};
+void ServerSession::startReconnectTimer() {
+  if (!m_reconnectTimer) {
+    m_reconnectTimer = new QTimer(this);
+    m_reconnectTimer->setInterval(5000);
+    connect(m_reconnectTimer, &QTimer::timeout, this, &ServerSession::tryReconnect);
+  }
+  m_reconnectTimer->start();
 }
 
-bool differs(const QJsonObject &a, const QJsonObject &b, std::initializer_list<const char *> keys) {
-  for (const char *k : keys)
-    if (a.value(QLatin1String(k)) != b.value(QLatin1String(k)))
-      return true;
+void ServerSession::tryReconnect() {
+  if (!m_readOnly)
+    return;
+  ServerReply st = m_client.status();
+  if (!st.reached() || !st.ok())
+    return;
+  if (st.object.value(QStringLiteral("locked")).toBool()) {
+    ServerReply u = m_client.unlock(m_password);
+    if (!u.ok())
+      return;
+  }
+  // Load into a fresh in-memory database: the cache was opened read-only.
+  m_db.close();
+  QString message;
+  if (!m_db.open(QStringLiteral(":memory:")) || !loadSnapshot(&message))
+    return;
+  m_reconnectTimer->stop();
+  m_readOnly = false;
+  setBanner(QString());
+  emit readOnlyChanged(false);
+  emit ledgerChanged();
+  startLongPoll();
+}
+
+void ServerSession::startLongPoll() {
+  if (m_poll || m_readOnly)
+    return;
+  QUrl url(m_config.url);
+  url.setPath(url.path() + QStringLiteral("/v1/changes"));
+  url.setQuery(QStringLiteral("since=%1").arg(m_revision));
+  QNetworkRequest req(url);
+  req.setRawHeader("X-Zledger-Protocol", QByteArray::number(kClientProtocolVersion));
+  req.setRawHeader("Authorization", "Bearer " + m_client.token().toUtf8());
+  for (const auto &h : m_client.extraHeaders())
+    req.setRawHeader(h.first, h.second);
+  m_poll = m_nam.get(req);
+  QNetworkReply *reply = m_poll;
+  connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    if (m_poll != reply) {
+      reply->deleteLater();
+      return;
+    }
+    m_poll = nullptr;
+    const QVariant code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+    const QByteArray data = reply->readAll();
+    reply->deleteLater();
+    if (!code.isValid()) {
+      goOffline();
+      return;
+    }
+    const QJsonObject o = QJsonDocument::fromJson(data).object();
+    if (code.toInt() == 200 && o.value(QStringLiteral("revision")).toInteger() != m_revision) {
+      if (QApplication::activeModalWidget()) {
+        m_reloadPending = true;
+      } else {
+        QString msg;
+        if (loadSnapshot(&msg))
+          emit ledgerChanged();
+        if (m_readOnly)
+          return;
+      }
+    }
+    QTimer::singleShot(code.toInt() == 200 ? 0 : 2000, this, [this] { startLongPoll(); });
+  });
+}
+
+void ServerSession::stopLongPoll() {
+  if (!m_poll)
+    return;
+  QNetworkReply *r = m_poll;
+  m_poll = nullptr;
+  r->abort();
+  r->deleteLater();
+}
+
+void ServerSession::applyPendingReload() {
+  if (!m_reloadPending || m_readOnly || QApplication::activeModalWidget())
+    return;
+  m_reloadPending = false;
+  QString msg;
+  if (loadSnapshot(&msg))
+    emit ledgerChanged();
+}
+
+// ---- explicit commands ------------------------------------------------
+
+QString ServerSession::lastError() const { return m_error; }
+
+bool ServerSession::refuseIfReadOnly() {
+  if (!m_readOnly)
+    return false;
+  m_error = QStringLiteral("The server is unreachable. This is a read-only offline copy, and edits are not queued.");
+  return true;
+}
+
+QByteArray ServerSession::versionOf(const QString &table, qint64 id) {
+  return QByteArray::number(m_db.loadedRowVersion(table, id));
+}
+
+bool ServerSession::finish(const ServerReply &r, bool *conflictOut) {
+  if (r.ok()) {
+    QString msg;
+    const bool loaded = loadSnapshot(&msg);
+    emit ledgerChanged();
+    if (!loaded)
+      m_error = msg;
+    return loaded;
+  }
+  if (r.status == 409) {
+    m_error = r.message();
+    if (conflictOut)
+      *conflictOut = true;
+    QString detail = r.message();
+    const QJsonObject current = r.object.value(QStringLiteral("current")).toObject();
+    if (!current.isEmpty()) {
+      QStringList lines;
+      for (auto it = current.begin(); it != current.end(); ++it) {
+        const QJsonValue v = it.value();
+        lines << QStringLiteral("%1: %2").arg(it.key(), v.isDouble() ? QString::number(v.toDouble(), 'g', 15) : v.toVariant().toString());
+      }
+      detail += QStringLiteral("\n\nCurrent values on the server:\n") + lines.join('\n');
+    }
+    QString msg;
+    (void)loadSnapshot(&msg);
+    emit ledgerChanged();
+    emit conflict(detail);
+    return false;
+  }
+  m_error = r.message();
+  if (!r.reached())
+    goOffline();
   return false;
 }
 
-QJsonObject bankJson(const BankEntry &e) {
-  return QJsonObject{{"id", e.id},
-                     {"account_id", e.accountId},
+namespace {
+QJsonObject accountBody(const Account &a) {
+  return QJsonObject{{"name", a.name},
+                     {"type", accountTypeName(a.type)},
+                     {"starting_balance_cents", a.startingBalance},
+                     {"opening_date", a.openingDate.isValid() ? a.openingDate.toString(Qt::ISODate) : QString()}};
+}
+QJsonObject bankBody(const BankEntry &e) {
+  return QJsonObject{{"account_id", e.accountId},
                      {"date", e.date.toString(Qt::ISODate)},
                      {"type", e.type},
                      {"number", e.number},
@@ -213,10 +384,8 @@ QJsonObject bankJson(const BankEntry &e) {
                      {"category", e.category},
                      {"transfer_id", e.transferId ? QJsonValue(*e.transferId) : QJsonValue()}};
 }
-
-QJsonObject brokerageJson(const BrokerageEntry &e) {
-  return QJsonObject{{"id", e.id},
-                     {"account_id", e.accountId},
+QJsonObject brokerageBody(const BrokerageEntry &e) {
+  return QJsonObject{{"account_id", e.accountId},
                      {"date", e.date.toString(Qt::ISODate)},
                      {"type", e.type},
                      {"description", e.description},
@@ -228,192 +397,142 @@ QJsonObject brokerageJson(const BrokerageEntry &e) {
                      {"cash_amount_cents", e.cashAmount ? QJsonValue(*e.cashAmount) : QJsonValue()},
                      {"notes", e.notes}};
 }
-
 } // namespace
 
-bool ServerSession::syncLocalChanges(QString *message) {
-  if (m_readOnly || m_syncing || m_base.isEmpty())
-    return true;
-  m_syncing = true;
-  bool changed = false;
-  bool hadConflict = false;
-  QString problem;
-
-  auto send = [&](const QByteArray &method, const QString &path, const QJsonObject &body, const QByteArray &ifMatch) {
-    ServerReply r = m_client.request(method, path, body, ifMatch);
-    if (r.ok()) {
-      changed = true;
-      return true;
-    }
-    if (r.status == 409)
-      hadConflict = true;
-    problem = r.message();
-    return false;
-  };
-
-  // Accounts: create, update, delete.
-  QMap<qint64, qint64> newAccountIds;
-  QSet<qint64> localAccounts;
-  for (const Account &a : m_db.accounts()) {
-    localAccounts.insert(a.id);
-    const QJsonObject base = findById(m_base.value(QStringLiteral("accounts")).toArray(), a.id);
-    QJsonObject body{{"name", a.name},
-                     {"type", accountTypeName(a.type)},
-                     {"starting_balance_cents", a.startingBalance},
-                     {"opening_date", a.openingDate.isValid() ? a.openingDate.toString(Qt::ISODate) : QString()}};
-    if (base.isEmpty()) {
-      ServerReply r = m_client.request("POST", QStringLiteral("/v1/accounts"), body);
-      if (r.ok()) {
-        changed = true;
-        newAccountIds.insert(a.id, r.object.value(QStringLiteral("id")).toInteger());
-      } else {
-        problem = r.message();
-      }
-    } else if (differs(base, body, {"name", "type", "starting_balance_cents", "opening_date"})) {
-      send("PUT", QStringLiteral("/v1/accounts/%1").arg(a.id), body,
-           QByteArray::number(base.value(QStringLiteral("version")).toInteger()));
-    }
-  }
-
-  auto mapAccount = [&](qint64 id) { return newAccountIds.value(id, id); };
-
-  // Entries per account, including accounts created locally.
-  for (const Account &a : m_db.accounts()) {
-    const bool bank = usesBankEntries(a.type);
-    const QString kind = bank ? QStringLiteral("bank") : QStringLiteral("brokerage");
-    const QString baseKey = bank ? QStringLiteral("bank_entries") : QStringLiteral("brokerage_entries");
-    const QJsonArray baseRows = m_base.value(baseKey).toArray();
-    QSet<qint64> seen;
-    QVector<QPair<qint64, QJsonObject>> rows;
-    if (bank) {
-      for (const BankEntry &e : m_db.bankEntries(a.id))
-        rows.append({e.id, bankJson(e)});
-    } else {
-      for (const BrokerageEntry &e : m_db.brokerageEntries(a.id))
-        rows.append({e.id, brokerageJson(e)});
-    }
-    const bool localAccount = newAccountIds.contains(a.id);
-    for (auto &row : rows) {
-      seen.insert(row.first);
-      row.second.insert(QStringLiteral("account_id"), mapAccount(a.id));
-      const QJsonObject base = localAccount ? QJsonObject() : findById(baseRows, row.first);
-      if (base.isEmpty()) {
-        send("POST", QStringLiteral("/v1/entries/%1").arg(kind), row.second, {});
-        continue;
-      }
-      bool diff = false;
-      for (auto it = row.second.begin(); it != row.second.end(); ++it) {
-        if (it.key() == QLatin1String("id"))
-          continue;
-        if (base.value(it.key()) != it.value())
-          diff = true;
-      }
-      if (diff)
-        send("PUT", QStringLiteral("/v1/entries/%1/%2").arg(kind).arg(row.first), row.second,
-             QByteArray::number(base.value(QStringLiteral("version")).toInteger()));
-    }
-    if (!localAccount) {
-      for (const auto &v : baseRows) {
-        const QJsonObject b = v.toObject();
-        if (b.value(QStringLiteral("account_id")).toInteger() == a.id && !seen.contains(b.value(QStringLiteral("id")).toInteger()))
-          send("DELETE", QStringLiteral("/v1/entries/%1/%2").arg(kind).arg(b.value(QStringLiteral("id")).toInteger()), {},
-               QByteArray::number(b.value(QStringLiteral("version")).toInteger()));
-      }
-    }
-  }
-
-  // Deleted accounts.
-  for (const auto &v : m_base.value(QStringLiteral("accounts")).toArray()) {
-    const QJsonObject b = v.toObject();
-    if (!localAccounts.contains(b.value(QStringLiteral("id")).toInteger()))
-      send("DELETE", QStringLiteral("/v1/accounts/%1").arg(b.value(QStringLiteral("id")).toInteger()), {},
-           QByteArray::number(b.value(QStringLiteral("version")).toInteger()));
-  }
-
-  // Holdings.
-  for (const Security &h : m_db.securities()) {
-    const QJsonObject base = findById(m_base.value(QStringLiteral("holdings")).toArray(), h.id);
-    if (base.isEmpty())
-      continue;
-    QJsonObject body{{"ticker", h.ticker},
-                     {"name", h.name},
-                     {"manual_price", h.manualPrice},
-                     {"manual_price_e4", h.manualPriceValue ? QJsonValue(*h.manualPriceValue) : QJsonValue()},
-                     {"manual_price_as_of", h.manualPriceAsOf.isValid() ? h.manualPriceAsOf.toString(Qt::ISODate) : QString()}};
-    if (differs(base, body, {"ticker", "name", "manual_price", "manual_price_e4", "manual_price_as_of"}))
-      send("PUT", QStringLiteral("/v1/holdings/%1").arg(h.id), body,
-           QByteArray::number(base.value(QStringLiteral("version")).toInteger()));
-  }
-
-  // New reconcile records: finish them on the server.
-  for (const Account &a : m_db.accounts()) {
-    if (!usesBankEntries(a.type) || newAccountIds.contains(a.id))
-      continue;
-    const auto local = m_db.reconcileHistory(a.id);
-    qsizetype baseCount = 0;
-    for (const auto &v : m_base.value(QStringLiteral("reconcile_history")).toArray())
-      if (v.toObject().value(QStringLiteral("account_id")).toInteger() == a.id)
-        ++baseCount;
-    if (local.size() <= baseCount || local.isEmpty())
-      continue;
-    const ReconcileRecord &rec = local.last();
-    QJsonArray ids;
-    for (const BankEntry &e : m_db.bankEntries(a.id))
-      if (e.reconciled && e.cleared)
-        ids.append(e.id);
-    // Only entries reconciled by this finish: those reconciled now but not in the base.
-    QJsonArray newly;
-    for (const auto &v : ids) {
-      const QJsonObject b = findById(m_base.value(QStringLiteral("bank_entries")).toArray(), v.toInteger());
-      if (!b.value(QStringLiteral("reconciled")).toBool())
-        newly.append(v);
-    }
-    const qint64 rev = m_client.status().object.value(QStringLiteral("revision")).toInteger();
-    send("POST", QStringLiteral("/v1/accounts/%1/reconcile").arg(a.id),
-         {{"statement_date", rec.statementDate.toString(Qt::ISODate)},
-          {"statement_balance_cents", rec.endingBalance},
-          {"entry_ids", newly},
-          {"revision", rev}},
-         {});
-  }
-
-  bool ok = true;
-  if (changed || hadConflict || !problem.isEmpty()) {
-    QString reload;
-    if (!loadSnapshot(&reload)) {
-      ok = false;
-      if (message) *message = reload;
-    }
-    saveCache();
-    emit ledgerChanged();
-  }
-  if (hadConflict)
-    emit conflict(QStringLiteral("This change was not saved because the ledger was changed on another device. "
-                                 "The current values were reloaded. %1").arg(problem));
-  else if (!problem.isEmpty() && message)
-    *message = problem;
-  m_syncing = false;
-  return ok && problem.isEmpty();
+std::optional<qint64> ServerSession::addAccount(const Account &a) {
+  if (refuseIfReadOnly())
+    return std::nullopt;
+  ServerReply r = m_client.request("POST", QStringLiteral("/v1/accounts"), accountBody(a));
+  if (!finish(r, nullptr))
+    return std::nullopt;
+  return r.object.value(QStringLiteral("id")).toInteger();
 }
 
-void ServerSession::pollChanges() {
-  if (m_readOnly || m_syncing)
-    return;
-  ServerReply st = m_client.status();
-  if (!st.reached()) {
-    setBanner(QStringLiteral("Server unreachable. Changes cannot be saved until it is reachable again."));
-    return;
-  }
-  if (!m_banner.isEmpty() && m_banner.startsWith(QStringLiteral("Server unreachable")))
-    setBanner(QString());
-  ServerReply ch = m_client.changes(m_revision, false);
-  if (ch.ok() && ch.object.value(QStringLiteral("revision")).toInteger() != m_revision) {
-    QString msg;
-    if (loadSnapshot(&msg)) {
-      saveCache();
-      emit ledgerChanged();
-    }
-  }
+bool ServerSession::updateAccount(const Account &a) {
+  if (refuseIfReadOnly())
+    return false;
+  return finish(m_client.request("PUT", QStringLiteral("/v1/accounts/%1").arg(a.id), accountBody(a), versionOf("accounts", a.id)), nullptr);
+}
+
+bool ServerSession::deleteAccount(qint64 id) {
+  if (refuseIfReadOnly())
+    return false;
+  return finish(m_client.request("DELETE", QStringLiteral("/v1/accounts/%1").arg(id), {}, versionOf("accounts", id)), nullptr);
+}
+
+bool ServerSession::moveAccount(qint64 id, int direction) {
+  if (refuseIfReadOnly())
+    return false;
+  return finish(m_client.request("POST", QStringLiteral("/v1/accounts/%1/move").arg(id), {{"direction", direction}},
+                                 versionOf("accounts", id)),
+                nullptr);
+}
+
+std::optional<qint64> ServerSession::addBankEntry(const BankEntry &e) {
+  if (refuseIfReadOnly())
+    return std::nullopt;
+  ServerReply r = m_client.request("POST", QStringLiteral("/v1/entries/bank"), bankBody(e));
+  if (!finish(r, nullptr))
+    return std::nullopt;
+  return r.object.value(QStringLiteral("id")).toInteger();
+}
+
+bool ServerSession::updateBankEntry(const BankEntry &e) {
+  if (refuseIfReadOnly())
+    return false;
+  return finish(m_client.request("PUT", QStringLiteral("/v1/entries/bank/%1").arg(e.id), bankBody(e), versionOf("bank_entries", e.id)), nullptr);
+}
+
+bool ServerSession::deleteBankEntry(qint64 id) {
+  if (refuseIfReadOnly())
+    return false;
+  return finish(m_client.request("DELETE", QStringLiteral("/v1/entries/bank/%1").arg(id), {}, versionOf("bank_entries", id)), nullptr);
+}
+
+bool ServerSession::setBankEntryCleared(qint64 id, bool cleared) {
+  if (refuseIfReadOnly())
+    return false;
+  return finish(m_client.request("PUT", QStringLiteral("/v1/entries/bank/%1").arg(id), {{"cleared", cleared}},
+                                 versionOf("bank_entries", id)),
+                nullptr);
+}
+
+bool ServerSession::setBankEntryFlags(qint64 id, bool cleared, bool reconciled) {
+  if (refuseIfReadOnly())
+    return false;
+  return finish(m_client.request("PUT", QStringLiteral("/v1/entries/bank/%1").arg(id),
+                                 {{"cleared", cleared}, {"reconciled", reconciled}}, versionOf("bank_entries", id)),
+                nullptr);
+}
+
+std::optional<qint64> ServerSession::addBrokerageEntry(const BrokerageEntry &e) {
+  if (refuseIfReadOnly())
+    return std::nullopt;
+  ServerReply r = m_client.request("POST", QStringLiteral("/v1/entries/brokerage"), brokerageBody(e));
+  if (!finish(r, nullptr))
+    return std::nullopt;
+  return r.object.value(QStringLiteral("id")).toInteger();
+}
+
+bool ServerSession::updateBrokerageEntry(const BrokerageEntry &e) {
+  if (refuseIfReadOnly())
+    return false;
+  return finish(m_client.request("PUT", QStringLiteral("/v1/entries/brokerage/%1").arg(e.id), brokerageBody(e),
+                                 versionOf("brokerage_entries", e.id)),
+                nullptr);
+}
+
+bool ServerSession::deleteBrokerageEntry(qint64 id) {
+  if (refuseIfReadOnly())
+    return false;
+  return finish(m_client.request("DELETE", QStringLiteral("/v1/entries/brokerage/%1").arg(id), {},
+                                 versionOf("brokerage_entries", id)),
+                nullptr);
+}
+
+bool ServerSession::finishReconcile(qint64 accountId, QDate statementDate, Cents endingBalance,
+                                    const QVector<qint64> &entryIds) {
+  if (refuseIfReadOnly())
+    return false;
+  QJsonArray ids;
+  for (const qint64 id : entryIds)
+    ids.append(id);
+  // The server recomputes the cleared balance and refuses unless the
+  // difference is exactly $0.00 and the cleared set is unchanged.
+  return finish(m_client.request("POST", QStringLiteral("/v1/accounts/%1/reconcile").arg(accountId),
+                                 {{"statement_date", statementDate.toString(Qt::ISODate)},
+                                  {"statement_balance_cents", endingBalance},
+                                  {"entry_ids", ids},
+                                  {"revision", m_revision}}),
+                nullptr);
+}
+
+bool ServerSession::updateSecurity(const Security &h) {
+  if (refuseIfReadOnly())
+    return false;
+  QJsonObject body{{"ticker", h.ticker},
+                   {"name", h.name},
+                   {"manual_price", h.manualPrice},
+                   {"manual_price_e4", h.manualPriceValue ? QJsonValue(*h.manualPriceValue) : QJsonValue()},
+                   {"manual_price_as_of", h.manualPriceAsOf.isValid() ? h.manualPriceAsOf.toString(Qt::ISODate) : QString()}};
+  return finish(m_client.request("PUT", QStringLiteral("/v1/holdings/%1").arg(h.id), body, versionOf("securities", h.id)), nullptr);
+}
+
+bool ServerSession::setSetting(const QString &key, const QString &value) {
+  if (refuseIfReadOnly())
+    return false;
+  return finish(m_client.request("PUT", QStringLiteral("/v1/settings/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(key))),
+                                 {{"value", value}}),
+                nullptr);
+}
+
+bool ServerSession::storeQuote(const QString &symbol, PriceE4 price, const QDateTime &quoteTime, const QString &source) {
+  if (refuseIfReadOnly())
+    return false;
+  return finish(m_client.request("POST", QStringLiteral("/v1/quotes"),
+                                 {{"symbol", symbol}, {"price_e4", price}, {"quote_time", quoteTime.toSecsSinceEpoch()},
+                                  {"source", source}}),
+                nullptr);
 }
 
 } // namespace zledger

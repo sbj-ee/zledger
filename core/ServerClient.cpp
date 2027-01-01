@@ -153,8 +153,12 @@ bool loadSnapshotInto(Database &database, const QJsonObject &s, QString *error) 
     db.rollback();
     return fail(error, msg);
   };
+  {
+    QSqlQuery drop(db);
+    (void)drop.exec(QStringLiteral("DROP TRIGGER IF EXISTS entry_history_no_delete"));
+  }
   for (const char *table : {"bank_entries", "brokerage_entries", "reconcile_history", "transfers", "securities", "quotes",
-                            "accounts"}) {
+                            "accounts", "entry_history", "price_history"}) {
     QSqlQuery q(db);
     if (!q.exec(QStringLiteral("DELETE FROM %1").arg(QLatin1String(table))))
       return abort(q.lastError().text());
@@ -239,6 +243,29 @@ bool loadSnapshotInto(Database &database, const QJsonObject &s, QString *error) 
              error))
       return abort(error ? *error : QString());
   }
+  for (const auto &v : s.value(QStringLiteral("entry_history")).toArray()) {
+    const QJsonObject h = v.toObject();
+    if (!run(db,
+             QStringLiteral("INSERT INTO entry_history (id, entry_id, account_id, account_name, entry_kind, change_type, changed_at, snapshot, device) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+             {h.value("id").toInteger(), h.value("entry_id").toInteger(), h.value("account_id").toInteger(),
+              h.value("account_name").toString(), h.value("entry_kind").toString(), h.value("change_type").toString(),
+              h.value("changed_at").toString(), h.value("snapshot").toString(),
+              h.value("device").toString().isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(h.value("device").toString())},
+             error))
+      return abort(error ? *error : QString());
+  }
+  for (const auto &v : s.value(QStringLiteral("price_history")).toArray()) {
+    const QJsonObject c = v.toObject();
+    if (!run(db, QStringLiteral("INSERT OR REPLACE INTO price_history (symbol, price_date, close_e4) VALUES (?, ?, ?)"),
+             {c.value("symbol").toString(), c.value("date").toString(), c.value("close_e4").toInteger()}, error))
+      return abort(error ? *error : QString());
+  }
+  if (!run(db,
+           QStringLiteral("CREATE TRIGGER IF NOT EXISTS entry_history_no_delete BEFORE DELETE ON entry_history "
+                          "BEGIN SELECT RAISE(ABORT, 'entry history is append-only'); END"),
+           {}, error))
+    return abort(error ? *error : QString());
   if (!database.setSetting(QLatin1String(OfflineCache::kTakenAtSetting), s.value(QStringLiteral("taken_at")).toString()) ||
       !database.setSetting(QLatin1String(OfflineCache::kRevisionSetting),
                            QString::number(s.value(QStringLiteral("revision")).toInteger())))

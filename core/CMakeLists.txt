@@ -8,6 +8,7 @@ add_library(zledger_core STATIC
   EncryptedDatabase.cpp
   Backup.cpp
   ServerClient.cpp
+  LedgerWriter.hpp
   ServerClient.hpp
   Backup.hpp
   Database.hpp

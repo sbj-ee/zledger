@@ -146,18 +146,19 @@ bool AppController::startServerMode() {
     connect(m_server, &ServerSession::conflict, this, [this](const QString &text) {
       QMessageBox::warning(m_window, QStringLiteral("Changed on another device"), text);
     });
-    if (result == ServerSession::Start::Online) {
-      m_serverTimer = new QTimer(this);
-      m_serverTimer->setInterval(2000);
-      connect(m_serverTimer, &QTimer::timeout, this, [this] {
-        if (!m_server || QApplication::activeModalWidget())
-          return;
-        QString msg;
-        m_server->syncLocalChanges(&msg);
-        m_server->pollChanges();
-      });
-      m_serverTimer->start();
-    }
+    connect(m_server, &ServerSession::readOnlyChanged, this, [this](bool readOnly) {
+      if (m_window)
+        m_window->setReadOnlyMode(readOnly);
+    });
+    // Deferred long-poll reloads (while a dialog was open) are applied once
+    // the dialog closes. This timer never sends changes.
+    m_serverTimer = new QTimer(this);
+    m_serverTimer->setInterval(500);
+    connect(m_serverTimer, &QTimer::timeout, this, [this] {
+      if (m_server)
+        m_server->applyPendingReload();
+    });
+    m_serverTimer->start();
     return true;
   }
   return false;

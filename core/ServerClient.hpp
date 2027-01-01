@@ -36,6 +36,7 @@ public:
   void setTimeoutMs(int ms) { m_timeoutMs = ms; }
   // Test hook: extra request headers, used to stand in for tailscale serve.
   void setExtraHeader(const QByteArray &name, const QByteArray &value);
+  const QList<QPair<QByteArray, QByteArray>> &extraHeaders() const { return m_extra; }
 
   ServerReply status();
   ServerReply pair(const QString &code, const QString &device, const QString &password, const QString &totp = {});

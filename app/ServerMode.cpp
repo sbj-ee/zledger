@@ -298,9 +298,9 @@ void ServerSession::startLongPoll() {
 }
 
 void ServerSession::stopLongPoll() {
-  if (!m_poll)
-    return;
   QNetworkReply *r = m_poll;
+  if (!r)
+    return;
   m_poll = nullptr;
   r->abort();
   r->deleteLater();

@@ -37,6 +37,7 @@ bool loadToken(const QString &password, QString *token, QString *error = nullptr
 class ServerSession : public QObject, public LedgerWriter {
   Q_OBJECT
 public:
+  void stopLongPoll();
   enum class Start { Online, OfflineCache, Failed };
 
   ServerSession(Database &db, ServerConfig config, QObject *parent = nullptr);
@@ -85,7 +86,6 @@ private:
   void startReconnectTimer();
   void tryReconnect();
   void startLongPoll();
-  void stopLongPoll();
   bool refuseIfReadOnly();
   QByteArray versionOf(const QString &table, qint64 id);
   bool finish(const ServerReply &r, bool *conflictOut);

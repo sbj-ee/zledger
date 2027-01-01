@@ -282,7 +282,8 @@ void ServerSession::startLongPoll() {
     }
     const QJsonObject o = QJsonDocument::fromJson(data).object();
     if (code.toInt() == 200 && o.value(QStringLiteral("revision")).toInteger() != m_revision) {
-      if (QApplication::activeModalWidget()) {
+      QWidget *modal = QApplication::activeModalWidget();
+      if (modal && modal->isVisible()) {
         m_reloadPending = true;
       } else {
         QString msg;
@@ -306,7 +307,8 @@ void ServerSession::stopLongPoll() {
 }
 
 void ServerSession::applyPendingReload() {
-  if (!m_reloadPending || m_readOnly || QApplication::activeModalWidget())
+  QWidget *modal = QApplication::activeModalWidget();
+  if (!m_reloadPending || m_readOnly || (modal && modal->isVisible()))
     return;
   m_reloadPending = false;
   QString msg;

@@ -131,6 +131,13 @@ QVariant optInt(const QJsonObject &o, const char *key) {
   return v.toInteger();
 }
 
+// Row version from the server snapshot, so later commands send the right
+// If-Match. A snapshot without versions (older server) falls back to 1.
+qint64 ver(const QJsonObject &o) {
+  const qint64 v = o.value(QStringLiteral("version")).toInteger(1);
+  return v > 0 ? v : 1;
+}
+
 bool run(QSqlDatabase &db, const QString &sql, const QVariantList &binds, QString *error) {
   QSqlQuery q(db);
   q.prepare(sql);
@@ -165,19 +172,19 @@ bool loadSnapshotInto(Database &database, const QJsonObject &s, QString *error) 
   }
   for (const auto &v : s.value(QStringLiteral("transfers")).toArray()) {
     const QJsonObject t = v.toObject();
-    if (!run(db, QStringLiteral("INSERT INTO transfers (id, created_at) VALUES (?, ?)"),
-             {t.value("id").toInteger(), t.value("created_at").toInteger()}, error))
+    if (!run(db, QStringLiteral("INSERT INTO transfers (id, created_at, version) VALUES (?, ?, ?)"),
+             {t.value("id").toInteger(), t.value("created_at").toInteger(), ver(t)}, error))
       return abort(error ? *error : QString());
   }
   for (const auto &v : s.value(QStringLiteral("accounts")).toArray()) {
     const QJsonObject a = v.toObject();
     const QString opening = a.value("opening_date").toString();
     if (!run(db,
-             QStringLiteral("INSERT INTO accounts (id, name, type, starting_balance_cents, sort_order, opening_date) "
-                            "VALUES (?, ?, ?, ?, ?, ?)"),
+             QStringLiteral("INSERT INTO accounts (id, name, type, starting_balance_cents, sort_order, opening_date, version) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)"),
              {a.value("id").toInteger(), a.value("name").toString(), a.value("type").toString(),
               a.value("starting_balance_cents").toInteger(), a.value("sort_order").toInt(),
-              opening.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(opening)},
+              opening.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(opening), ver(a)},
              error))
       return abort(error ? *error : QString());
   }
@@ -185,14 +192,14 @@ bool loadSnapshotInto(Database &database, const QJsonObject &s, QString *error) 
     const QJsonObject h = v.toObject();
     const QString asOf = h.value("manual_price_as_of").toString();
     if (!run(db,
-             QStringLiteral("INSERT INTO securities (id, ticker, name, price_mode, manual_price_e4, manual_price_as_of) "
-                            "VALUES (?, ?, ?, ?, ?, ?)"),
+             QStringLiteral("INSERT INTO securities (id, ticker, name, price_mode, manual_price_e4, manual_price_as_of, version) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)"),
              {h.value("id").toInteger(),
               h.value("ticker").toString().isEmpty() ? QVariant(QMetaType(QMetaType::QString))
                                                      : QVariant(h.value("ticker").toString()),
               h.value("name").toString(),
               h.value("manual_price").toBool() ? QStringLiteral("manual") : QStringLiteral("auto"), optInt(h, "manual_price_e4"),
-              asOf.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(asOf)},
+              asOf.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(asOf), ver(h)},
              error))
       return abort(error ? *error : QString());
   }
@@ -200,12 +207,12 @@ bool loadSnapshotInto(Database &database, const QJsonObject &s, QString *error) 
     const QJsonObject e = v.toObject();
     if (!run(db,
              QStringLiteral("INSERT INTO bank_entries (id, account_id, entry_date, type, number, description, amount_cents, "
-                            "cleared, reconciled, notes, category, transfer_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+                            "cleared, reconciled, notes, category, transfer_id, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
              {e.value("id").toInteger(), e.value("account_id").toInteger(), e.value("date").toString(),
               e.value("type").toString(), e.value("number").toString(), e.value("description").toString(),
               e.value("amount_cents").toInteger(), e.value("cleared").toBool() ? 1 : 0,
               e.value("reconciled").toBool() ? 1 : 0, e.value("notes").toString(), e.value("category").toString(),
-              optInt(e, "transfer_id")},
+              optInt(e, "transfer_id"), ver(e)},
              error))
       return abort(error ? *error : QString());
   }
@@ -214,13 +221,13 @@ bool loadSnapshotInto(Database &database, const QJsonObject &s, QString *error) 
     const qint64 sec = e.value("security_id").toInteger();
     if (!run(db,
              QStringLiteral("INSERT INTO brokerage_entries (id, account_id, entry_date, type, description, symbol, "
-                            "security_id, shares_e6, price_e4, cost_basis_cents, fees_cents, cash_amount_cents, notes) "
-                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+                            "security_id, shares_e6, price_e4, cost_basis_cents, fees_cents, cash_amount_cents, notes, version) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
              {e.value("id").toInteger(), e.value("account_id").toInteger(), e.value("date").toString(),
               e.value("type").toString(), e.value("description").toString(), e.value("symbol").toString(),
               sec > 0 ? QVariant(sec) : QVariant(QMetaType(QMetaType::LongLong)), e.value("shares_e6").toInteger(),
               optInt(e, "price_e4"), e.value("cost_basis_cents").toInteger(), e.value("fees_cents").toInteger(),
-              optInt(e, "cash_amount_cents"), e.value("notes").toString()},
+              optInt(e, "cash_amount_cents"), e.value("notes").toString(), ver(e)},
              error))
       return abort(error ? *error : QString());
   }
@@ -266,10 +273,11 @@ bool loadSnapshotInto(Database &database, const QJsonObject &s, QString *error) 
                           "BEGIN SELECT RAISE(ABORT, 'entry history is append-only'); END"),
            {}, error))
     return abort(error ? *error : QString());
-  if (!database.setSetting(QLatin1String(OfflineCache::kTakenAtSetting), s.value(QStringLiteral("taken_at")).toString()) ||
-      !database.setSetting(QLatin1String(OfflineCache::kRevisionSetting),
-                           QString::number(s.value(QStringLiteral("revision")).toInteger())))
-    return abort(database.lastError());
+  // Written directly: in server mode setSetting() would send a command.
+  const QString upsert = QStringLiteral("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+  if (!run(db, upsert, {QLatin1String(OfflineCache::kTakenAtSetting), s.value(QStringLiteral("taken_at")).toString()}, error) ||
+      !run(db, upsert, {QLatin1String(OfflineCache::kRevisionSetting), QString::number(s.value(QStringLiteral("revision")).toInteger())}, error))
+    return abort(error ? *error : QString());
   if (!db.commit())
     return abort(db.lastError().text());
   return true;

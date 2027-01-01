@@ -83,3 +83,20 @@ if(UNIX AND NOT APPLE)
   add_dependencies(tst_client zledgerd)
   target_compile_definitions(tst_client PRIVATE ZLEDGERD_BINARY="$<TARGET_FILE:zledgerd>")
 endif()
+
+if(UNIX AND NOT APPLE)
+  zledger_test(tst_server_gui Qt6::Widgets Qt6::Network)
+  target_include_directories(tst_server_gui PRIVATE ${CMAKE_SOURCE_DIR}/app)
+  target_sources(tst_server_gui PRIVATE
+    ${CMAKE_SOURCE_DIR}/app/MainWindow.cpp ${CMAKE_SOURCE_DIR}/app/MainWindow.hpp
+    ${CMAKE_SOURCE_DIR}/app/Editors.cpp ${CMAKE_SOURCE_DIR}/app/Editors.hpp
+    ${CMAKE_SOURCE_DIR}/app/Updater.cpp ${CMAKE_SOURCE_DIR}/app/Updater.hpp
+    ${CMAKE_SOURCE_DIR}/app/Theme.cpp ${CMAKE_SOURCE_DIR}/app/Theme.hpp
+    ${CMAKE_SOURCE_DIR}/app/AuthDialogs.cpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.hpp
+    ${CMAKE_SOURCE_DIR}/app/BackupDialogs.cpp ${CMAKE_SOURCE_DIR}/app/BackupDialogs.hpp
+    ${CMAKE_SOURCE_DIR}/app/ReconcileDialogs.cpp ${CMAKE_SOURCE_DIR}/app/ReconcileDialogs.hpp
+    ${CMAKE_SOURCE_DIR}/app/HistoryDialogs.cpp ${CMAKE_SOURCE_DIR}/app/HistoryDialogs.hpp
+    ${CMAKE_SOURCE_DIR}/app/ServerMode.cpp ${CMAKE_SOURCE_DIR}/app/ServerMode.hpp)
+  add_dependencies(tst_server_gui zledgerd)
+  target_compile_definitions(tst_server_gui PRIVATE ZLEDGERD_BINARY="$<TARGET_FILE:zledgerd>")
+endif()

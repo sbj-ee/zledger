@@ -96,7 +96,8 @@ if(UNIX AND NOT APPLE)
     ${CMAKE_SOURCE_DIR}/app/BackupDialogs.cpp ${CMAKE_SOURCE_DIR}/app/BackupDialogs.hpp
     ${CMAKE_SOURCE_DIR}/app/ReconcileDialogs.cpp ${CMAKE_SOURCE_DIR}/app/ReconcileDialogs.hpp
     ${CMAKE_SOURCE_DIR}/app/HistoryDialogs.cpp ${CMAKE_SOURCE_DIR}/app/HistoryDialogs.hpp
-    ${CMAKE_SOURCE_DIR}/app/ServerMode.cpp ${CMAKE_SOURCE_DIR}/app/ServerMode.hpp)
+    ${CMAKE_SOURCE_DIR}/app/ServerMode.cpp ${CMAKE_SOURCE_DIR}/app/ServerMode.hpp
+    ${CMAKE_SOURCE_DIR}/app/AppController.cpp ${CMAKE_SOURCE_DIR}/app/AppController.hpp)
   add_dependencies(tst_server_gui zledgerd)
   target_compile_definitions(tst_server_gui PRIVATE ZLEDGERD_BINARY="$<TARGET_FILE:zledgerd>")
 endif()

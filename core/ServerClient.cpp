@@ -273,6 +273,21 @@ bool loadSnapshotInto(Database &database, const QJsonObject &s, QString *error) 
                           "BEGIN SELECT RAISE(ABORT, 'entry history is append-only'); END"),
            {}, error))
     return abort(error ? *error : QString());
+  // Ledger settings (quote refresh failures, idle lock, backup folder) come
+  // from the server too. The client's own cache markers are kept.
+  if (s.value(QStringLiteral("settings")).isObject()) {
+    if (!run(db, QStringLiteral("DELETE FROM settings WHERE key NOT IN (?, ?)"),
+             {QLatin1String(OfflineCache::kTakenAtSetting), QLatin1String(OfflineCache::kRevisionSetting)}, error))
+      return abort(error ? *error : QString());
+    const QJsonObject settings = s.value(QStringLiteral("settings")).toObject();
+    for (auto it = settings.begin(); it != settings.end(); ++it) {
+      if (it.key() == QLatin1String(OfflineCache::kTakenAtSetting) || it.key() == QLatin1String(OfflineCache::kRevisionSetting))
+        continue;
+      if (!run(db, QStringLiteral("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"),
+               {it.key(), it.value().toString()}, error))
+        return abort(error ? *error : QString());
+    }
+  }
   // Written directly: in server mode setSetting() would send a command.
   const QString upsert = QStringLiteral("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
   if (!run(db, upsert, {QLatin1String(OfflineCache::kTakenAtSetting), s.value(QStringLiteral("taken_at")).toString()}, error) ||

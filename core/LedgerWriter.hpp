@@ -6,6 +6,7 @@
 // is updated only by reloading the server's snapshot, never by applying the
 // edit locally. Nothing is queued while the server is unreachable.
 #include "Model.hpp"
+#include "QuoteProvider.hpp"
 
 #include <QDate>
 #include <QDateTime>
@@ -39,6 +40,8 @@ public:
   virtual bool setSetting(const QString &key, const QString &value) = 0;
   // A quote fetched by this client, posted to the server.
   virtual bool storeQuote(const QString &symbol, PriceE4 price, const QDateTime &quoteTime, const QString &source) = 0;
+  // Daily closes fetched by this client, posted to the server.
+  virtual bool storeCloses(const QString &symbol, const QVector<DailyClose> &rows) = 0;
   virtual QString lastError() const = 0;
 };
 

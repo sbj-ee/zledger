@@ -591,6 +591,10 @@ private:
       send(s, holdings(req, dev));
       return;
     }
+    if (p == "/v1/price-history" && m == "POST") {
+      send(s, postCloses(req, dev));
+      return;
+    }
     if (p == "/v1/quotes" && m == "POST") {
       send(s, postQuote(req, dev));
       return;
@@ -756,7 +760,8 @@ private:
                          {"holdings", holdings},   {"reconcile_history", reconciles},
                          {"transfers", tr.array},     {"quotes", qt.array},
                          {"entry_history", historyRows},
-                         {"price_history", closes}};
+                         {"price_history", closes},
+                         {"settings", ledgerSettings()}};
     return r;
   }
 
@@ -1233,6 +1238,49 @@ private:
     if (!recordChange("quote", "quotes", 0, dev.name, &saved))
       return saved;
     return Response{200, QJsonObject{{"symbol", symbol}, {"price_e4", price}, {"revision", m_revision}}};
+  }
+
+  // Daily closes fetched by a client, posted here so every device shares the
+  // same price history.
+  Response postCloses(const Request &req, const Device &dev) {
+    Response saved;
+    const QString symbol = req.json.value("symbol").toString().trimmed().toUpper();
+    if (symbol.isEmpty() || !req.json.value("closes").isArray())
+      return errorResponse(400, "bad_request", "symbol and closes are required");
+    QSqlDatabase db = m_db.db();
+    if (!db.transaction())
+      return errorResponse(500, "query", db.lastError().text());
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("INSERT INTO price_history (symbol, price_date, close_e4) VALUES (?, ?, ?) "
+                             "ON CONFLICT(symbol, price_date) DO UPDATE SET close_e4 = excluded.close_e4"));
+    for (const auto &v : req.json.value("closes").toArray()) {
+      const QJsonObject c = v.toObject();
+      const QDate date = QDate::fromString(c.value("date").toString(), Qt::ISODate);
+      const qint64 close = c.value("close_e4").toInteger();
+      if (!date.isValid() || close <= 0)
+        continue; // never store a missing, zero or negative close
+      q.bindValue(0, symbol);
+      q.bindValue(1, date.toString(Qt::ISODate));
+      q.bindValue(2, close);
+      if (!q.exec()) {
+        db.rollback();
+        return errorResponse(500, "query", q.lastError().text());
+      }
+    }
+    if (!db.commit())
+      return errorResponse(500, "query", db.lastError().text());
+    if (!recordChange("price_history", "price_history", 0, dev.name, &saved))
+      return saved;
+    return Response{200, QJsonObject{{"symbol", symbol}, {"revision", m_revision}}};
+  }
+
+  QJsonObject ledgerSettings() {
+    QJsonObject o;
+    QSqlQuery q(m_db.db());
+    if (q.exec(QStringLiteral("SELECT key, value FROM settings ORDER BY key")))
+      while (q.next())
+        o.insert(q.value(0).toString(), q.value(1).toString());
+    return o;
   }
 
   // Ledger settings (idle lock, backup folder). GET lists them, PUT /v1/settings/{key} sets one.

@@ -1,5 +1,6 @@
 // GUI tests for client server mode, headless (offscreen), against a local
 // zledgerd started by the test. Synthetic data only.
+#include "AppController.hpp"
 #include "Database.hpp"
 #include "MainWindow.hpp"
 #include "QuoteService.hpp"
@@ -10,6 +11,8 @@
 #include <QAction>
 #include <QApplication>
 #include <QDir>
+#include <QJsonDocument>
+#include <QInputDialog>
 #include <QElapsedTimer>
 #include <QHostAddress>
 #include <QLabel>
@@ -337,6 +340,148 @@ private slots:
     QVERIFY(!accounts.isEmpty());
     QCOMPARE(dbA.loadedRowVersion(QStringLiteral("accounts"), m_account),
              dbB.rowVersion(QStringLiteral("accounts"), m_account));
+  }
+
+  void historyViewShowsServerHistory() {
+    Database db;
+    ServerSession s(db, ServerConfig::load());
+    s.client().setExtraHeader("Tailscale-User-Login", kLogin.toUtf8());
+    QString msg;
+    QCOMPARE(s.start(kPassword, &msg), ServerSession::Start::Online);
+    BankEntry target;
+    for (const BankEntry &x : db.bankEntries(m_account))
+      if (x.description == QStringLiteral("GUI deposit"))
+        target = x;
+    QVERIFY(target.id > 0);
+    const int expected = db.liveEntryHistory(EntryKind::Bank, target.id).size();
+    QVERIFY(expected >= 2); // created, then edited
+
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.show();
+    w.showAccount(m_account);
+    auto *table = w.findChild<QTableWidget *>(QStringLiteral("bankEntries"));
+    QVERIFY(table);
+    int row = -1;
+    for (int r = 0; r < table->rowCount(); ++r)
+      for (int c = 0; c < table->columnCount(); ++c)
+        if (table->item(r, c) && table->item(r, c)->text() == QStringLiteral("GUI deposit"))
+          row = r;
+    QVERIFY(row >= 0);
+    table->selectRow(row);
+    table->setCurrentCell(row, 0);
+
+    int rows = -1;
+    QString note;
+    QTimer::singleShot(0, &w, [&] {
+      auto *dialog = QApplication::activeModalWidget();
+      if (!dialog || dialog->objectName() != QLatin1String("entryHistoryDialog")) {
+        if (dialog) dialog->close();
+        return;
+      }
+      rows = dialog->findChild<QTableWidget *>(QStringLiteral("entryHistory"))->rowCount();
+      note = dialog->findChild<QLabel *>(QStringLiteral("entryHistoryNote"))->text();
+      dialog->close();
+    });
+    w.findChild<QAction *>(QStringLiteral("entryHistoryAction"))->trigger();
+    QVERIFY(rows > 0);
+    QVERIFY2(!note.contains(QStringLiteral("No changes recorded")), qPrintable(note));
+    QCOMPARE(rows, expected + 1); // history rows plus the current values
+  }
+
+  void quotesAndPriceHistoryGoThroughTheServer() {
+    Database db;
+    ServerSession s(db, ServerConfig::load());
+    s.client().setExtraHeader("Tailscale-User-Login", kLogin.toUtf8());
+    QString msg;
+    QCOMPARE(s.start(kPassword, &msg), ServerSession::Start::Online);
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    QVERIFY(db.setSetting(QStringLiteral("quote_refresh_failure:ZZZZ"), QStringLiteral("no quote received")));
+    QCOMPARE(db.setting(QStringLiteral("quote_refresh_failure:ZZZZ")), QStringLiteral("no quote received"));
+    {
+      auto c = rawClient();
+      QString t;
+      loadToken(kPassword, &t, nullptr);
+      c->setToken(t);
+      qWarning() << "settings" << QJsonDocument(c->snapshot().object.value("settings").toObject()).toJson();
+    }
+
+    Quote q;
+    q.symbol = QStringLiteral("ZZZZ");
+    q.price = 123400;
+    q.time = QDateTime(QDate(2026, 12, 30), QTime(15, 0));
+    QVERIFY(quotes.storeQuote(q, QDateTime::currentDateTime()));
+    // A stored quote clears the shared failure note on the server.
+    QVERIFY(db.setting(QStringLiteral("quote_refresh_failure:ZZZZ")).isEmpty());
+
+    const QVector<DailyClose> closes{{QDate(2026, 12, 29), 120000}, {QDate(2026, 12, 30), 123400}};
+    QVERIFY(quotes.storeCloses(QStringLiteral("ZZZZ"), closes));
+
+    auto check = rawClient();
+    QString token;
+    QVERIFY(loadToken(kPassword, &token, nullptr));
+    check->setToken(token);
+    const ServerReply snap = check->snapshot();
+    bool quoteSeen = false;
+    for (const auto &v : snap.object.value("quotes").toArray())
+      quoteSeen = quoteSeen || (v.toObject().value("symbol").toString() == QStringLiteral("ZZZZ") &&
+                                v.toObject().value("price_e4").toInteger() == 123400);
+    QVERIFY(quoteSeen);
+    int closeCount = 0;
+    for (const auto &v : snap.object.value("price_history").toArray())
+      closeCount += v.toObject().value("symbol").toString() == QStringLiteral("ZZZZ") ? 1 : 0;
+    QCOMPARE(closeCount, 2);
+    QVERIFY(!snap.object.value("settings").toObject().contains(QStringLiteral("quote_refresh_failure:ZZZZ")));
+
+    // A second client sees the same quote and price history.
+    Database db2;
+    ServerSession s2(db2, ServerConfig::load());
+    s2.client().setExtraHeader("Tailscale-User-Login", kLogin.toUtf8());
+    QCOMPARE(s2.start(kPassword, &msg), ServerSession::Start::Online);
+    QuoteService quotes2(db2, fake);
+    QCOMPARE(quotes2.history(QStringLiteral("ZZZZ")).size(), 2);
+  }
+
+  void appControllerStartupUsesTheServer() {
+    Database db;
+    FakeQuoteProvider fake;
+    AppController controller(db, fake);
+    bool prompted = false;
+    QTimer::singleShot(0, &controller, [&] {
+      for (QWidget *w : QApplication::topLevelWidgets()) {
+        if (auto *input = qobject_cast<QInputDialog *>(w)) {
+          prompted = true;
+          input->setTextValue(kPassword);
+          input->accept();
+        }
+      }
+    });
+    QVERIFY(controller.start());
+    QVERIFY(prompted);
+    QVERIFY(db.ledgerWriter() != nullptr);
+    MainWindow *w = controller.mainWindow();
+    QVERIFY(w);
+    QVERIFY(!w->readOnlyMode());
+    bool found = false;
+    for (const Account &a : db.accounts())
+      found = found || a.id == m_account;
+    QVERIFY(found);
+    BankEntry e;
+    e.accountId = m_account;
+    e.date = QDate(2026, 12, 20);
+    e.description = QStringLiteral("Through AppController");
+    e.amount = 500;
+    QVERIFY2(db.addBankEntry(e).has_value(), qPrintable(db.lastError()));
+    auto check = rawClient();
+    QString token;
+    QVERIFY(loadToken(kPassword, &token, nullptr));
+    check->setToken(token);
+    bool onServer = false;
+    for (const auto &v : check->snapshot().object.value("bank_entries").toArray())
+      onServer = onServer || v.toObject().value("description").toString() == QStringLiteral("Through AppController");
+    QVERIFY(onServer);
   }
 
   void reconcileSuccessAndRefusal() {

@@ -1,3 +1,4 @@
+#include <QInputDialog>
 #include "MainWindow.hpp"
 #include "ServerMode.hpp"
 
@@ -782,6 +783,10 @@ void MainWindow::showSettings() {
   serverPassword->setObjectName(QStringLiteral("serverPassword"));
   serverPassword->setEchoMode(QLineEdit::Password);
   serverForm->addRow(QStringLiteral("Ledger &password:"), serverPassword);
+  auto *serverTotp = new QLineEdit(server);
+  serverTotp->setObjectName(QStringLiteral("serverTotp"));
+  serverTotp->setPlaceholderText(QStringLiteral("only if two-factor sign-in is on"));
+  serverForm->addRow(QStringLiteral("&Authenticator code:"), serverTotp);
   auto *serverButtons = new QHBoxLayout;
   auto *pairButton = new QPushButton(QStringLiteral("&Pair"), server);
   pairButton->setObjectName(QStringLiteral("serverPair"));
@@ -801,7 +806,7 @@ void MainWindow::showSettings() {
   serverStatus->setWordWrap(true);
   serverForm->addRow(serverStatus);
   layout->addWidget(server);
-  connect(pairButton, &QPushButton::clicked, dialog, [this, serverUrl, serverDevice, serverCode, serverPassword, serverStatus] {
+  connect(pairButton, &QPushButton::clicked, dialog, [this, dialog, serverUrl, serverDevice, serverCode, serverPassword, serverTotp, serverStatus] {
     const QString url = serverUrl->text().trimmed();
     const QString device = serverDevice->text().trimmed();
     if (!url.startsWith(QStringLiteral("https://")) || device.isEmpty() || serverCode->text().trimmed().isEmpty() ||
@@ -819,7 +824,17 @@ void MainWindow::showSettings() {
       serverStatus->setText(QStringLiteral("Update zledger: the server speaks a different protocol."));
       return;
     }
-    ServerReply r = client.pair(serverCode->text().trimmed(), device, serverPassword->text());
+    ServerReply r = client.pair(serverCode->text().trimmed(), device, serverPassword->text(), serverTotp->text().trimmed());
+    if (!r.ok() && r.object.value(QStringLiteral("totp_required")).toBool() && serverTotp->text().trimmed().isEmpty()) {
+      bool ok = false;
+      const QString code = QInputDialog::getText(dialog, QStringLiteral("zledger"), QStringLiteral("Authenticator code:"),
+                                                 QLineEdit::Normal, QString(), &ok);
+      if (ok && !code.trimmed().isEmpty()) {
+        serverTotp->setText(code.trimmed());
+        // The pairing code is still valid: a missing authenticator code does not use it up.
+        r = client.pair(serverCode->text().trimmed(), device, serverPassword->text(), code.trimmed());
+      }
+    }
     if (!r.ok()) {
       serverStatus->setText(QStringLiteral("Pairing failed: %1").arg(r.message()));
       return;
@@ -836,6 +851,7 @@ void MainWindow::showSettings() {
     c.save();
     serverPassword->clear();
     serverCode->clear();
+    serverTotp->clear();
     serverStatus->setText(QStringLiteral("Paired. Restart zledger to use the server."));
     emit serverSettingsChanged();
   });

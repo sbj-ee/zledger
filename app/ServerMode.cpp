@@ -537,4 +537,20 @@ bool ServerSession::storeQuote(const QString &symbol, PriceE4 price, const QDate
                 nullptr);
 }
 
+bool ServerSession::storeCloses(const QString &symbol, const QVector<DailyClose> &rows) {
+  if (refuseIfReadOnly())
+    return false;
+  QJsonArray closes;
+  for (const DailyClose &r : rows) {
+    if (r.close <= 0 || !r.date.isValid())
+      continue;
+    closes.append(QJsonObject{{"date", r.date.toString(Qt::ISODate)}, {"close_e4", r.close}});
+  }
+  if (closes.isEmpty())
+    return true;
+  return finish(m_client.request("POST", QStringLiteral("/v1/price-history"),
+                                 {{"symbol", symbol}, {"closes", closes}}),
+                nullptr);
+}
+
 } // namespace zledger

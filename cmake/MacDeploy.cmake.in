@@ -133,8 +133,10 @@ foreach(_f IN LISTS _machos)
       _run(install_name_tool -delete_rpath "${_p}" "${_f}")
     endif()
   endforeach()
-  if(_f STREQUAL "${_app}/Contents/MacOS/zledger" AND NOT _has_bundle_rpath)
-    message(STATUS "zledger deploy: add rpath @executable_path/../Frameworks to the main binary")
+  # The main binary and any helper executable next to it (zledger-diff).
+  get_filename_component(_fdir "${_f}" DIRECTORY)
+  if(_fdir STREQUAL "${_app}/Contents/MacOS" AND NOT _has_bundle_rpath)
+    message(STATUS "zledger deploy: add rpath @executable_path/../Frameworks to ${_f}")
     _run(install_name_tool -add_rpath "@executable_path/../Frameworks" "${_f}")
   endif()
 

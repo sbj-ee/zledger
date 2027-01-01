@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="zledger-bundle-test-") as t:
     app = tmp / "zledger.app"
     bindir = tmp / "bin"
     bindir.mkdir()
-    for f in ["MacOS/zledger", "PlugIns/platforms/libqcocoa.dylib",
+    for f in ["MacOS/zledger", "MacOS/zledger-diff", "PlugIns/platforms/libqcocoa.dylib",
               "PlugIns/platforms/libqoffscreen.dylib", "PlugIns/sqldrivers/libqsqlite.dylib",
               "Frameworks/QtCore.framework/Versions/A/QtCore", "Frameworks/libsodium.26.dylib"]:
         p = app / "Contents" / f

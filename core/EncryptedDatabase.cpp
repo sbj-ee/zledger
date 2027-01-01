@@ -431,6 +431,119 @@ bool Database::unlockEncrypted(const QString &path, const QString &password) {
   return true;
 }
 
+QByteArray Database::encryptedLedgerSalt(const QString &path) {
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly))
+    return {};
+  const QByteArray head = f.read(kPrefixBytes);
+  if (head.size() < kPrefixBytes || std::memcmp(head.constData(), kMagic, kMagicBytes) != 0)
+    return {};
+  return head.mid(24, crypto_pwhash_SALTBYTES);
+}
+
+bool Database::openEncryptedReadOnly(const QString &path, const QString &password, int *schemaOnDisk) {
+  close();
+  m_encryptedPath.clear();
+  m_unlockRejected = false;
+  auto fail = [&](const QString &message) {
+    closeConnection();
+    wipeKey();
+    m_encrypted = false;
+    m_deferCreate = false;
+    setError(message);
+    return false;
+  };
+
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly))
+    return fail(QStringLiteral("Cannot read the ledger file: %1").arg(f.errorString()));
+  if (f.size() > kMaxFileBytes)
+    return fail(kDecryptError);
+  QByteArray data = f.readAll();
+  f.close();
+  m_unlockRejected = true;
+  if (data.size() < kHeaderBytes + crypto_secretstream_xchacha20poly1305_ABYTES ||
+      std::memcmp(data.constData(), kMagic, kMagicBytes) != 0 ||
+      get64(data, 8) != kOps || get64(data, 16) != kMem)
+    return fail(QStringLiteral("Not a zledger ledger file, or the file is damaged."));
+
+  std::memcpy(m_salt.data(), data.constData() + 24, m_salt.size());
+  if (!derive(password, m_salt.data(), m_key.data())) {
+    m_unlockRejected = false;
+    return fail(QStringLiteral("Could not derive the encryption key."));
+  }
+
+  crypto_secretstream_xchacha20poly1305_state state;
+  if (crypto_secretstream_xchacha20poly1305_init_pull(&state, cu(data) + kPrefixBytes, m_key.data()) != 0) {
+    sodium_memzero(&state, sizeof state);
+    return fail(kDecryptError);
+  }
+  const qint64 cipherLen = data.size() - kHeaderBytes;
+  const qint64 plainLen = cipherLen - crypto_secretstream_xchacha20poly1305_ABYTES;
+  if (plainLen <= 0) {
+    sodium_memzero(&state, sizeof state);
+    return fail(kDecryptError);
+  }
+  if (!openConnection()) {
+    sodium_memzero(&state, sizeof state);
+    m_unlockRejected = false;
+    return fail(m_error);
+  }
+  const auto &a = api();
+  sqlite3 *h = native(m_db);
+  if (!a.loaded || !h) {
+    sodium_memzero(&state, sizeof state);
+    m_unlockRejected = false;
+    return fail(QStringLiteral("SQLite does not support encrypted in-memory databases."));
+  }
+  auto *plain = static_cast<unsigned char *>(a.malloc64(static_cast<unsigned long long>(plainLen)));
+  if (!plain) {
+    sodium_memzero(&state, sizeof state);
+    m_unlockRejected = false;
+    return fail(QStringLiteral("Out of memory."));
+  }
+  unsigned long long outLen = 0;
+  unsigned char tag = 0;
+  const int rc = crypto_secretstream_xchacha20poly1305_pull(
+      &state, plain, &outLen, &tag, cu(data) + kHeaderBytes, static_cast<unsigned long long>(cipherLen),
+      cu(data), kPrefixBytes);
+  sodium_memzero(&state, sizeof state);
+  if (rc != 0 || tag != crypto_secretstream_xchacha20poly1305_TAG_FINAL ||
+      outLen != static_cast<unsigned long long>(plainLen)) {
+    sodium_memzero(plain, static_cast<size_t>(plainLen));
+    a.free(plain);
+    return fail(kDecryptError);
+  }
+  const int d = a.deserialize(h, "main", plain, plainLen, plainLen, 1u /* FREEONCLOSE */ | 2u /* RESIZEABLE */);
+  if (d != 0)
+    return fail(kDecryptError);
+  if (!exec(QStringLiteral("PRAGMA foreign_keys = ON")) || !exec(QStringLiteral("PRAGMA temp_store = MEMORY"))) {
+    m_unlockRejected = false;
+    return fail(m_error);
+  }
+
+  const int version = schemaVersion();
+  if (schemaOnDisk)
+    *schemaOnDisk = version;
+  if (version < 1)
+    return fail(QStringLiteral("The file does not contain a readable ledger."));
+  if (version > kSchemaVersion)
+    return fail(QStringLiteral("This ledger uses schema version %1, but this zledger only supports up to %2.")
+                    .arg(version)
+                    .arg(kSchemaVersion));
+  // Mark as encrypted with creation deferred, so close() never saves, and
+  // migrate only in memory. No autosave timer is started.
+  m_encrypted = true;
+  m_deferCreate = true;
+  if (!migrate()) {
+    m_unlockRejected = false;
+    return fail(m_error);
+  }
+  m_savedChanges = changeCount();
+  m_unlockRejected = false;
+  return true;
+}
+
 bool Database::save(bool force) {
   if (!m_encrypted || !m_db.isOpen())
     return false;

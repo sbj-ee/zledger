@@ -4,6 +4,19 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.3] — 2027-01-01
+
+### Added
+
+- `zledger-diff`, a headless command-line tool that compares two or more
+  encrypted ledgers and lists the accounts, entries, transfers, holdings,
+  reconcile history, and entry history that differ. It copies each input into
+  a private temporary directory and decrypts the copy in memory, so the
+  original files are never changed: no lock file, no pre-upgrade backup, and
+  no rewrite. Older schemas are migrated in the in-memory copy only. It is
+  installed as `/usr/bin/zledger-diff` on Linux and as
+  `zledger.app/Contents/MacOS/zledger-diff` on macOS, signed with the app.
+
 ## [0.9.2] — 2026-12-31
 
 0.9.1 was never published: its release failed the macOS bundle check after the

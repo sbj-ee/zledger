@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.9.2** — macOS Developer ID signing and notarization.
+**0.9.3** — zledger-diff, a command-line tool that compares two encrypted ledgers.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps
@@ -552,6 +552,33 @@ fixes and documentation, minor for features) and adds a CHANGELOG entry.
 `scripts/check-version.sh` checks that CMakeLists.txt, VERSION, the top
 CHANGELOG heading and the README agree; `scripts/check-version-increase.sh`
 checks that a pull request raises the version.
+
+## Comparing ledgers with zledger-diff
+
+`zledger-diff` compares encrypted ledger files without changing them, for
+example copies of the ledger from two computers. It is installed as
+`/usr/bin/zledger-diff` on Linux and is inside the app bundle on macOS, at
+`zledger.app/Contents/MacOS/zledger-diff`.
+
+```sh
+zledger-diff --base first-copy/zledger.sqlite --other second-copy/zledger.sqlite
+```
+
+It asks for the password with the typing hidden. One password is reused for
+every file that has the same encryption salt; a file with a different salt
+gets its own prompt. `--other` can be repeated to compare more ledgers with
+the base. For each ledger, the output lists, grouped by table, the rows that
+exist only in the base, the rows that exist only in the other ledger, and the
+rows with the same id but different fields, shown field by field with amounts
+in dollars and cents. Entry history rows are matched by content. A warning
+marks an id that matches in both ledgers but whose rows look unrelated.
+`--json` prints the same result as JSON.
+
+The exit status is 0 when the ledgers are identical, 1 when there are
+differences, and 2 on an error, such as a wrong password. The tool never
+opens the original files for writing and never writes a plain copy of a
+ledger to disk. Compare copies rather than the live ledger, and keep zledger
+closed while you copy it.
 
 ## Data location
 

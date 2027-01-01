@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.9.4** — clearer lining figures for money amounts and a more prominent Net worth line.
+**0.9.5** — money columns are wide enough for both the text font and the money figures font.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps

@@ -962,6 +962,26 @@ QTableWidget *createTable(const QStringList &headers, QWidget *parent) {
 
 void styleSidebar(QListWidget *sidebar) { sidebar->setItemDelegate(new SidebarDelegate(sidebar)); }
 
+bool isMoneyCell(const QTableWidgetItem *item) {
+  if (!item)
+    return false;
+  if (item->data(kAmountRole).isValid() || item->data(kMoneyTextRole).isValid())
+    return true;
+  if (item->data(kPreOpeningMarkerRole).toBool())
+    return false;
+  static const QRegularExpression currency(QStringLiteral("-?[$][0-9]"));
+  return item->text().contains(currency);
+}
+
+int moneyTextWidth(const QFont &base, const QString &text) {
+  int width = 0;
+  for (const QFont &f : {base, moneyFont(base)}) {
+    const QFontMetrics metrics(f);
+    width = qMax(width, qMax(metrics.horizontalAdvance(text), metrics.boundingRect(text).width()));
+  }
+  return width;
+}
+
 void fitRegisterColumns(QTableWidget *table, int description) {
   auto *ledger = static_cast<LedgerTable *>(table);
   auto *header = new RegisterHeader(table);
@@ -994,15 +1014,17 @@ void fitRegisterColumns(QTableWidget *table, int description) {
     if (c == 0)
       width = qMax(width, textWidth(bold, QStringLiteral("2026-12-28")) + padding);
     if (monetary.contains(title))
-      width = qMax(width, textWidth(QFontMetrics(moneyFont(boldFont)), QStringLiteral("$0,000.00")) + padding);
+      width = qMax(width, moneyTextWidth(boldFont, QStringLiteral("$0,000.00")) + padding);
     int flexibleMinimum = width;
     for (int row = 0; row < table->rowCount(); ++row) {
       const auto *item = table->item(row, c);
       if (!item || item->data(Qt::CheckStateRole).isValid())
         continue;
       const QFontMetrics &metrics = item->data(kOpeningRole).toBool() ? bold : cells;
-      const bool moneyCell = item->data(kAmountRole).isValid() || item->data(kMoneyTextRole).isValid();
-      int content = moneyCell ? textWidth(QFontMetrics(moneyFont(item->data(kOpeningRole).toBool() ? boldFont : cellFont)), item->text()) + padding
+      // Money can be drawn in a different face (lining figures), which may be
+      // wider or narrower than the text font; size for the wider one.
+      const bool moneyCell = isMoneyCell(item);
+      int content = moneyCell ? moneyTextWidth(item->data(kOpeningRole).toBool() ? boldFont : cellFont, item->text()) + padding
                               : textWidth(metrics, item->text()) + padding;
       // The opening label spans several columns.
       if (item->data(kOpeningRole).toBool() && c == 1)
@@ -1084,9 +1106,9 @@ void LedgerDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
   painter->fillRect(r, background);
 
   const QVariant amount = index.data(kAmountRole);
-  static const QRegularExpression currency(QStringLiteral("-?[$][0-9]"));
   if (amount.isValid() || index.data(kMoneyTextRole).isValid() ||
-      (!index.data(kPreOpeningMarkerRole).toBool() && opt.text.contains(currency))) {
+      (!index.data(kPreOpeningMarkerRole).toBool() &&
+       opt.text.contains(QRegularExpression(QStringLiteral("-?[$][0-9]"))))) {
     opt.font = moneyFont(opt.font);
     opt.fontMetrics = QFontMetrics(opt.font);
   }

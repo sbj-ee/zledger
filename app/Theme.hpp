@@ -11,6 +11,7 @@
 class QApplication;
 class QListWidget;
 class QTableWidget;
+class QTableWidgetItem;
 class QWidget;
 
 namespace zledger {
@@ -63,6 +64,12 @@ QFont font();
 // their typeface unchanged.
 QFont moneyFont();
 QFont moneyFont(const QFont &base);
+// True when the delegate draws this cell with moneyFont(): money roles, or
+// text that contains a currency amount.
+bool isMoneyCell(const QTableWidgetItem *item);
+// Width of text as the wider of the given font and its money font, so a
+// money column fits the text whichever of the two is wider.
+int moneyTextWidth(const QFont &base, const QString &text);
 // True when moneyFont() can return a different family than font().
 bool moneyFontUsesFallback();
 // Draws a label, line edit, or other widget's text with moneyFont().

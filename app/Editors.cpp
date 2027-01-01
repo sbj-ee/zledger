@@ -815,6 +815,18 @@ void HoldingsDialog::reload() {
   if (m_table->currentRow() < 0 && m_table->rowCount() > 0)
     m_table->selectRow(0);
   m_table->resizeColumnsToContents();
+  // resizeColumnsToContents() measures with the text font; money cells can be
+  // drawn in a different face, so widen the column if that face is wider.
+  const int padding = 2 * theme::scaled(8) + 8;
+  for (int c = 0; c < m_table->columnCount(); ++c) {
+    int width = m_table->columnWidth(c);
+    for (int r = 0; r < m_table->rowCount(); ++r) {
+      const auto *item = m_table->item(r, c);
+      if (theme::isMoneyCell(item))
+        width = qMax(width, theme::moneyTextWidth(item->font().resolve(m_table->font()), item->text()) + padding);
+    }
+    m_table->setColumnWidth(c, width);
+  }
   m_edit->setEnabled(m_table->rowCount() > 0);
 }
 

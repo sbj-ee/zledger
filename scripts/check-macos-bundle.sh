@@ -177,6 +177,14 @@ fi
 if ! otool -l -arch "$arch" "$main" | awk '/LC_RPATH/ { want = 1; next } want && $1 == "path" { print $2; want = 0 }'      | grep -qx '@executable_path/../Frameworks'; then
   problem "main binary has no rpath @executable_path/../Frameworks"
 fi
+# zledger-diff ships next to the main binary and needs the same rpath to find
+# the bundled frameworks.
+diff_tool="$app/Contents/MacOS/zledger-diff"
+if [[ ! -x "$diff_tool" ]]; then
+  problem "missing Contents/MacOS/zledger-diff"
+elif ! otool -l -arch "$arch" "$diff_tool" | awk '/LC_RPATH/ { want = 1; next } want && $1 == "path" { print $2; want = 0 }' | grep -qx '@executable_path/../Frameworks'; then
+  problem "Contents/MacOS/zledger-diff has no rpath @executable_path/../Frameworks"
+fi
 
 for need in Contents/PlugIns/platforms/libqcocoa.dylib \
             Contents/PlugIns/platforms/libqoffscreen.dylib \

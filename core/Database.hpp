@@ -32,6 +32,16 @@ public:
   bool open(const QString &path);
   bool createEncrypted(const QString &path, const QString &password);
   bool unlockEncrypted(const QString &path, const QString &password);
+  // Read-only open for comparison tools (zledger-diff). Decrypts the file
+  // into memory and migrates an older schema in memory only. Unlike
+  // unlockEncrypted(), it takes no lock file, never writes a pre-upgrade
+  // backup, never rewrites the file, and does not start autosave. The file is
+  // only read. close() does not save it.
+  bool openEncryptedReadOnly(const QString &path, const QString &password, int *schemaOnDisk = nullptr);
+  // Reads the plaintext Argon2id salt from an encrypted ledger's header
+  // without decrypting it. Returns an empty array if the file is not a
+  // zledger ledger file.
+  static QByteArray encryptedLedgerSalt(const QString &path);
   // Derives a new encryption key with a new salt and atomically replaces the
   // file. The caller updates the password hash inside the database.
   bool rekey(const QString &newPassword);

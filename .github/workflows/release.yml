@@ -51,13 +51,17 @@ jobs:
         run: |
           cd build
           cpack -G DEB
-          sha256sum zledger_*_amd64.deb > SHA256SUMS.linux
+          cd ..
+          scripts/package-server-deb.sh build
+          cd build
+          sha256sum zledger_*_amd64.deb zledger-server_*_amd64.deb > SHA256SUMS.linux
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zledger-release-linux
           path: |
             build/zledger_*_amd64.deb
+            build/zledger-server_*_amd64.deb
             build/SHA256SUMS.linux
           if-no-files-found: error
 
@@ -200,6 +204,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           mkdir -p out
           cp dist/zledger-release-linux/zledger_${version}_amd64.deb out/
+          cp dist/zledger-release-linux/zledger-server_${version}_amd64.deb out/
           cp dist/zledger-release-macos/zledger-${version}-Darwin.dmg out/
           cat dist/zledger-release-linux/SHA256SUMS.linux \
             dist/zledger-release-macos/SHA256SUMS.macos > out/SHA256SUMS
@@ -226,6 +231,7 @@ jobs:
 
           for f in \
             "out/zledger_${version}_amd64.deb" \
+            "out/zledger-server_${version}_amd64.deb" \
             "out/zledger-${version}-Darwin.dmg" \
             out/SHA256SUMS \
             out/SHA256SUMS.minisig
@@ -236,17 +242,18 @@ jobs:
             fi
           done
 
-          # Exactly four assets: the .deb, the arm64 DMG, SHA256SUMS, and its signature.
+          # Exactly five assets: the desktop .deb, the server .deb, the arm64 DMG, SHA256SUMS, and its signature.
           actual=$(cd out && find . -maxdepth 1 -type f -exec basename {} \; | LC_ALL=C sort)
-          expected=$(printf '%s\n' "zledger_${version}_amd64.deb" "zledger-${version}-Darwin.dmg" SHA256SUMS SHA256SUMS.minisig | LC_ALL=C sort)
+          expected=$(printf '%s\n' "zledger_${version}_amd64.deb" "zledger-server_${version}_amd64.deb" "zledger-${version}-Darwin.dmg" SHA256SUMS SHA256SUMS.minisig | LC_ALL=C sort)
           if [[ "$actual" != "$expected" ]]; then
-            echo "::error::Release assets differ from the expected four:"
+            echo "::error::Release assets differ from the expected five:"
             printf '%s\n' "$actual"
             exit 1
           fi
 
           gh release create "$GITHUB_REF_NAME" \
             "out/zledger_${version}_amd64.deb" \
+            "out/zledger-server_${version}_amd64.deb" \
             "out/zledger-${version}-Darwin.dmg" \
             out/SHA256SUMS \
             out/SHA256SUMS.minisig \

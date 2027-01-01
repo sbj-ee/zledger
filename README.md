@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.9.5** — money columns are wide enough for both the text font and the money figures font.
+**0.10.0** — shared ledger server.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps

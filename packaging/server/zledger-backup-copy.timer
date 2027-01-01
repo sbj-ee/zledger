@@ -1,0 +1,10 @@
+[Unit]
+Description=Copy zledger server backups into the Box backups folder every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

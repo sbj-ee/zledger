@@ -20,6 +20,7 @@ need() {
 
 # release.yml uses the version from the tag, written as ${version} or ${VERSION}.
 need 'zledger_${version}_amd64.deb'
+need 'zledger-server_${version}_amd64.deb'
 need 'zledger-${version}-Darwin.dmg'
 need "SHA256SUMS"
 need "SHA256SUMS.minisig"

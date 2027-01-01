@@ -1,0 +1,24 @@
+#!/bin/sh
+# Copies finished zledger server backups from the server outbox into the Box
+# backups folder. Existing files are never overwritten, and partial copies
+# are written under a temporary name and renamed into place.
+set -eu
+
+src=${1:?usage: zledger-backup-copy OUTBOX DEST}
+dest=${2:?usage: zledger-backup-copy OUTBOX DEST}
+
+[ -d "$src" ] || exit 0
+mkdir -p "$dest"
+
+for f in "$src"/*.zledger-backup; do
+  [ -f "$f" ] || continue
+  name=${f##*/}
+  [ -e "$dest/$name" ] && continue
+  tmp="$dest/.$name.tmp"
+  cp "$f" "$tmp"
+  chmod 600 "$tmp"
+  if [ "$(id -u)" = 0 ]; then
+    chown --reference="$dest" "$tmp"
+  fi
+  mv "$tmp" "$dest/$name"
+done

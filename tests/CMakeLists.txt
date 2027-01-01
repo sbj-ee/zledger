@@ -22,6 +22,7 @@ zledger_test(tst_encryption)
 zledger_test(tst_ui Qt6::Widgets)
 target_include_directories(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app)
 target_sources(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app/MainWindow.cpp ${CMAKE_SOURCE_DIR}/app/MainWindow.hpp ${CMAKE_SOURCE_DIR}/app/Editors.cpp ${CMAKE_SOURCE_DIR}/app/Editors.hpp ${CMAKE_SOURCE_DIR}/app/Updater.cpp ${CMAKE_SOURCE_DIR}/app/Updater.hpp)
+target_sources(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app/ServerMode.cpp ${CMAKE_SOURCE_DIR}/app/ServerMode.hpp)
 target_sources(tst_ui PRIVATE ${CMAKE_SOURCE_DIR}/app/Theme.cpp ${CMAKE_SOURCE_DIR}/app/Theme.hpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.cpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.hpp ${CMAKE_SOURCE_DIR}/app/BackupDialogs.cpp ${CMAKE_SOURCE_DIR}/app/BackupDialogs.hpp ${CMAKE_SOURCE_DIR}/app/ReconcileDialogs.cpp ${CMAKE_SOURCE_DIR}/app/ReconcileDialogs.hpp ${CMAKE_SOURCE_DIR}/app/HistoryDialogs.cpp ${CMAKE_SOURCE_DIR}/app/HistoryDialogs.hpp)
 
 set(ZLEDGER_TEST_ICONS "")
@@ -51,9 +52,10 @@ add_test(NAME macos_bundle_check
 zledger_test(tst_idle Qt6::Widgets)
 target_include_directories(tst_idle PRIVATE ${CMAKE_SOURCE_DIR}/app)
 target_sources(tst_idle PRIVATE
-  ${CMAKE_SOURCE_DIR}/app/AppController.cpp ${CMAKE_SOURCE_DIR}/app/AppController.hpp
+  ${CMAKE_SOURCE_DIR}/app/AppController.cpp ${CMAKE_SOURCE_DIR}/app/AppController.hpp ${CMAKE_SOURCE_DIR}/app/ServerMode.cpp ${CMAKE_SOURCE_DIR}/app/ServerMode.hpp
   ${CMAKE_SOURCE_DIR}/app/AuthDialogs.cpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.hpp ${CMAKE_SOURCE_DIR}/app/BackupDialogs.cpp ${CMAKE_SOURCE_DIR}/app/BackupDialogs.hpp ${CMAKE_SOURCE_DIR}/app/ReconcileDialogs.cpp ${CMAKE_SOURCE_DIR}/app/ReconcileDialogs.hpp ${CMAKE_SOURCE_DIR}/app/HistoryDialogs.cpp ${CMAKE_SOURCE_DIR}/app/HistoryDialogs.hpp
   ${CMAKE_SOURCE_DIR}/app/MainWindow.cpp ${CMAKE_SOURCE_DIR}/app/MainWindow.hpp
+  ${CMAKE_SOURCE_DIR}/app/ServerMode.cpp ${CMAKE_SOURCE_DIR}/app/ServerMode.hpp
   ${CMAKE_SOURCE_DIR}/app/Editors.cpp ${CMAKE_SOURCE_DIR}/app/Editors.hpp
   ${CMAKE_SOURCE_DIR}/app/Updater.cpp ${CMAKE_SOURCE_DIR}/app/Updater.hpp
   ${CMAKE_SOURCE_DIR}/app/Theme.cpp ${CMAKE_SOURCE_DIR}/app/Theme.hpp)
@@ -68,12 +70,48 @@ zledger_test(tst_diff)
 add_dependencies(tst_diff zledger-diff)
 target_compile_definitions(tst_diff PRIVATE ZLEDGER_DIFF_BINARY="$<TARGET_FILE:zledger-diff>")
 
+zledger_test(tst_schema7)
+
+if(UNIX AND NOT APPLE)
+  zledger_test(tst_server Qt6::Network)
+  add_dependencies(tst_server zledgerd)
+  target_compile_definitions(tst_server PRIVATE ZLEDGERD_BINARY="$<TARGET_FILE:zledgerd>")
+endif()
+
+if(UNIX AND NOT APPLE)
+  zledger_test(tst_client Qt6::Network)
+  add_dependencies(tst_client zledgerd)
+  target_compile_definitions(tst_client PRIVATE ZLEDGERD_BINARY="$<TARGET_FILE:zledgerd>")
+endif()
+
+if(UNIX AND NOT APPLE)
+  zledger_test(tst_server_gui Qt6::Widgets Qt6::Network)
+  target_include_directories(tst_server_gui PRIVATE ${CMAKE_SOURCE_DIR}/app)
+  target_sources(tst_server_gui PRIVATE
+    ${CMAKE_SOURCE_DIR}/app/MainWindow.cpp ${CMAKE_SOURCE_DIR}/app/MainWindow.hpp
+    ${CMAKE_SOURCE_DIR}/app/Editors.cpp ${CMAKE_SOURCE_DIR}/app/Editors.hpp
+    ${CMAKE_SOURCE_DIR}/app/Updater.cpp ${CMAKE_SOURCE_DIR}/app/Updater.hpp
+    ${CMAKE_SOURCE_DIR}/app/Theme.cpp ${CMAKE_SOURCE_DIR}/app/Theme.hpp
+    ${CMAKE_SOURCE_DIR}/app/AuthDialogs.cpp ${CMAKE_SOURCE_DIR}/app/AuthDialogs.hpp
+    ${CMAKE_SOURCE_DIR}/app/BackupDialogs.cpp ${CMAKE_SOURCE_DIR}/app/BackupDialogs.hpp
+    ${CMAKE_SOURCE_DIR}/app/ReconcileDialogs.cpp ${CMAKE_SOURCE_DIR}/app/ReconcileDialogs.hpp
+    ${CMAKE_SOURCE_DIR}/app/HistoryDialogs.cpp ${CMAKE_SOURCE_DIR}/app/HistoryDialogs.hpp
+    ${CMAKE_SOURCE_DIR}/app/ServerMode.cpp ${CMAKE_SOURCE_DIR}/app/ServerMode.hpp
+    ${CMAKE_SOURCE_DIR}/app/AppController.cpp ${CMAKE_SOURCE_DIR}/app/AppController.hpp)
+  add_dependencies(tst_server_gui zledgerd)
+  target_compile_definitions(tst_server_gui PRIVATE ZLEDGERD_BINARY="$<TARGET_FILE:zledgerd>")
+endif()
+
 # All test targets that compile the theme embed the same money fonts as the app.
 set(ZLEDGER_MONEY_FONTS
   "${CMAKE_SOURCE_DIR}/assets/fonts/zledgerFigures-Regular.ttf"
   "${CMAKE_SOURCE_DIR}/assets/fonts/zledgerFigures-Italic.ttf"
   "${CMAKE_SOURCE_DIR}/assets/fonts/OFL.txt")
-foreach(target tst_ui tst_update tst_idle)
+set(ZLEDGER_MONEY_FONT_TARGETS tst_ui tst_update tst_idle)
+if(TARGET tst_server_gui)
+  list(APPEND ZLEDGER_MONEY_FONT_TARGETS tst_server_gui)
+endif()
+foreach(target IN LISTS ZLEDGER_MONEY_FONT_TARGETS)
   qt_add_resources(${target} zledger_${target}_money_fonts
     BASE "${CMAKE_SOURCE_DIR}/assets"
     PREFIX "/zledger"

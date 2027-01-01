@@ -1,4 +1,6 @@
+#include <QInputDialog>
 #include "MainWindow.hpp"
+#include "ServerMode.hpp"
 
 #include "Auth.hpp"
 #include "Backup.hpp"
@@ -534,6 +536,12 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   notice->hide();
   m_idleNotice = notice;
 
+  m_serverBanner = new QLabel(central);
+  m_serverBanner->setObjectName(QStringLiteral("serverBanner"));
+  m_serverBanner->setWordWrap(true);
+  m_serverBanner->setContentsMargins(8, 4, 8, 4);
+  m_serverBanner->hide();
+  centralLayout->addWidget(m_serverBanner);
   centralLayout->addWidget(notice);
   centralLayout->addWidget(splitter, 1);
   setCentralWidget(central);
@@ -756,6 +764,103 @@ void MainWindow::showSettings() {
     }
   });
 
+  auto *server = new QGroupBox(QStringLiteral("Server"), dialog);
+  server->setObjectName(QStringLiteral("serverSettings"));
+  auto *serverForm = new QFormLayout(server);
+  const ServerConfig serverConfig = ServerConfig::load();
+  auto *serverUrl = new QLineEdit(serverConfig.url, server);
+  serverUrl->setObjectName(QStringLiteral("serverUrl"));
+  serverUrl->setPlaceholderText(QStringLiteral("https://server-device.example.ts.net:8789"));
+  serverForm->addRow(QStringLiteral("Server &URL:"), serverUrl);
+  auto *serverDevice = new QLineEdit(serverConfig.device, server);
+  serverDevice->setObjectName(QStringLiteral("serverDevice"));
+  serverDevice->setPlaceholderText(QStringLiteral("a name for this device"));
+  serverForm->addRow(QStringLiteral("&Device name:"), serverDevice);
+  auto *serverCode = new QLineEdit(server);
+  serverCode->setObjectName(QStringLiteral("serverPairingCode"));
+  serverForm->addRow(QStringLiteral("Pairing &code:"), serverCode);
+  auto *serverPassword = new QLineEdit(server);
+  serverPassword->setObjectName(QStringLiteral("serverPassword"));
+  serverPassword->setEchoMode(QLineEdit::Password);
+  serverForm->addRow(QStringLiteral("Ledger &password:"), serverPassword);
+  auto *serverTotp = new QLineEdit(server);
+  serverTotp->setObjectName(QStringLiteral("serverTotp"));
+  serverTotp->setPlaceholderText(QStringLiteral("only if two-factor sign-in is on"));
+  serverForm->addRow(QStringLiteral("&Authenticator code:"), serverTotp);
+  auto *serverButtons = new QHBoxLayout;
+  auto *pairButton = new QPushButton(QStringLiteral("&Pair"), server);
+  pairButton->setObjectName(QStringLiteral("serverPair"));
+  auto *unpairButton = new QPushButton(QStringLiteral("&Unpair"), server);
+  unpairButton->setObjectName(QStringLiteral("serverUnpair"));
+  unpairButton->setEnabled(serverConfig.paired);
+  serverButtons->addWidget(pairButton);
+  serverButtons->addWidget(unpairButton);
+  serverButtons->addStretch(1);
+  serverForm->addRow(serverButtons);
+  auto *serverStatus = new QLabel(serverConfig.paired
+                                      ? QStringLiteral("Paired with %1 as %2. Restart zledger to use the server.")
+                                            .arg(serverConfig.url, serverConfig.device)
+                                      : QStringLiteral("Not paired. Run zledgerd pair on the server to get a pairing code."),
+                                  server);
+  serverStatus->setObjectName(QStringLiteral("serverStatus"));
+  serverStatus->setWordWrap(true);
+  serverForm->addRow(serverStatus);
+  layout->addWidget(server);
+  connect(pairButton, &QPushButton::clicked, dialog, [this, dialog, serverUrl, serverDevice, serverCode, serverPassword, serverTotp, serverStatus] {
+    const QString url = serverUrl->text().trimmed();
+    const QString device = serverDevice->text().trimmed();
+    if (!url.startsWith(QStringLiteral("https://")) || device.isEmpty() || serverCode->text().trimmed().isEmpty() ||
+        serverPassword->text().isEmpty()) {
+      serverStatus->setText(QStringLiteral("Enter an https:// server URL, a device name, the pairing code, and the ledger password."));
+      return;
+    }
+    ServerClient client{QUrl(url)};
+    ServerReply st = client.status();
+    if (!st.reached()) {
+      serverStatus->setText(QStringLiteral("Cannot reach the server: %1").arg(st.error));
+      return;
+    }
+    if (st.object.value(QStringLiteral("protocol")).toInt() != kClientProtocolVersion) {
+      serverStatus->setText(QStringLiteral("Update zledger: the server speaks a different protocol."));
+      return;
+    }
+    ServerReply r = client.pair(serverCode->text().trimmed(), device, serverPassword->text(), serverTotp->text().trimmed());
+    if (!r.ok() && r.object.value(QStringLiteral("totp_required")).toBool() && serverTotp->text().trimmed().isEmpty()) {
+      bool ok = false;
+      const QString code = QInputDialog::getText(dialog, QStringLiteral("zledger"), QStringLiteral("Authenticator code:"),
+                                                 QLineEdit::Normal, QString(), &ok);
+      if (ok && !code.trimmed().isEmpty()) {
+        serverTotp->setText(code.trimmed());
+        // The pairing code is still valid: a missing authenticator code does not use it up.
+        r = client.pair(serverCode->text().trimmed(), device, serverPassword->text(), code.trimmed());
+      }
+    }
+    if (!r.ok()) {
+      serverStatus->setText(QStringLiteral("Pairing failed: %1").arg(r.message()));
+      return;
+    }
+    QString tokenError;
+    if (!saveToken(client.token(), serverPassword->text(), &tokenError)) {
+      serverStatus->setText(QStringLiteral("Paired, but the device token could not be saved: %1").arg(tokenError));
+      return;
+    }
+    ServerConfig c;
+    c.url = url;
+    c.device = device;
+    c.paired = true;
+    c.save();
+    serverPassword->clear();
+    serverCode->clear();
+    serverTotp->clear();
+    serverStatus->setText(QStringLiteral("Paired. Restart zledger to use the server."));
+    emit serverSettingsChanged();
+  });
+  connect(unpairButton, &QPushButton::clicked, dialog, [serverStatus, unpairButton] {
+    ServerConfig::clear();
+    unpairButton->setEnabled(false);
+    serverStatus->setText(QStringLiteral("Unpaired. The offline copy was deleted. Restart zledger to use the local ledger."));
+  });
+
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
   layout->addWidget(buttons);
   connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
@@ -891,6 +996,8 @@ void MainWindow::backUpNow() {
 }
 
 void MainWindow::restoreFromBackup() {
+  if (refuseReadOnly())
+    return;
   if (!m_db.isEncrypted() || !m_db.isOpen())
     return;
   QString message;
@@ -1377,6 +1484,8 @@ void MainWindow::updateQuoteStatus() {
 }
 
 void MainWindow::moveSelected(int direction) {
+  if (refuseReadOnly())
+    return;
   const qint64 id = selectedAccount();
   if (id == 0 || !m_db.moveAccount(id, direction))
     return;
@@ -1586,6 +1695,8 @@ void MainWindow::showAccount(qint64 accountId) {
 }
 
 void MainWindow::newAccount() {
+  if (refuseReadOnly())
+    return;
   AccountDialog dialog(this);
   if (dialog.exec() != QDialog::Accepted)
     return;
@@ -1701,6 +1812,8 @@ void MainWindow::showRegisterContextMenu(QTableWidget *table, const QPoint &pos)
 void MainWindow::editAccount() { editAccountById(selectedAccount()); }
 
 void MainWindow::editAccountById(qint64 id) {
+  if (refuseReadOnly())
+    return;
   const auto account = m_db.account(id);
   if (!account)
     return;
@@ -1738,6 +1851,8 @@ void MainWindow::editAccountById(qint64 id) {
 void MainWindow::deleteAccount() { deleteAccountById(selectedAccount()); }
 
 void MainWindow::deleteAccountById(qint64 id) {
+  if (refuseReadOnly())
+    return;
   const auto account = m_db.account(id);
   if (!account)
     return;
@@ -1786,6 +1901,8 @@ qint64 MainWindow::selectedEntryId() const {
 }
 
 void MainWindow::newEntry() {
+  if (refuseReadOnly())
+    return;
   const qint64 id = selectedAccount();
   const auto account = m_db.account(id);
   if (!account || m_pages->currentIndex() == 0) {
@@ -1862,6 +1979,8 @@ bool confirmReconciledChange(QWidget *parent, const QString &action) {
 }
 
 void MainWindow::editEntry() {
+  if (refuseReadOnly())
+    return;
   const qint64 accountId = selectedAccount();
   const auto account = m_db.account(accountId);
   const qint64 entryId = selectedEntryId();
@@ -1941,6 +2060,8 @@ void MainWindow::editEntry() {
 // another account's entry. Brokerage entries copy their holding, shares,
 // price, cost basis, fees, and cash override.
 void MainWindow::duplicateEntry() {
+  if (refuseReadOnly())
+    return;
   const qint64 accountId = selectedAccount();
   const auto account = m_db.account(accountId);
   const qint64 entryId = selectedEntryId();
@@ -2007,6 +2128,8 @@ void MainWindow::duplicateEntry() {
 }
 
 void MainWindow::deleteEntry() {
+  if (refuseReadOnly())
+    return;
   const qint64 accountId = selectedAccount();
   const auto account = m_db.account(accountId);
   const qint64 entryId = selectedEntryId();
@@ -2060,6 +2183,8 @@ void MainWindow::showDeletedEntries() {
 }
 
 void MainWindow::reconcileAccount() {
+  if (refuseReadOnly())
+    return;
   const qint64 id = selectedAccount();
   const auto account = m_db.account(id);
   if (!account) {
@@ -2085,6 +2210,8 @@ void MainWindow::reconcileAccount() {
 }
 
 void MainWindow::editHoldings() {
+  if (refuseReadOnly())
+    return;
   const qint64 id = selectedAccount();
   const auto account = m_db.account(id);
   if (!account || account->type != AccountType::Brokerage)
@@ -2190,6 +2317,23 @@ void MainWindow::startNextFetch() {
       startNextFetch();
   });
   thread->start();
+}
+
+void MainWindow::setServerBanner(const QString &text) {
+  if (!m_serverBanner)
+    return;
+  m_serverBanner->setText(text);
+  m_serverBanner->setVisible(!text.isEmpty());
+}
+
+void MainWindow::setReadOnlyMode(bool readOnly) { m_readOnlyMode = readOnly; }
+
+bool MainWindow::refuseReadOnly() {
+  if (!m_readOnlyMode)
+    return false;
+  QMessageBox::information(this, QStringLiteral("Read-only offline copy"),
+                           QStringLiteral("This is a read-only offline copy. Changes can be made when the server is reachable."));
+  return true;
 }
 
 } // namespace zledger

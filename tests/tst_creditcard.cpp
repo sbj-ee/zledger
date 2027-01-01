@@ -320,7 +320,7 @@ private slots:
     {
       Database db;
       QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
-      QCOMPARE(db.schemaVersion(), 6);
+      QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
       QCOMPARE(readAll(backup), original);
       QVERIFY(!readAll(backup).contains("SQLite format 3"));
       QCOMPARE(db.accounts().size(), 2);
@@ -393,7 +393,7 @@ private slots:
       {
         Database db;
         QVERIFY2(db.unlockEncrypted(path, kPassword), qPrintable(db.lastError()));
-        QCOMPARE(db.schemaVersion(), 6);
+        QCOMPARE(db.schemaVersion(), Database::kSchemaVersion);
         db.close();
       }
       int fresh = 0;

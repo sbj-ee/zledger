@@ -500,6 +500,8 @@ private slots:
         const qsizetype star = name.indexOf(QLatin1Char('*'));
         QVERIFY2(star >= 0, qPrintable(name));
         name.replace(star, 1, version);
+        if (name == QStringLiteral("zledger-server_") + version + QStringLiteral("_amd64.deb"))
+          continue; // separate server package; desktop updates never select it
         names << name;
       }
       QCOMPARE(names.size(), 1);
@@ -554,6 +556,7 @@ private slots:
     QCOMPARE(selectedNames, expectedReleasePackages(version));
 
     QStringList expectedPublished = selectedNames;
+    expectedPublished << QStringLiteral("zledger-server_") + version + QStringLiteral("_amd64.deb");
     expectedPublished << QStringLiteral("SHA256SUMS") << QStringLiteral("SHA256SUMS.minisig");
     gateFiles.sort();
     selectedNames.sort();

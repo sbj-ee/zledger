@@ -4,6 +4,27 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] — 2027-01-01
+
+### Added
+
+- Schema 7: every account, entry, transfer, and holding has a row version
+  that starts at 1 and goes up by one on each update, for optimistic
+  concurrency in the shared server. Entry history records the device that
+  made a change.
+- `zledgerd`, the shared ledger server: JSON API under `/v1`
+  on `127.0.0.1:8789` behind `tailscale serve`, pairing with a one-time code
+  and the ledger password, per-device tokens that `zledgerd revoke` can
+  revoke, the Tailscale login check, `If-Match` version checks with `409`
+  conflicts, long-poll changes, server-side reconcile, backups, and unlock
+  from an encrypted systemd credential by default, with client unlock as the fallback.
+- A separate `zledger-server` .deb, published with each signed release, with
+  a hardened systemd unit and a backup copy timer. See `docs/server.md`.
+
+- Client server mode: explicit commands with `If-Match`, long-poll updates,
+  pairing with two-factor authentication, and an encrypted read-only offline
+  cache.
+
 ## [0.9.5] — 2027-01-01
 
 ### Fixed

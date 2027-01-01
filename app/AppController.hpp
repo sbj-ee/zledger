@@ -4,7 +4,10 @@
 #include "Database.hpp"
 
 #include <QDateTime>
+#include <QByteArray>
 #include <QObject>
+#include <QPair>
+#include <QVector>
 
 #include <functional>
 
@@ -18,6 +21,7 @@ class MainWindow;
 class QuoteService;
 class QuoteProvider;
 class ActivityFilter;
+class ServerSession;
 
 // Owns the sign-in gate: nothing from the ledger is shown until the single
 // user has signed in. Lock (explicit or idle timeout) hides the main window
@@ -38,6 +42,7 @@ public:
 
   void setClockForTests(std::function<QDateTime()> clock) { m_clock = std::move(clock); }
   QTimer *idleTimerForTests() const { return m_idleTimer; }
+  void setServerExtraHeaderForTests(const QByteArray &name, const QByteArray &value) { m_serverExtraHeaders.append({name, value}); }
 
   BackupScheduler &backups();
   // Backup on close, while the ledger is still open. Does nothing if locked.
@@ -45,6 +50,7 @@ public:
 
 private:
   bool promptSignIn();
+  bool startServerMode();
   void showMain();
   QDateTime now() const;
   void updateIdle();
@@ -60,6 +66,9 @@ private:
   ActivityFilter *m_filter = nullptr;
   BackupScheduler *m_backups = nullptr;
   std::function<QDateTime()> m_clock;
+  ServerSession *m_server = nullptr;
+  QVector<QPair<QByteArray, QByteArray>> m_serverExtraHeaders;
+  QTimer *m_serverTimer = nullptr;
 };
 
 } // namespace zledger

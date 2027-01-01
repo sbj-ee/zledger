@@ -13,6 +13,8 @@ add_executable(zledger
   Theme.cpp
   Theme.hpp
   MainWindow.cpp
+  ServerMode.cpp
+  ServerMode.hpp
   MainWindow.hpp
   Editors.cpp
   Editors.hpp

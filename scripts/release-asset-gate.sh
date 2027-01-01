@@ -4,7 +4,7 @@
 #          scripts/release-asset-gate.sh --macos path/to/zledger.dmg
 # DIST holds the downloaded artifacts zledger-release-linux and
 # zledger-release-macos. Publishing adds SHA256SUMS and SHA256SUMS.minisig,
-# for exactly four release assets. CI uses --macos for the DMG it just built.
+# for exactly five release assets. CI uses --macos for the DMG it just built.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 
@@ -21,10 +21,11 @@ fi
 dist="${1:?usage: release-asset-gate.sh DIST VERSION}"
 version="${2:?usage: release-asset-gate.sh DIST VERSION}"
 linux="zledger-release-linux/zledger_${version}_amd64.deb"
+server="zledger-release-linux/zledger-server_${version}_amd64.deb"
 mac="zledger-release-macos/zledger-${version}-Darwin.dmg"
 
 fail=0
-for f in "$linux" "$mac"; do
+for f in "$linux" "$server" "$mac"; do
   if [[ ! -f "$dist/$f" ]]; then
     echo "::error::Missing expected release asset: $dist/$f"
     fail=1
@@ -36,7 +37,7 @@ if [[ -d "$dist" ]]; then
   while IFS= read -r -d '' f; do
     rel="${f#"$dist"/}"
     case "$rel" in
-      "$linux"|"$mac") ;;
+      "$linux"|"$server"|"$mac") ;;
       *) echo "::error::Unexpected release package: $rel"; fail=1 ;;
     esac
   done < <(find "$dist" -type f \( -name '*.deb' -o -name '*.dmg' \) -print0)

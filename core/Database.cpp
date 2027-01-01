@@ -452,6 +452,64 @@ bool Database::migrate() {
       }
     }
   }
+  if (version < 7) {
+    // Schema 7: optimistic concurrency for the shared server. Every mutable
+    // row gets a version that starts at 1 and goes up by one on each update
+    // (triggers below), and entry history records which device made a change
+    // (NULL for changes made before schema 7 or by a local app). Columns are
+    // added only when missing.
+    auto rollback7 = [this, &restoreForeignKeys](const QString &error) {
+      m_db.rollback();
+      restoreForeignKeys();
+      setError(error);
+      return false;
+    };
+    auto hasColumn = [this](const QString &table, const QString &column, bool *found, QString *error) {
+      QSqlQuery info(m_db);
+      if (!info.exec(QStringLiteral("PRAGMA table_info(%1)").arg(table))) {
+        *error = info.lastError().text();
+        return false;
+      }
+      *found = false;
+      while (info.next())
+        if (info.value(1).toString() == column)
+          *found = true;
+      return true;
+    };
+    for (const char *table : {"accounts", "bank_entries", "brokerage_entries", "transfers", "securities"}) {
+      const QString t = QString::fromLatin1(table);
+      bool found = false;
+      QString error;
+      if (!hasColumn(t, QStringLiteral("version"), &found, &error)) {
+        rollback7(error);
+        return false;
+      }
+      if (!found && !exec(QStringLiteral("ALTER TABLE %1 ADD COLUMN version INTEGER NOT NULL DEFAULT 1").arg(t))) {
+        m_db.rollback();
+        restoreForeignKeys();
+        return false;
+      }
+      if (!exec(QStringLiteral("CREATE TRIGGER IF NOT EXISTS %1_bump_version AFTER UPDATE ON %1 "
+                               "WHEN NEW.version = OLD.version "
+                               "BEGIN UPDATE %1 SET version = OLD.version + 1 WHERE id = NEW.id; END")
+                    .arg(t))) {
+        m_db.rollback();
+        restoreForeignKeys();
+        return false;
+      }
+    }
+    bool found = false;
+    QString error;
+    if (!hasColumn(QStringLiteral("entry_history"), QStringLiteral("device"), &found, &error)) {
+      rollback7(error);
+      return false;
+    }
+    if (!found && !exec(QStringLiteral("ALTER TABLE entry_history ADD COLUMN device TEXT"))) {
+      m_db.rollback();
+      restoreForeignKeys();
+      return false;
+    }
+  }
   if (!exec(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion)) || !m_db.commit()) {
     setError(m_db.lastError().text());
     m_db.rollback();
@@ -492,6 +550,12 @@ std::optional<Account> Database::account(qint64 id) {
 }
 
 std::optional<qint64> Database::addAccount(const Account &a) {
+  if (m_writer) {
+    auto r = m_writer->addAccount(a);
+    if (!r) setError(m_writer->lastError());
+    return r;
+  }
+
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("INSERT INTO accounts (name, type, starting_balance_cents, sort_order, opening_date) "
                            "VALUES (?, ?, ?, ?, ?)"));
@@ -517,6 +581,12 @@ std::optional<qint64> Database::addAccount(const Account &a) {
 }
 
 bool Database::moveAccount(qint64 id, int direction) {
+  if (m_writer) {
+    const bool ok = m_writer->moveAccount(id, direction);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   if (direction != -1 && direction != 1)
     return false;
   QVector<Account> list = accounts();
@@ -588,6 +658,12 @@ QVector<BankEntry> Database::bankEntries(qint64 accountId) {
 }
 
 std::optional<qint64> Database::addBankEntry(const BankEntry &e) {
+  if (m_writer) {
+    auto r = m_writer->addBankEntry(e);
+    if (!r) setError(m_writer->lastError());
+    return r;
+  }
+
   QString transferError;
   if (!ensureTransfer(m_db, e.transferId, &transferError)) {
     setError(transferError);
@@ -714,6 +790,12 @@ std::optional<qint64> Database::resolveSecurity(const BrokerageEntry &e) {
 }
 
 std::optional<qint64> Database::addBrokerageEntry(const BrokerageEntry &e) {
+  if (m_writer) {
+    auto r = m_writer->addBrokerageEntry(e);
+    if (!r) setError(m_writer->lastError());
+    return r;
+  }
+
   const auto securityId = resolveSecurity(e);
   if (!securityId)
     return std::nullopt;
@@ -766,6 +848,12 @@ bool ensureTransfer(QSqlDatabase &db, const std::optional<qint64> &id, QString *
 } // namespace
 
 bool Database::updateAccount(const Account &a) {
+  if (m_writer) {
+    const bool ok = m_writer->updateAccount(a);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   const auto existing = account(a.id);
   if (!existing) {
     setError(QStringLiteral("The account no longer exists."));
@@ -806,6 +894,12 @@ int Database::entryCount(qint64 accountId) {
 }
 
 bool Database::deleteAccount(qint64 id) {
+  if (m_writer) {
+    const bool ok = m_writer->deleteAccount(id);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   if (!account(id)) {
     setError(QStringLiteral("The account no longer exists."));
     return false;
@@ -829,6 +923,12 @@ bool Database::deleteAccount(qint64 id) {
 }
 
 bool Database::updateBankEntry(const BankEntry &e) {
+  if (m_writer) {
+    const bool ok = m_writer->updateBankEntry(e);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   const auto prior = bankEntry(e.id);
   if (!prior || prior->accountId != e.accountId) {
     setError(QStringLiteral("The entry no longer exists."));
@@ -886,6 +986,12 @@ bool Database::updateBankEntry(const BankEntry &e) {
 }
 
 bool Database::deleteBankEntry(qint64 id) {
+  if (m_writer) {
+    const bool ok = m_writer->deleteBankEntry(id);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   const auto prior = bankEntry(id);
   if (!prior) {
     setError(QStringLiteral("The entry no longer exists."));
@@ -923,6 +1029,12 @@ bool Database::deleteBankEntry(qint64 id) {
 }
 
 bool Database::setBankEntryFlags(qint64 id, bool cleared, bool reconciled) {
+  if (m_writer) {
+    const bool ok = m_writer->setBankEntryFlags(id, cleared, reconciled);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("UPDATE bank_entries SET cleared = ?, reconciled = ? WHERE id = ?"));
   q.addBindValue(cleared ? 1 : 0);
@@ -942,6 +1054,12 @@ bool Database::setBankEntryFlags(qint64 id, bool cleared, bool reconciled) {
 }
 
 bool Database::updateBrokerageEntry(const BrokerageEntry &e) {
+  if (m_writer) {
+    const bool ok = m_writer->updateBrokerageEntry(e);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   const auto prior = brokerageEntry(e.id);
   if (!prior || prior->accountId != e.accountId) {
     setError(QStringLiteral("The entry no longer exists."));
@@ -1003,6 +1121,12 @@ bool Database::updateBrokerageEntry(const BrokerageEntry &e) {
 }
 
 bool Database::deleteBrokerageEntry(qint64 id) {
+  if (m_writer) {
+    const bool ok = m_writer->deleteBrokerageEntry(id);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   const auto prior = brokerageEntry(id);
   if (!prior) {
     setError(QStringLiteral("The entry no longer exists."));
@@ -1049,6 +1173,12 @@ QString Database::setting(const QString &key, const QString &fallback) {
 }
 
 bool Database::setSetting(const QString &key, const QString &value) {
+  if (m_writer) {
+    const bool ok = m_writer->setSetting(key, value);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral(
       "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"));
@@ -1063,6 +1193,12 @@ bool Database::setSetting(const QString &key, const QString &value) {
 }
 
 bool Database::setBankEntryCleared(qint64 id, bool cleared) {
+  if (m_writer) {
+    const bool ok = m_writer->setBankEntryCleared(id, cleared);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("UPDATE bank_entries SET cleared = ? WHERE id = ?"));
   q.addBindValue(cleared ? 1 : 0);
@@ -1124,6 +1260,11 @@ std::optional<ReconcileRecord> Database::lastReconcile(qint64 accountId) {
 
 bool Database::finishReconcile(qint64 accountId, QDate statementDate, Cents endingBalance,
                                const QVector<qint64> &entryIds, QDateTime finishedAt) {
+  if (m_writer) {
+    const bool ok = m_writer->finishReconcile(accountId, statementDate, endingBalance, entryIds);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
   if (!finishedAt.isValid())
     finishedAt = QDateTime::currentDateTimeUtc();
   if (!m_db.transaction()) {
@@ -1217,6 +1358,12 @@ std::optional<Security> Database::securityByTicker(const QString &ticker) {
 }
 
 bool Database::updateSecurity(const Security &in) {
+  if (m_writer) {
+    const bool ok = m_writer->updateSecurity(in);
+    if (!ok) setError(m_writer->lastError());
+    return ok;
+  }
+
   Security s = in;
   s.ticker = s.ticker.trimmed().toUpper();
   s.name = s.name.trimmed();
@@ -1386,7 +1533,7 @@ bool Database::recordEntryHistory(EntryKind kind, qint64 entryId, qint64 account
     stored.insert(QStringLiteral("account_type"), accountType);
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("INSERT INTO entry_history (entry_id, account_id, account_name, entry_kind, change_type, "
-                           "changed_at, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)"));
+                           "changed_at, snapshot, device) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"));
   q.addBindValue(entryId);
   q.addBindValue(accountId);
   q.addBindValue(accountName);
@@ -1394,6 +1541,7 @@ bool Database::recordEntryHistory(EntryKind kind, qint64 entryId, qint64 account
   q.addBindValue(changeType);
   q.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
   q.addBindValue(QString::fromUtf8(QJsonDocument(stored).toJson(QJsonDocument::Compact)));
+  q.addBindValue(m_historyDevice.isEmpty() ? QVariant(QMetaType(QMetaType::QString)) : QVariant(m_historyDevice));
   if (!q.exec()) {
     setError(q.lastError().text());
     return false;
@@ -1415,13 +1563,15 @@ QVector<EntryHistoryRecord> readHistory(QSqlQuery &q) {
     r.changedAt = QDateTime::fromString(q.value(6).toString(), Qt::ISODate).toUTC();
     r.changedAt.setTimeZone(QTimeZone::utc());
     r.snapshot = QJsonDocument::fromJson(q.value(7).toString().toUtf8()).object();
+    r.device = q.value(8).toString();
     out.append(r);
   }
   return out;
 }
 
 const QString kHistorySelect = QStringLiteral(
-    "SELECT id, entry_id, account_id, account_name, entry_kind, change_type, changed_at, snapshot FROM entry_history ");
+    "SELECT id, entry_id, account_id, account_name, entry_kind, change_type, changed_at, snapshot, device "
+    "FROM entry_history ");
 } // namespace
 
 QVector<EntryHistoryRecord> Database::entryHistory(EntryKind kind, qint64 entryId) {
@@ -1479,4 +1629,25 @@ QVector<EntryHistoryRecord> Database::liveEntryHistory(EntryKind kind, qint64 en
   return out;
 }
 
+qint64 Database::rowVersion(const QString &table, qint64 id) {
+  static const QStringList allowed = {QStringLiteral("accounts"), QStringLiteral("bank_entries"),
+                                      QStringLiteral("brokerage_entries"), QStringLiteral("transfers"),
+                                      QStringLiteral("securities")};
+  if (!allowed.contains(table)) {
+    setError(QStringLiteral("Unknown table for row versions."));
+    return -1;
+  }
+  QSqlQuery q(m_db);
+  q.prepare(QStringLiteral("SELECT version FROM %1 WHERE id = ?").arg(table));
+  q.addBindValue(id);
+  if (!q.exec()) {
+    setError(q.lastError().text());
+    return -1;
+  }
+  if (!q.next())
+    return 0;
+  return q.value(0).toLongLong();
+}
+
 } // namespace zledger
+

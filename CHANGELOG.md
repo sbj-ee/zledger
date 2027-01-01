@@ -25,6 +25,16 @@ All notable changes to zledger are documented here. The format follows
   pairing with two-factor authentication, and an encrypted read-only offline
   cache.
 
+## [0.9.5] — 2027-01-01
+
+### Fixed
+
+- Money columns are sized for the wider of the text font and the lining-figures
+  money font. In 0.9.4 they were sized for the money font only, so on macOS,
+  where money in Georgia is drawn in Times New Roman, a column could be too
+  narrow for the padding around an amount. Registers, reconcile lists, entry
+  history, deleted entries, and the holdings list all use this sizing.
+
 ## [0.9.4] — 2027-01-01
 
 ### Changed

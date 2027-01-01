@@ -33,8 +33,10 @@ void fitColumns(QTableWidget *table, int stretch) {
     int width = fm.horizontalAdvance(table->horizontalHeaderItem(c)->text());
     for (int r = 0; r < table->rowCount(); ++r) {
       const QString text = table->item(r, c) ? table->item(r, c)->text() : QString();
+      const auto *item = table->item(r, c);
+      const bool moneyCell = theme::isMoneyCell(item);
       for (const QString &line : text.split(QLatin1Char('\n')))
-        width = qMax(width, fm.horizontalAdvance(line));
+        width = qMax(width, moneyCell ? theme::moneyTextWidth(table->font(), line) : fm.horizontalAdvance(line));
     }
     table->setColumnWidth(c, width + padding);
   }

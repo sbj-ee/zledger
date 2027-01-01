@@ -48,6 +48,8 @@ QDialog *makeRestoreConfirmDialog(QWidget *parent, const Backup::Summary &summar
   auto *details = new QFormLayout;
   auto addRow = [&](const QString &label, const QString &value, const char *name) {
     auto *v = new QLabel(value, confirm);
+    if (QLatin1String(name) == QLatin1String("restoreTotal"))
+      theme::applyMoneyFont(v);
     v->setObjectName(QLatin1String(name));
     v->setTextInteractionFlags(Qt::TextSelectableByMouse);
     details->addRow(label, v);

@@ -92,6 +92,7 @@ AccountDialog::AccountDialog(QWidget *parent) : QDialog(parent) {
   m_type->addItem(QStringLiteral("Brokerage"), static_cast<int>(AccountType::Brokerage));
   m_type->addItem(QStringLiteral("Credit Card"), static_cast<int>(AccountType::CreditCard));
   m_balance = new QLineEdit(this);
+  theme::applyMoneyFont(m_balance);
   m_balance->setObjectName(QStringLiteral("startingBalance"));
   m_balance->setPlaceholderText(QStringLiteral("0.00"));
   form->addRow(QStringLiteral("Name:"), m_name);
@@ -206,6 +207,7 @@ BankEntryDialog::BankEntryDialog(qint64 accountId, bool adding, SaveFn save, QWi
   m_description->setObjectName(QStringLiteral("entryDescription"));
   m_amount = new QLineEdit(this);
   m_amount->setObjectName(QStringLiteral("entryAmount"));
+  theme::applyMoneyFont(m_amount);
   m_category = new QLineEdit(this);
   m_category->setObjectName(QStringLiteral("entryCategory"));
   m_cleared = new QCheckBox(QStringLiteral("Cleared"), this);
@@ -414,17 +416,22 @@ BrokerageEntryDialog::BrokerageEntryDialog(qint64 accountId, bool adding, SaveFn
       m_symbolTimer->start();
   });
   m_shares = new QLineEdit(this);
+  theme::applyMoneyFont(m_shares);
   m_shares->setObjectName(QStringLiteral("entryShares"));
   m_price = new QLineEdit(this);
+  theme::applyMoneyFont(m_price);
   m_price->setObjectName(QStringLiteral("entryPrice"));
   m_cost = new QLineEdit(this);
+  theme::applyMoneyFont(m_cost);
   m_cost->setObjectName(QStringLiteral("entryCost"));
   m_costLabel = new QLabel(QStringLiteral("Cost basis (pre-fee):"), this);
   m_costLabel->setObjectName(QStringLiteral("entryCostLabel"));
   m_fees = new QLineEdit(this);
+  theme::applyMoneyFont(m_fees);
   m_fees->setObjectName(QStringLiteral("entryFees"));
   m_fees->setToolTip(QStringLiteral("Added to cost basis on buys, reinvests, and transfers in; deducted from cash on buys, sells, and fees."));
   m_cash = new QLineEdit(this);
+  theme::applyMoneyFont(m_cash);
   m_cash->setObjectName(QStringLiteral("entryCash"));
   m_cash->setPlaceholderText(QStringLiteral("Optional override"));
   m_cash->setToolTip(QStringLiteral("Optional signed override for this entry's cash effect. Leave blank to compute from the fields above."));
@@ -661,6 +668,7 @@ HoldingDialog::HoldingDialog(Security security, QWidget *parent) : QDialog(paren
   m_manual->setObjectName(QStringLiteral("holdingManual"));
   m_manual->setChecked(m_security.isManual());
   m_price = new QLineEdit(this);
+  theme::applyMoneyFont(m_price);
   m_price->setObjectName(QStringLiteral("holdingManualPrice"));
   if (m_security.manualPriceValue)
     m_price->setText(formatPriceE4(*m_security.manualPriceValue));
@@ -791,7 +799,9 @@ void HoldingsDialog::reload() {
     QString price;
     if (s->isManual())
       price = s->manualPriceValue ? formatPriceE4(*s->manualPriceValue) : QStringLiteral("—");
-    m_table->setItem(r, 2, new QTableWidgetItem(price));
+    auto *priceItem = new QTableWidgetItem(price);
+    priceItem->setData(theme::kMoneyTextRole, true);
+    m_table->setItem(r, 2, priceItem);
     QString pricing = QStringLiteral("Quote updates");
     if (s->isManual()) {
       pricing = QStringLiteral("Manual");

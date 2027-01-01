@@ -45,12 +45,28 @@ inline constexpr int kPreOpeningRole = Qt::UserRole + 3;
 inline constexpr int kOpeningRole = Qt::UserRole + 4;
 // Marks the description cell that shows the short pre-opening marker.
 inline constexpr int kPreOpeningMarkerRole = Qt::UserRole + 5;
+// Marks a table cell that shows money but is not colored by kAmountRole, so it
+// is drawn with the money figures too.
+inline constexpr int kMoneyTextRole = Qt::UserRole + 6;
 inline QString preOpeningMarker() { return QStringLiteral("Not in balance"); }
 
 QColor ink(Cents amount);
 QColor accountAccent(bool bank);
 QColor accountAccent(AccountType type);
 QFont font();
+// The font for money amounts: the same typeface with lining, tabular figures.
+// Qt 6.7 and newer turn on the OpenType lnum and tnum features. Older Qt (and
+// ZLEDGER_FORCE_MONEY_FONT_FALLBACK=1, for testing) cannot, so a face whose
+// default figures are old-style is replaced for money only: EB Garamond by the
+// bundled lining/tabular variant "zledger Figures", any other old-style face by
+// a lining-figure serif. Faces whose default figures are already lining keep
+// their typeface unchanged.
+QFont moneyFont();
+QFont moneyFont(const QFont &base);
+// True when moneyFont() can return a different family than font().
+bool moneyFontUsesFallback();
+// Draws a label, line edit, or other widget's text with moneyFont().
+void applyMoneyFont(QWidget *widget);
 QPalette palette();
 QString styleSheet();
 

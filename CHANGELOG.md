@@ -4,6 +4,17 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.4] — 2027-01-01
+
+### Changed
+
+- Money amounts in the summary, totals, registers, and dialogs use lining,
+  tabular figures. Qt 6.7 and newer enable the OpenType lnum and tnum
+  features. Older Qt uses the bundled EB Garamond-derived zledger Figures
+  font; fonts without lining figures, such as Georgia, use a lining serif for
+  money only.
+- The Net worth line is larger and darker for readability.
+
 ## [0.9.3] — 2027-01-01
 
 ### Added

@@ -13,11 +13,15 @@ ExecStart=/usr/bin/zledgerd run --state-dir /var/lib/zledger --port 8789 --allow
 Restart=on-failure
 RestartSec=5
 
-# Unlock after a reboot from a credential only this service can read.
-# Use one of these two lines (see docs/server.md). The password is never put
-# in the environment, on the command line, or in the state directory.
-# LoadCredentialEncrypted=zledger-password:/etc/credstore.encrypted/zledger-password
-# LoadCredential=zledger-password:/etc/zledger/password
+# Unlock after a reboot from an encrypted credential (requires systemd 250+).
+# systemd decrypts it into $CREDENTIALS_DIRECTORY, readable only by this
+# service. The password is never put in the environment, on the command line,
+# or in the state directory.
+LoadCredentialEncrypted=zledger-password:/etc/credstore.encrypted/zledger-password
+# If that file is missing, give the service an empty credential (a newline,
+# not a secret) so it starts locked and a paired client can unlock it.
+# The encrypted credential takes priority whenever it exists.
+SetCredential=zledger-password:\n
 
 StateDirectory=zledger
 StateDirectoryMode=0700

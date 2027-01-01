@@ -148,26 +148,37 @@ public:
     loadDevices();
     loadRevision();
     const QString creds = qEnvironmentVariable("CREDENTIALS_DIRECTORY");
+    QByteArray pw;
     if (!creds.isEmpty()) {
       QFile f(QDir(creds).filePath(m_opt.credentialName));
       if (f.open(QIODevice::ReadOnly)) {
-        QByteArray pw = f.readAll();
+        pw = f.readAll();
         f.close();
         while (pw.endsWith('\n') || pw.endsWith('\r'))
           pw.chop(1);
-        QString password = QString::fromUtf8(pw);
-        sodium_memzero(pw.data(), static_cast<size_t>(pw.size()));
-        QString why;
-        if (unlock(password, QString(), &why))
-          err() << "zledgerd: unlocked with the systemd credential\n";
-        else
-          err() << "zledgerd: the systemd credential did not unlock the ledger: " << why
-                << "; waiting for a client to unlock\n";
-        password.fill(QChar(0));
       }
+    }
+    if (pw.isEmpty()) {
+      err() << "zledgerd: ERROR: systemd credential " << m_opt.credentialName
+            << " is missing, empty, or unreadable. Create the encrypted credential at "
+               "/etc/credstore.encrypted/" << m_opt.credentialName
+            << " with systemd-creds encrypt (see docs/server.md) and restart zledgerd for automatic unlock. "
+               "Starting locked; waiting for a client to unlock\n";
+    } else {
+      QString password = QString::fromUtf8(pw);
+      sodium_memzero(pw.data(), static_cast<size_t>(pw.size()));
+      QString why;
+      if (unlock(password, QString(), &why))
+        err() << "zledgerd: unlocked with the systemd credential\n";
+      else
+        err() << "zledgerd: the systemd credential did not unlock the ledger: " << why
+              << "; waiting for a client to unlock\n";
+      password.fill(QChar(0));
     }
     if (!m_unlocked)
       err() << "zledgerd: ledger is locked; waiting for a client to unlock\n";
+
+    err().flush();
 
     auto *backupTimer = new QTimer(this);
     backupTimer->setInterval(60 * 60 * 1000);

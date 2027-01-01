@@ -1,6 +1,6 @@
 # zledger shared server (zledgerd)
 
-Status: in progress for 0.10.0. Nothing here has been deployed.
+Version 0.10.0. Installing the package does not start the service.
 
 `zledgerd` keeps one encrypted ledger and lets the zledger apps on your
 devices read and edit it over the tailnet. It listens on `127.0.0.1:8789`
@@ -62,12 +62,26 @@ not contain that capability.
 
 ## Unlock after a reboot
 
-The server unlocks itself from a systemd credential named
-`zledger-password`. systemd puts it in `%d/zledger-password`
-(`$CREDENTIALS_DIRECTORY`), readable only by the service. If the credential
-is missing or wrong, the server starts locked and a paired client can unlock
-it with `POST /v1/unlock` and the password. The password is never stored in
-the repository, logs, backups, core dumps (`LimitCORE=0`), or the
+The server unlocks itself by default from an encrypted systemd credential
+named `zledger-password`, stored at `/etc/credstore.encrypted/zledger-password`.
+This requires systemd 250 or newer. The shipped `zledgerd.service` sets:
+
+```ini
+LoadCredentialEncrypted=zledger-password:/etc/credstore.encrypted/zledger-password
+SetCredential=zledger-password:\n
+```
+
+systemd decrypts the credential into `%d/zledger-password`
+(`$CREDENTIALS_DIRECTORY`), readable only by the service. The package creates
+neither the credential nor a plaintext password file.
+
+If the encrypted credential is missing, the second line supplies only a
+newline, which is not a secret. The server logs a clear error and starts
+locked, and a paired client can unlock it with `POST /v1/unlock` and the
+password. A wrong password in the credential has the same result. If the
+file exists but systemd cannot decrypt it, systemd refuses to start the
+service; recreate the credential on that machine. The password is never
+stored in the repository, logs, backups, core dumps (`LimitCORE=0`), or the
 environment.
 
 ## Device storage
@@ -141,48 +155,46 @@ account whose Box folder receives backups.
    `/usr/bin/zledgerd`, the units, and the backup copy script. The service
    is not started.
 
-2. Store the ledger password as a credential. Preferred, encrypted with the
-   host key:
+2. Store the ledger password as an encrypted credential (default). First run
+   `systemd-creds has-tpm2` (on newer systemd, `systemd-analyze has-tpm2`).
+   If there is no TPM, replace `--with-key=auto` with `--with-key=host`.
+   In bash:
 
-   ```sh
+   ```bash
    sudo install -d -m 0700 /etc/credstore.encrypted
-   systemd-ask-password -n | sudo systemd-creds encrypt --name=zledger-password - /etc/credstore.encrypted/zledger-password
+   sudo -v
+   (
+     IFS= read -rs -p "Ledger password: " zledger_pw
+     echo
+     [ -n "$zledger_pw" ] || { echo "Empty password; nothing stored." >&2; exit 1; }
+     printf '%s' "$zledger_pw" | sudo systemd-creds encrypt --name=zledger-password --with-key=auto - /etc/credstore.encrypted/zledger-password
+   )
    sudo chmod 0600 /etc/credstore.encrypted/zledger-password
    ```
 
-   Then in `/etc/systemd/system/zledgerd.service.d/credential.conf`:
+   The password is typed at a hidden prompt and piped to `systemd-creds`; it
+   is not written to shell history or to disk in plaintext. The shipped unit
+   already loads this file, so no credential drop-in is needed.
+
+   Note: systemd also supports a plaintext credential through
+   `LoadCredential=`. This package does not use it, and it is not recommended.
+   To use client unlock only, skip creating the credential; the server starts
+   locked.
+
+3. Set the allowed login with a drop-in, so updates to the shipped unit still
+   apply:
+
+   ```sh
+   sudo systemctl edit zledgerd
+   ```
+
+   Enter these lines, with the Tailscale login allowed to connect:
 
    ```ini
    [Service]
-   LoadCredentialEncrypted=zledger-password:/etc/credstore.encrypted/zledger-password
+   ExecStart=
+   ExecStart=/usr/bin/zledgerd run --state-dir /var/lib/zledger --port 8789 --allowed-login owner@example.com
    ```
-
-   Alternative, a root-only plaintext file:
-
-   ```sh
-   sudo install -d -m 0700 /etc/zledger
-   systemd-ask-password -n | sudo tee /etc/zledger/password >/dev/null
-   sudo chmod 0600 /etc/zledger/password
-   ```
-
-   with:
-
-   ```ini
-   [Service]
-   LoadCredential=zledger-password:/etc/zledger/password
-   ```
-
-   Skip this step to use client unlock only.
-
-3. Set the allowed login. Copy the unit and edit the login:
-
-   ```sh
-   sudo systemctl edit --full zledgerd
-   ```
-
-   Change `--allowed-login owner@example.com`. If you used
-   `systemctl edit --full`, it writes `/etc/systemd/system/zledgerd.service`;
-   keep the credential drop-in.
 
 4. Create or import the ledger as the `zledger` user. To import a copy of an
    existing ledger:

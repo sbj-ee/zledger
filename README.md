@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.10.0** — shared ledger server (in progress).
+**0.10.0** — shared ledger server.
 
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple

@@ -419,6 +419,25 @@ private slots:
     f.close();
     QVERIFY(startServer(creds));
     QCOMPARE(call("GET", "/v1/status").json.value("locked").toBool(), true);
+    stopServer();
+
+    // A missing or empty credential (systemd's empty fallback) leaves the
+    // server locked, logs why, and still lets a paired client unlock it.
+    for (int mode = 0; mode < 3; ++mode) {
+      QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+      if (mode == 0)
+        f.write("\n");
+      f.close();
+      if (mode == 1)
+        QVERIFY(f.remove());
+      QVERIFY(startServer(mode == 2 ? QString() : creds));
+      QCOMPARE(call("GET", "/v1/status").json.value("locked").toBool(), true);
+      QVERIFY(m_server.readAllStandardError().contains("systemd credential zledger-password is missing"));
+      QCOMPARE(authed("POST", "/v1/unlock", {{"password", kPassword}}).status, 200);
+      QCOMPARE(call("GET", "/v1/status").json.value("locked").toBool(), false);
+      stopServer();
+    }
+    QVERIFY(startServer());
   }
 
   void revokedDeviceIsRefused() {

@@ -13,6 +13,7 @@
 #include "QuoteFreshness.hpp"
 #include "Updater.hpp"
 
+#include <QCoreApplication>
 #include <QAction>
 #include <QActionGroup>
 #include <QDateTime>
@@ -464,6 +465,13 @@ MainWindow::MainWindow(Database &db, QuoteService &quotes, QWidget *parent)
   connect(m_updater, &Updater::restartRequested, this, [this] {
     if (close())
       Updater::setRestartPending(true);
+  });
+#else
+  connect(m_updater, &Updater::restartRequested, this, [this] {
+    if (close()) {
+      Updater::setRestartPending(true);
+      QCoreApplication::quit();
+    }
   });
 #endif
   auto *startupCheck = helpMenu->addAction(QStringLiteral("Check for Updates at Startup"));

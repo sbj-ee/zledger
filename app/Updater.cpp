@@ -27,8 +27,10 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QTemporaryDir>
 #include <QTextBrowser>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -36,6 +38,8 @@
 
 #include <array>
 #include <cerrno>
+#include <exception>
+#include <vector>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -109,7 +113,7 @@ public:
                                   "from here."));
     } else {
 #if defined(Q_OS_MACOS)
-      how->setText(QStringLiteral("Install downloads %1 and checks its signature and SHA256 before opening it.")
+      how->setText(QStringLiteral("Install downloads %1 and checks its signature and SHA256 before replacing zledger.")
                        .arg(pkg->name.toHtmlEscaped()));
 #else
       how->setText(QStringLiteral("Install downloads %1 and checks its signature and SHA256, then asks for "
@@ -403,10 +407,45 @@ Updater::Updater(QWidget *parentWindow, QObject *parent)
 
 namespace {
 bool g_restartPending = false;
+QString g_macBundle;
+QString g_macPackage;
+
+struct MacThread {
+  QPointer<QThread> thread;
+  std::shared_ptr<macupdate::Control> control;
+};
+
+std::vector<MacThread> &macThreads() {
+  static std::vector<MacThread> threads;
+  return threads;
+}
+
+void waitForMacThreads() {
+  auto threads = macThreads();
+  for (const auto &t : threads) {
+    {
+      std::lock_guard<std::mutex> guard(t.control->mutex);
+      t.control->canceled = true;
+    }
+  }
+  for (const auto &t : threads) {
+    if (t.thread) {
+      t.thread->wait();
+      delete t.thread.data();
+    }
+  }
+  macThreads().clear();
+}
 constexpr qsizetype kMaxInstallOutput = 128 * 1024;
 } // namespace
 
 Updater::~Updater() {
+  // If the ledger locks while the macOS update is being prepared, cancel it
+  // before the app is replaced. The worker detaches the image and cleans up.
+  if (m_macControl) {
+    std::lock_guard<std::mutex> guard(m_macControl->mutex);
+    m_macControl->canceled = true;
+  }
   // If the ledger locks during an installation, the main window is destroyed.
   // Let the package manager finish; never kill it or remove its package midway.
   delete m_installProgress.data();
@@ -439,6 +478,15 @@ void Updater::setLinuxInstallerForTests(PkexecFinder finder, InstallRunner runne
   m_findPkexec = std::move(finder);
   m_installRunner = std::move(runner);
 }
+
+void Updater::setMacInstallerForTests(const QString &bundle, macupdate::Runner runner) {
+  m_macForTests = true;
+  m_macBundleForTests = bundle;
+  m_macRunnerForTests = std::move(runner);
+}
+
+QString Updater::macUpdatedBundle() { return g_macBundle; }
+QString Updater::macKeptPackage() { return g_macPackage; }
 
 bool Updater::restartPending() { return g_restartPending; }
 void Updater::setRestartPending(bool pending) { g_restartPending = pending; }
@@ -586,6 +634,12 @@ void Updater::scheduleStartupCheck(int delayMs) {
 void Updater::startCheck(bool manual) {
   if (m_checker->isRunning() || m_installing)
     return;
+  if (!g_macBundle.isEmpty()) {
+    m_manual = manual;
+    showMessage(QStringLiteral("Check for Updates"),
+                QStringLiteral("An update was installed. Restart zledger to use the new version."));
+    return;
+  }
   m_manual = manual;
   m_checker->check();
 }
@@ -767,22 +821,191 @@ void Updater::installVerified(const QString &packagePath) {
     installLinux(absolute);
     return;
   }
-  if (!QDesktopServices::openUrl(QUrl::fromLocalFile(absolute))) {
+  installMac(absolute);
+#else
+  if (m_macForTests) {
+    installMac(absolute);
+    return;
+  }
+  installLinux(absolute);
+#endif
+}
+
+void Updater::showMacFallback(const QString &packagePath, const QString &reason) {
+  m_installing = false;
+  if (!QDesktopServices::openUrl(QUrl::fromLocalFile(packagePath))) {
     m_lastMessage = QStringLiteral("The update was verified, but the disk image couldn't be opened. Open %1 and drag "
                                    "zledger.app to Applications.")
-                        .arg(absolute);
+                        .arg(packagePath);
   } else {
     m_lastMessage = QStringLiteral("zledger %1 was downloaded and verified. The disk image is open. Drag zledger.app "
                                    "to Applications, then quit and reopen zledger.")
                         .arg(m_release.tag);
   }
+  if (!reason.isEmpty())
+    m_lastMessage = QStringLiteral("zledger couldn't replace itself: %1\n\n%2").arg(reason, m_lastMessage);
   QMessageBox box(QMessageBox::Information, QStringLiteral("Update Ready"), m_lastMessage, QMessageBox::Ok, m_window);
+  box.setObjectName(QStringLiteral("updateMacFallback"));
+  box.setTextFormat(Qt::PlainText);
   theme::apply(&box);
   box.exec();
   emit downloadFinished(true, m_lastMessage);
-#else
-  installLinux(absolute);
-#endif
+}
+
+void Updater::installMac(const QString &packagePath) {
+  const QString bundle = m_macForTests ? m_macBundleForTests
+                                       : macupdate::bundleOf(QCoreApplication::applicationFilePath());
+  if (const QString why = macupdate::whyNot(bundle); !why.isEmpty()) {
+    showMacFallback(packagePath, why);
+    return;
+  }
+
+  auto installDir = std::make_shared<QTemporaryDir>(tempRoot() + QStringLiteral("/zledger-mac-install-XXXXXX"));
+  const QString error = copyToPrivateDirectory(packagePath, m_downloader->verifiedSha256(), *installDir);
+  if (!error.isEmpty()) {
+    // Never open a package that couldn't be checked against its signed checksum.
+    m_lastMessage = error + QStringLiteral(" Nothing was installed.");
+    QMessageBox box(QMessageBox::Warning, QStringLiteral("Update Not Installed"), m_lastMessage, QMessageBox::Ok,
+                    m_window);
+    box.setObjectName(QStringLiteral("updateInstallError"));
+    theme::apply(&box);
+    box.exec();
+    emit downloadFinished(false, m_lastMessage);
+    return;
+  }
+
+  macupdate::Request request;
+  request.dmg = QDir(installDir->path()).filePath(QFileInfo(packagePath).fileName());
+  request.sha256 = m_downloader->verifiedSha256();
+  request.bundle = bundle;
+  request.releaseVersion = m_release.versionString();
+  request.currentVersion = m_currentVersion;
+  request.tempRoot = tempRoot();
+  request.systemVersion = QSysInfo::productVersion();
+
+  struct Job {
+    macupdate::Result result;
+    std::shared_ptr<macupdate::Control> control;
+  };
+  auto job = std::make_shared<Job>();
+  job->control = std::make_shared<macupdate::Control>();
+  m_macControl = job->control;
+  const macupdate::Runner runner = m_macForTests ? m_macRunnerForTests : macupdate::Runner();
+
+  m_installing = true;
+  auto *progress = new QDialog(m_window);
+  progress->setObjectName(QStringLiteral("updateInstallProgress"));
+  progress->setWindowTitle(QStringLiteral("Installing Update"));
+  progress->setWindowModality(Qt::ApplicationModal);
+  progress->setWindowFlags((progress->windowFlags() | Qt::CustomizeWindowHint) & ~Qt::WindowCloseButtonHint);
+  auto *layout = new QVBoxLayout(progress);
+  layout->addWidget(plainLabel(QStringLiteral("Installing the verified update…"), QStringLiteral("macUpdateProgress"),
+                               progress));
+  auto *bar = new QProgressBar(progress);
+  bar->setRange(0, 0);
+  bar->setTextVisible(false);
+  layout->addWidget(bar);
+  theme::apply(progress);
+  m_installProgress = progress;
+  progress->show();
+
+  static bool quitHook = false;
+  if (!quitHook) {
+    quitHook = true;
+    QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, QCoreApplication::instance(),
+                     [] { waitForMacThreads(); });
+  }
+
+  QThread *thread = QThread::create([job, request, runner, installDir] {
+    try {
+      job->result = macupdate::install(request, runner, {}, job->control);
+    } catch (const std::exception &e) {
+      job->result.error = QString::fromLocal8Bit(e.what());
+    } catch (...) {
+      job->result.error = QStringLiteral("The update stopped unexpectedly.");
+    }
+  });
+  thread->setParent(QCoreApplication::instance());
+  macThreads().push_back({thread, job->control});
+  QPointer<Updater> guard(this);
+  QPointer<QThread> threadGuard(thread);
+  connect(thread, &QThread::finished, QCoreApplication::instance(), [guard, threadGuard, job, packagePath, bundle] {
+    if (threadGuard)
+      threadGuard->wait();
+    auto &threads = macThreads();
+    for (auto it = threads.begin(); it != threads.end(); ++it) {
+      if (it->thread == threadGuard) {
+        threads.erase(it);
+        break;
+      }
+    }
+    if (threadGuard)
+      threadGuard->deleteLater();
+    if (job->result.installed) {
+      g_macBundle = bundle;
+      g_macPackage = packagePath;
+    }
+    if (guard) {
+      QTimer::singleShot(0, guard, [guard, job, packagePath] {
+        if (guard)
+          guard->finishMacInstall(packagePath, job->result);
+      });
+    }
+  });
+  thread->start();
+}
+
+void Updater::finishMacInstall(const QString &packagePath, const macupdate::Result &result) {
+  delete m_installProgress.data();
+  m_macControl.reset();
+  m_installing = false;
+  if (result.packageChanged) {
+    m_lastMessage = result.error + QStringLiteral(" Nothing was installed.");
+    QMessageBox box(QMessageBox::Warning, QStringLiteral("Update Not Installed"), m_lastMessage, QMessageBox::Ok,
+                    m_window);
+    box.setObjectName(QStringLiteral("updateInstallError"));
+    theme::apply(&box);
+    box.exec();
+    emit downloadFinished(false, m_lastMessage);
+    return;
+  }
+  if (!result.installed) {
+    showMacFallback(packagePath, result.error);
+    return;
+  }
+  offerMacRestart();
+}
+
+void Updater::offerMacRestart() {
+  m_lastMessage =
+      QStringLiteral("zledger %1 was installed. Restart zledger to use the new version.").arg(m_release.tag);
+  m_installing = true;
+  QPointer<Updater> guard(this);
+  QPointer<QMessageBox> box(new QMessageBox(QMessageBox::Information, QStringLiteral("Update Installed"),
+                                           m_lastMessage, QMessageBox::NoButton, m_window));
+  box->setObjectName(QStringLiteral("updateRestartDialog"));
+  box->setWindowModality(Qt::ApplicationModal);
+  QPushButton *restart = box->addButton(QStringLiteral("Restart Now"), QMessageBox::AcceptRole);
+  restart->setObjectName(QStringLiteral("restartNow"));
+  QPushButton *later = box->addButton(QStringLiteral("Later"), QMessageBox::RejectRole);
+  later->setObjectName(QStringLiteral("restartLater"));
+  box->setDefaultButton(restart);
+  box->setEscapeButton(later);
+  theme::apply(box);
+  box->exec();
+  const bool restartNow = box && box->clickedButton() == restart;
+  delete box.data();
+  if (!guard)
+    return;
+  m_installing = false;
+  emit downloadFinished(true, m_lastMessage);
+  if (guard && restartNow) {
+    // macOS may refuse to quit while a dialog is still closing.
+    QTimer::singleShot(0, guard, [guard] {
+      if (guard)
+        emit guard->restartRequested();
+    });
+  }
 }
 
 void Updater::installLinux(const QString &packagePath) {

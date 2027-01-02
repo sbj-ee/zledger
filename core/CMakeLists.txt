@@ -30,6 +30,8 @@ add_library(zledger_core STATIC
   Update.cpp
   Update.hpp
   LinuxUpdate.hpp
+  MacUpdate.cpp
+  MacUpdate.hpp
   Minisign.cpp
   Minisign.hpp
   UpdateSigningKey.cpp

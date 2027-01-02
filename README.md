@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.10.0** — shared ledger server.
+**0.10.1** — in-place updates on macOS.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps

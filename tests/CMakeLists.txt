@@ -12,6 +12,7 @@ function(zledger_test name)
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-config;TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp;HOME=${CMAKE_CURRENT_BINARY_DIR}/home;CFFIXED_USER_HOME=${CMAKE_CURRENT_BINARY_DIR}/home;ZLEDGER_TEST_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/xdg-data")
 endfunction()
 
+zledger_test(tst_mac_update)
 zledger_test(tst_money)
 zledger_test(tst_store)
 zledger_test(tst_quotes)

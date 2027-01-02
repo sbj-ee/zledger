@@ -714,8 +714,20 @@ an unsigned release. The environment requires Stephen's approval and accepts onl
   If `pkexec` is missing (or exits 126 or 127) or apt fails, show the manual
   `sudo apt install ./<file>` command and the kept package's path. zledger never
   opens the `.deb` with a desktop application.
-- macOS: open the verified DMG so zledger.app can be dragged to Applications,
-  matching zwriter.
+- macOS: copy the verified DMG into a private temporary folder and check its
+  SHA256 again. Mount it read-only with `hdiutil attach` in a private folder,
+  check the app's bundle identifier and that its version matches the release
+  and is newer than the installed one, and copy it with `ditto` into a private
+  staging folder beside the installed app. Check the copy and its code
+  signature, detach the image, and exchange the installed and staged apps with
+  `renamex_np(RENAME_SWAP)` (or two renames on file systems that don't support
+  it). Commands run with argument lists, never through a shell. Then offer to
+  restart. The previous app stays in the staging folder until the new version
+  starts and signs in; if the new version can't start, the previous app is
+  restored. If the location isn't writable, the app is translocated or running
+  from a disk image, or any installation step fails, open the verified DMG so
+  zledger.app can be dragged to Applications. Quarantine attributes are
+  preserved.
 
 ### Temporary update files
 

@@ -487,6 +487,10 @@ void Updater::setMacInstallerForTests(const QString &bundle, macupdate::Runner r
 
 QString Updater::macUpdatedBundle() { return g_macBundle; }
 QString Updater::macKeptPackage() { return g_macPackage; }
+void Updater::resetMacUpdateForTests() {
+  g_macBundle.clear();
+  g_macPackage.clear();
+}
 
 bool Updater::restartPending() { return g_restartPending; }
 void Updater::setRestartPending(bool pending) { g_restartPending = pending; }

@@ -322,9 +322,13 @@ the installation fails, zledger shows the manual command
 path, with buttons to copy either one or open the folder. Run that command from
 the package's folder.
 
-On macOS the updater
-opens the disk image so zledger.app can be dragged to Applications, replacing
-the previous copy. There is no
+On macOS the updater opens the verified disk image privately, checks that it
+contains a newer zledger.app, replaces the installed app in place, and offers
+**Restart Now** or **Later**. The previous copy is kept until the new version
+starts successfully and is restored if the new version can't be started. If the
+install location isn't writable, zledger is running from a disk image or a
+temporary (translocated) copy, or the replacement fails, the updater opens the
+disk image so zledger.app can be dragged to Applications instead. There is no
 build for Intel Macs; on macOS x86_64 the updater says that the release has no
 build for macOS x86_64.
 

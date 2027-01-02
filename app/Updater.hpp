@@ -122,6 +122,7 @@ public:
   void setMacInstallerForTests(const QString &bundle, macupdate::Runner runner = {});
   static QString macUpdatedBundle();
   static QString macKeptPackage();
+  static void resetMacUpdateForTests();
 
 signals:
   void checkFinished(bool offered);

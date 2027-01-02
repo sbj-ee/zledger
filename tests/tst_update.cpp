@@ -1068,12 +1068,97 @@ private slots:
 #endif
   }
 
+  void macUpdaterInstallsOrOpensDiskImage_data() {
+    QTest::addColumn<QString>("scenario");
+    for (const char *name : {"success", "restart", "translocated", "mount-error", "wrong-app", "bad-signature"})
+      QTest::newRow(name) << QString::fromLatin1(name);
+  }
+
+  void macUpdaterInstallsOrOpensDiskImage() {
+    QFETCH(QString, scenario);
+    const auto reset = qScopeGuard([] { Updater::resetMacUpdateForTests(); });
+    UpdateSession s;
+    const QString base = QFileInfo(s.sandbox.path()).canonicalFilePath();
+    const QString installed = base + (scenario == "translocated" ? "/AppTranslocation/id/d/zledger.app"
+                                                                 : "/Applications/zledger.app");
+    const auto makeApp = [](const QString &app, const QString &version, const QString &id) {
+      QDir().mkpath(app + "/Contents/MacOS");
+      const QJsonObject o{{"CFBundleIdentifier", id},
+                          {"CFBundleShortVersionString", version},
+                          {"CFBundleExecutable", "zledger"}};
+      writeTestFile(app + "/Contents/Info.plist", QJsonDocument(o).toJson());
+      writeTestFile(app + "/Contents/MacOS/zledger", "#!/bin/sh\nexit 0\n");
+      ::chmod(QFile::encodeName(app + "/Contents/MacOS/zledger").constData(), 0755);
+    };
+    const QString id = QLatin1String(macupdate::kBundleId);
+    makeApp(installed, "0.0.1", id);
+
+    s.restart = scenario == "restart";
+    QSignalSpy restarts(&s.updater, &Updater::restartRequested);
+    s.updater.setMacInstallerForTests(installed, [scenario, id, makeApp](const macupdate::Command &c) {
+      macupdate::Output o;
+      o.ok = true;
+      if (c.program == "/usr/bin/hdiutil" && c.arguments.value(0) == "attach") {
+        if (scenario == "mount-error") {
+          o.ok = false;
+          o.error = "synthetic mount failure";
+          return o;
+        }
+        const QString mnt = c.arguments.value(c.arguments.indexOf("-mountpoint") + 1);
+        makeApp(mnt + "/zledger.app", "1.0.0", scenario == "wrong-app" ? QStringLiteral("com.example.other") : id);
+      } else if (c.program == "/usr/bin/plutil") {
+        o.out = readTestFile(c.arguments.last());
+      } else if (c.program == "/usr/bin/ditto") {
+        makeApp(c.arguments.value(1), "1.0.0", id);
+      }
+      return o;
+    });
+
+    QString kept;
+    const bool ok = s.run(QStringLiteral("1.0.0"), scenario == "bad-signature", &kept);
+    if (scenario == "bad-signature") {
+      QVERIFY(!ok);
+      QVERIFY(s.handler.opened.isEmpty());
+      QVERIFY(Updater::macUpdatedBundle().isEmpty());
+      return;
+    }
+    QVERIFY(ok);
+    QVERIFY(!kept.isEmpty());
+    QVERIFY(!s.seenDialogs.isEmpty());
+    if (scenario == "success" || scenario == "restart") {
+      QVERIFY(s.handler.opened.isEmpty());
+      QCOMPARE(s.seenDialogs.last().name, QStringLiteral("updateRestartDialog"));
+      QVERIFY(readTestFile(installed + "/Contents/Info.plist").contains("1.0.0"));
+      QCOMPARE(Updater::macUpdatedBundle(), installed);
+      if (scenario == "restart")
+        QTRY_COMPARE(restarts.size(), 1);
+      else
+        QCOMPARE(restarts.size(), 0);
+      QVERIFY(macupdate::recover(installed, "1.0.0").removed);
+    } else {
+      const UpdateTarget target = currentUpdateTarget();
+      QCOMPARE(s.handler.opened.size(), 1);
+      QCOMPARE(s.handler.opened.first().toLocalFile(),
+               QDir(kept).filePath(packageAssetName("1.0.0", target.platform, target.arch)));
+      QCOMPARE(s.seenDialogs.last().name, QStringLiteral("updateMacFallback"));
+      QVERIFY(s.updater.lastMessage().contains("drag zledger.app to Applications") ||
+              s.updater.lastMessage().contains("Drag zledger.app"));
+      QVERIFY(readTestFile(installed + "/Contents/Info.plist").contains("0.0.1"));
+      QVERIFY(Updater::macUpdatedBundle().isEmpty());
+    }
+    QVERIFY(QDir(s.root)
+                .entryList({QStringLiteral("zledger-mount-*"), QStringLiteral("zledger-mac-install-*")},
+                           QDir::Dirs | QDir::NoDotAndDotDot)
+                .isEmpty());
+  }
+
   void linuxUpdaterNeverOpensPackageExternally() {
     const QString source = QString::fromUtf8(readTestFile(QStringLiteral(ZLEDGER_SOURCE_DIR "/app/Updater.cpp")));
     QVERIFY(!source.isEmpty());
-    const qsizetype macBegin = source.indexOf(QStringLiteral("#if defined(Q_OS_MACOS)\n  if (m_installRunner)"));
+    // The macOS fallback opens the verified disk image for a manual install.
+    const qsizetype macBegin = source.indexOf(QStringLiteral("void Updater::showMacFallback("));
     QVERIFY(macBegin >= 0);
-    const qsizetype macEnd = source.indexOf(QStringLiteral("#else"), macBegin);
+    const qsizetype macEnd = source.indexOf(QStringLiteral("void Updater::installMac("), macBegin);
     QVERIFY(macEnd > macBegin);
     const QString mac = source.mid(macBegin, macEnd - macBegin);
     QCOMPARE(mac.count(QStringLiteral("QDesktopServices::openUrl")), 1);

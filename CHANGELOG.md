@@ -4,6 +4,15 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.1] — 2027-01-01
+
+### Changed
+
+- On macOS, the updater replaces zledger.app in place from the verified disk
+  image and offers to restart. The previous copy is kept until the new version
+  launches. If the app can't be replaced, the updater opens the disk image for
+  a manual install, as before.
+
 ## [0.10.0] — 2027-01-01
 
 ### Added

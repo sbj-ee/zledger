@@ -1,6 +1,7 @@
 #pragma once
 
 #include "LinuxUpdate.hpp"
+#include "MacUpdate.hpp"
 #include "Update.hpp"
 
 #include <QDateTime>
@@ -117,6 +118,12 @@ public:
   static bool restartPending();
   static void setRestartPending(bool pending);
 
+  // Enables the macOS installer with a test bundle and command runner.
+  void setMacInstallerForTests(const QString &bundle, macupdate::Runner runner = {});
+  static QString macUpdatedBundle();
+  static QString macKeptPackage();
+  static void resetMacUpdateForTests();
+
 signals:
   void checkFinished(bool offered);
   void downloadFinished(bool ok, const QString &message);
@@ -129,6 +136,10 @@ private:
   void startDownload();
   void onDownloadFinished(bool ok, const QString &packagePath, const QString &error);
   void installVerified(const QString &packagePath);
+  void installMac(const QString &packagePath);
+  void finishMacInstall(const QString &packagePath, const macupdate::Result &result);
+  void showMacFallback(const QString &packagePath, const QString &reason);
+  void offerMacRestart();
   void installLinux(const QString &packagePath);
   void runLinuxInstaller(const linuxupdate::Command &command, InstallDone done);
   void finishLinuxInstall(const linuxupdate::Result &result);
@@ -158,6 +169,10 @@ private:
   QPointer<QProcess> m_installProcess;
   QString m_installPackage;
   bool m_installing = false;
+  bool m_macForTests = false;
+  QString m_macBundleForTests;
+  macupdate::Runner m_macRunnerForTests;
+  std::shared_ptr<macupdate::Control> m_macControl;
 };
 
 } // namespace zledger

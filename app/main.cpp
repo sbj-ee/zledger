@@ -19,6 +19,15 @@
 #include <QProcess>
 #endif
 
+#if defined(Q_OS_MACOS)
+#include "MacUpdate.hpp"
+#include "Updater.hpp"
+#include <QDir>
+#include <QFileInfo>
+#include <QProcess>
+#include <QTimer>
+#endif
+
 #include "version.hpp"
 
 using namespace zledger;
@@ -42,10 +51,20 @@ int main(int argc, char *argv[]) {
                               QStringLiteral("path"));
   parser.addOption(dbOption);
   parser.process(app);
+#if defined(Q_OS_MACOS)
+  const QString macBundle = macupdate::bundleOf(QCoreApplication::applicationFilePath());
+#endif
   // sodium_init() returns 0 on success and 1 if already initialized.
   if (sodium_init() < 0) {
-    QMessageBox::critical(nullptr, QStringLiteral("zledger"),
-                          QStringLiteral("Could not initialize libsodium. zledger cannot start."));
+    QString text = QStringLiteral("Could not initialize libsodium. zledger cannot start.");
+#if defined(Q_OS_MACOS)
+    const macupdate::Recovery recovery = macupdate::recover(macBundle, QLatin1String(kVersionString), true);
+    if (recovery.restored)
+      text += QStringLiteral("\nThe previous version of zledger was restored.");
+    else if (recovery.restoreFailed)
+      text += QLatin1Char('\n') + recovery.error;
+#endif
+    QMessageBox::critical(nullptr, QStringLiteral("zledger"), text);
     return 1;
   }
   theme::loadFontSize();
@@ -60,6 +79,13 @@ int main(int argc, char *argv[]) {
   AppController controller(db, provider);
   if (!controller.start())
     return 0;
+#if defined(Q_OS_MACOS)
+  // The new version has started and signed in. Remove the previous copy once
+  // the event loop is running.
+  QTimer::singleShot(0, &app, [macBundle] {
+    macupdate::recover(macBundle, QLatin1String(kVersionString));
+  });
+#endif
   const int result = app.exec();
   // Normal quit: back up before the final save and close.
   controller.backupOnClose();
@@ -81,6 +107,40 @@ int main(int argc, char *argv[]) {
                            QStringLiteral("zledger was updated, but %1 couldn't be started. Start zledger again "
                                           "manually.")
                                .arg(binary));
+    }
+  }
+#else
+  // Relaunch only after the normal quit path has backed up, saved and closed the ledger.
+  if (Updater::restartPending() && !Updater::macUpdatedBundle().isEmpty()) {
+    const QString bundle = Updater::macUpdatedBundle();
+    const macupdate::Command command =
+        macupdate::restartCommand(bundle, parser.isSet(dbOption) ? QFileInfo(path).absoluteFilePath() : QString());
+    QProcess process;
+    process.setWorkingDirectory(QDir::homePath());
+    process.start(command.program, command.arguments);
+    process.closeWriteChannel();
+    const bool launched = process.waitForFinished(command.timeoutMs) && process.exitStatus() == QProcess::NormalExit &&
+                          process.exitCode() == 0;
+    if (!launched) {
+      if (process.state() != QProcess::NotRunning) {
+        process.kill();
+        process.waitForFinished(5000);
+      }
+      QString error;
+      const bool restored = macupdate::rollback(bundle, &error);
+      QString text = QStringLiteral("zledger was updated, but %1 couldn't be started.").arg(bundle);
+      if (restored) {
+        text += QStringLiteral(" The previous version was restored. ");
+        const QString package = Updater::macKeptPackage();
+        if (!package.isEmpty())
+          text += QStringLiteral("Open %1 and drag zledger.app to Applications, or start zledger again manually.")
+                      .arg(package);
+        else
+          text += QStringLiteral("Start zledger again manually.");
+      } else {
+        text += QStringLiteral(" %1 Start zledger again manually.").arg(error);
+      }
+      QMessageBox::warning(nullptr, QStringLiteral("Restart zledger"), text.simplified());
     }
   }
 #endif

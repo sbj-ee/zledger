@@ -404,6 +404,8 @@ private slots:
         return code;
       };
     }
+    if (!atomic)
+      ops.exchange = [](const QString &, const QString &) { return ENOTSUP; };
     const Result r = f.run(ops);
     QVERIFY2(r.installed, qPrintable(r.error));
     QString error;
@@ -471,6 +473,10 @@ private slots:
     else if (failure == "installed-identifier")
       QVERIFY(writeFile(f.installed + "/Contents/Info.plist", info("0.10.0", "com.example.other")));
 
+    if (failure == "move-aside" || failure == "move-into") {
+      // Exercise the fallback used by file systems without atomic exchange.
+      ops.exchange = [](const QString &, const QString &) { return ENOTSUP; };
+    }
     const Result r = f.run(ops);
     QVERIFY(!r.installed);
     QVERIFY(!r.error.isEmpty());
@@ -489,6 +495,8 @@ private slots:
   void failedRollbackOfSwapPreservesPreviousApp() {
     Fixture f;
     FileOps ops;
+    // Force the two-rename fallback on every platform.
+    ops.exchange = [](const QString &, const QString &) { return ENOTSUP; };
     ops.move = [&f](const QString &a, const QString &b) { return b == f.installed ? EACCES : moveFile(a, b); };
     const Result r = f.run(ops);
     QVERIFY(!r.installed);

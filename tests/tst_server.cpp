@@ -1,6 +1,9 @@
 // zledgerd integration tests: a real server process on a temporary state
 // directory, driven by a small HTTP/1.1 client. Synthetic data only.
+#include "Backup.hpp"
+
 #include <QDir>
+#include <csignal>
 #include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
@@ -394,10 +397,79 @@ private slots:
     QCOMPARE(authed("PUT", path, {{"name", "Again"}}, v).status, 409);
   }
 
-  void backupWritesToOutbox() {
+  void backupWritesToServerBackupsDir() {
     QCOMPARE(authed("POST", "/v1/backup").status, 200);
-    const QStringList files = QDir(statePath("backups-outbox")).entryList({"*.zledger-backup"}, QDir::Files);
+    const QString dir = statePath("backups");
+    const QFile::Permissions perms = QFileInfo(dir).permissions();
+    QVERIFY((perms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup |
+                      QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther)) == 0);
+    const QStringList files = QDir(dir).entryList({"*.zledger-backup"}, QDir::Files);
     QVERIFY(!files.isEmpty());
+
+    // Open and summarize the server snapshot with the ledger password.
+    auto opened = zledger::Backup::openBackup(QDir(dir).filePath(files.first()), kPassword);
+    QCOMPARE(opened.reason, zledger::Backup::Reason::Ok);
+    zledger::Backup::Summary summary;
+    QString err;
+    QVERIFY2(zledger::Backup::summarize(opened, &summary, &err), qPrintable(err));
+    QVERIFY(summary.accounts >= 1);
+    opened.wipe();
+  }
+
+  void downloadBackupEndpointAndSigusr1() {
+    // Unauthenticated request is refused.
+    QCOMPARE(call("GET", "/v1/backup", {}, {}, true, true, QStringLiteral("")).status, 401);
+
+    // Authenticated request returns a valid, encrypted, restorable ZLBACK01 image.
+    Reply r = authed("GET", "/v1/backup");
+    QCOMPARE(r.status, 200);
+    const qsizetype bodySep = r.raw.indexOf("\r\n\r\n");
+    QVERIFY(bodySep > 0);
+    QVERIFY(r.raw.left(bodySep).contains("Content-Type: application/octet-stream"));
+    const QByteArray bytes = r.raw.mid(bodySep + 4);
+    QVERIFY(zledger::Backup::isBackupImage(bytes));
+
+    const QString dlDir = m_dir.filePath("downloaded-backups");
+    QString writtenPath, writeErr;
+    QVERIFY2(zledger::Backup::writeBackupBytes(bytes, dlDir, QDateTime::currentDateTime(), QString(), &writtenPath, &writeErr),
+             qPrintable(writeErr));
+    auto opened = zledger::Backup::openBackup(writtenPath, kPassword);
+    QCOMPARE(opened.reason, zledger::Backup::Reason::Ok);
+    zledger::Backup::Summary summary;
+    QString sumErr;
+    QVERIFY2(zledger::Backup::summarize(opened, &summary, &sumErr), qPrintable(sumErr));
+    QVERIFY(summary.accounts >= 1);
+    opened.wipe();
+
+    // SIGUSR1 triggers an immediate rotating snapshot into backups (pruned to newest for today).
+    const QString dir = statePath("backups");
+    const QStringList beforeFiles = QDir(dir).entryList({"*.zledger-backup"}, QDir::Files, QDir::Name);
+    QTest::qWait(20);
+    QCOMPARE(::kill(static_cast<pid_t>(m_server.processId()), SIGUSR1), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(QDir(dir).entryList({"*.zledger-backup"}, QDir::Files, QDir::Name) != beforeFiles, 5000);
+    QVERIFY(!QDir(dir).entryList({"*.zledger-backup"}, QDir::Files).isEmpty());
+
+    // Retention pruning keeps 30 daily + 12 monthly backups.
+    const QString pruneDir = m_dir.filePath("prune-test");
+    QVERIFY(QDir().mkpath(pruneDir));
+    const QDateTime nowLocal(QDate(2027, 1, 2), QTime(12, 0));
+    for (int d = 0; d < 40; ++d) {
+      const QDateTime dt = nowLocal.addDays(-d);
+      QFile f(QDir(pruneDir).filePath(zledger::Backup::fileName(dt)));
+      QVERIFY(f.open(QIODevice::WriteOnly));
+      f.write(bytes);
+    }
+    for (int m = 1; m <= 14; ++m) {
+      const QDateTime dt(QDate(2027, 1, 15).addMonths(-m), QTime(12, 0));
+      QFile f(QDir(pruneDir).filePath(zledger::Backup::fileName(dt)));
+      QVERIFY(f.open(QIODevice::WriteOnly));
+      f.write(bytes);
+    }
+    const int removed = zledger::Backup::prune(pruneDir, nowLocal);
+    QVERIFY(removed > 0);
+    const QStringList kept = QDir(pruneDir).entryList({"*.zledger-backup"}, QDir::Files);
+    QVERIFY(kept.size() >= 30);
+    QVERIFY(kept.size() <= 42);
   }
 
   void credentialUnlocksAtStart() {

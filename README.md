@@ -7,7 +7,7 @@
 
 # zledger
 
-**0.10.1** — in-place updates on macOS.
+**0.10.2** — encrypted server-mode backups and server rotating snapshots.
 
 zledger is a simple personal ledger for Linux (amd64) and macOS on Apple
 Silicon, built with C++20 and Qt 6 Widgets like the other z-apps. It keeps

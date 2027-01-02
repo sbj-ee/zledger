@@ -10,6 +10,7 @@
 #include <QLineEdit>
 
 #include <QApplication>
+#include <QPointer>
 #include <QEvent>
 #include <QMessageBox>
 #include <QTimer>
@@ -95,7 +96,7 @@ BackupScheduler &AppController::backups() {
 }
 
 void AppController::backupOnClose() {
-  if (m_db.isEncrypted() && m_db.isOpen())
+  if (backups().canBackUp())
     backups().backupBeforeClose();
 }
 
@@ -137,6 +138,15 @@ bool AppController::startServerMode() {
       QMessageBox::warning(nullptr, QStringLiteral("zledger"), message);
       continue;
     }
+    QPointer<ServerSession> serverGuard(m_server);
+    backups().setRemoteBackupProvider([serverGuard](QByteArray &bytes, QString *error, bool automatic) {
+      if (!serverGuard) {
+        if (error)
+          *error = QStringLiteral("The server session is not open. Sign in and try again.");
+        return false;
+      }
+      return serverGuard->downloadBackup(bytes, error, automatic);
+    });
     showMain();
     m_window->setReadOnlyMode(result == ServerSession::Start::OfflineCache);
     m_window->setServerBanner(m_server->bannerText());

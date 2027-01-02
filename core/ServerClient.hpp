@@ -21,6 +21,7 @@ struct ServerReply {
   int status = 0; // HTTP status, 0 when the server could not be reached
   QJsonObject object;
   QJsonArray array;
+  QByteArray rawBody;
   QString error; // transport error, empty when a response arrived
   bool reached() const { return status != 0; }
   bool ok() const { return status >= 200 && status < 300; }
@@ -42,6 +43,7 @@ public:
   ServerReply pair(const QString &code, const QString &device, const QString &password, const QString &totp = {});
   ServerReply unlock(const QString &password, const QString &totp = {});
   ServerReply snapshot();
+  ServerReply downloadBackup();
   ServerReply changes(qint64 since, bool wait);
   ServerReply request(const QByteArray &method, const QString &path, const QJsonObject &body = {},
                       const QByteArray &ifMatch = {});

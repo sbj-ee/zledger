@@ -72,9 +72,14 @@ public:
   // Collision suffix parsed from the name: 1 when there is none.
   static int fileNameSuffix(const QString &name);
 
+  // True if bytes have a valid ZLBACK01 header prefix and minimum size.
+  static bool isBackupImage(const QByteArray &bytes);
   // Builds the encrypted backup bytes from a consistent snapshot.
   static bool makeBackupBytes(Database &db, const QDateTime &createdUtc, const QString &appVersion, QByteArray &out,
                               QString *error = nullptr);
+  // Writes already-encrypted backup bytes into folder (created if needed) atomically and prunes old backups.
+  static bool writeBackupBytes(const QByteArray &bytes, const QString &folder, const QDateTime &nowLocal,
+                               const QString &liveDbPath, QString *writtenPath = nullptr, QString *error = nullptr);
   // Writes a backup into folder (created if needed) atomically. Returns the path.
   static bool writeBackup(Database &db, const QString &folder, const QDateTime &nowLocal, const QString &appVersion,
                           QString *writtenPath = nullptr, QString *error = nullptr);
@@ -121,6 +126,10 @@ public:
   static bool changedSinceLastBackup(Database &db);
   static QDateTime lastBackupUtc(Database &db);
   static bool dailyBackupDue(Database &db, const QDateTime &nowUtc);
+  // Newest valid backup timestamp found in folder (UTC), or invalid if none.
+  static QDateTime latestBackupUtcInFolder(const QString &folder);
+  // True if folder has no valid backup within the last 24 hours.
+  static bool folderDailyBackupDue(const QString &folder, const QDateTime &nowUtc);
 
   static QString passwordWarning();
 };
@@ -130,9 +139,14 @@ public:
 class BackupScheduler : public QObject {
   Q_OBJECT
 public:
+  // Fetches an already-encrypted backup image from a remote source (server mode).
+  using RemoteBackupProvider = std::function<bool(QByteArray &bytes, QString *error, bool automatic)>;
+
   BackupScheduler(Database &db, QObject *parent = nullptr);
   void setClockForTests(std::function<QDateTime()> clock) { m_clock = std::move(clock); }
   void setHomeForTests(const QString &home) { m_home = home; }
+  void setRemoteBackupProvider(RemoteBackupProvider provider) { m_remoteBackup = std::move(provider); }
+  bool canBackUp() const { return m_db.isOpen() && (m_db.isEncrypted() || static_cast<bool>(m_remoteBackup)); }
 
   QString folder(QString *note = nullptr) const;
   // Manual or automatic backup. Records the time in the settings table.
@@ -157,6 +171,7 @@ private:
   QString m_home;
   int m_written = 0;
   class QTimer *m_timer = nullptr;
+  RemoteBackupProvider m_remoteBackup;
   bool m_automatic = false;
   QString m_automaticFailure;
   bool runAutomatic();

@@ -4,6 +4,32 @@ All notable changes to zledger are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.2] — 2027-01-02
+
+### Added
+
+- `GET /v1/backup` on `zledgerd`: takes a consistent SQLite online-backup
+  snapshot of the server ledger, encrypts it with the ledger key in the
+  standard `.zledger-backup` (`ZLBACK01`) format, and returns it over the
+  authenticated API.
+- `zledger-backup.service` and `zledger-backup.timer` in the `zledger-server`
+  package to trigger daily rotating encrypted snapshots in
+  `/var/lib/zledger/backups` (mode `0700`, owned by `zledger`, keeping 30
+  daily and 12 monthly backups). `zledgerd` also handles `SIGUSR1` to write
+  a snapshot on demand.
+
+### Fixed
+
+- In server mode, **Back Up Now** and automatic backups (on close, on lock,
+  and daily) now fetch an encrypted snapshot from `GET /v1/backup` and write
+  it to the client's backup folder with the same naming and retention as local
+  mode, instead of failing with "The ledger is not open. Sign in and try again."
+  When the server is unreachable, zledger shows a clear connection error.
+- `zledgerd` now stores its own rotating snapshots in `/var/lib/zledger/backups`
+  (mode `0700`) and checks the newest snapshot in that directory for its
+  built-in daily backup schedule instead of reading the ledger's
+  `backup_last_utc` setting.
+
 ## [0.10.1] — 2027-01-01
 
 ### Changed

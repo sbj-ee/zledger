@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include "Backup.hpp"
 #include "Model.hpp"
 
 #include <QDateTime>
@@ -314,6 +315,33 @@ void ServerSession::applyPendingReload() {
   QString msg;
   if (loadSnapshot(&msg))
     emit ledgerChanged();
+}
+
+bool ServerSession::downloadBackup(QByteArray &bytes, QString *error, bool automatic) {
+  bytes.clear();
+  auto fail = [&](const QString &msg) {
+    if (error)
+      *error = msg;
+    return false;
+  };
+  if (automatic && m_readOnly)
+    return fail(QStringLiteral("The server is unreachable (offline mode)."));
+  ServerReply r = m_client.downloadBackup();
+  if (!r.reached()) {
+    goOffline();
+    return fail(QStringLiteral("Could not reach the zledger server to create a backup. Check your connection and try again. (%1)")
+                    .arg(r.error));
+  }
+  if (r.status == 423)
+    return fail(QStringLiteral("The server ledger is locked. Unlock it and try again."));
+  if (r.status == 404)
+    return fail(QStringLiteral("The server does not support downloading backups yet. Update zledger-server to 0.10.2 or newer."));
+  if (!r.ok())
+    return fail(r.message());
+  if (!Backup::isBackupImage(r.rawBody))
+    return fail(QStringLiteral("The server returned an invalid backup file."));
+  bytes = r.rawBody;
+  return true;
 }
 
 // ---- explicit commands ------------------------------------------------

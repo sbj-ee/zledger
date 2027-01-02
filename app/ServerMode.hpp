@@ -51,6 +51,8 @@ public:
   ServerClient &client() { return m_client; }
   // Applies a long-poll reload that was deferred while a dialog was open.
   void applyPendingReload();
+  // Downloads an encrypted, consistent backup image from the server.
+  bool downloadBackup(QByteArray &bytes, QString *error = nullptr, bool automatic = false);
 
   // LedgerWriter: explicit commands.
   std::optional<qint64> addAccount(const Account &a) override;

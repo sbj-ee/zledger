@@ -79,6 +79,7 @@ ServerReply ServerClient::request(const QByteArray &method, const QString &path,
   }
   out.status = code.toInt();
   const QByteArray data = reply->readAll();
+  out.rawBody = data;
   const QJsonDocument doc = QJsonDocument::fromJson(data);
   out.object = doc.object();
   out.array = doc.array();
@@ -106,6 +107,14 @@ ServerReply ServerClient::unlock(const QString &password, const QString &totp) {
 }
 
 ServerReply ServerClient::snapshot() { return request("GET", QStringLiteral("/v1/snapshot")); }
+
+ServerReply ServerClient::downloadBackup() {
+  const int saved = m_timeoutMs;
+  m_timeoutMs = std::max(m_timeoutMs, 30000);
+  ServerReply r = request("GET", QStringLiteral("/v1/backup"));
+  m_timeoutMs = saved;
+  return r;
+}
 
 ServerReply ServerClient::changes(qint64 since, bool wait) {
   const int saved = m_timeoutMs;

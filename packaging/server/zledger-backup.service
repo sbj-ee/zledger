@@ -1,0 +1,9 @@
+[Unit]
+Description=Trigger an encrypted rotating backup snapshot in zledgerd
+Documentation=https://github.com/sbj-ee/zledger/blob/main/docs/server.md
+After=zledgerd.service
+Requires=zledgerd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl kill --signal=USR1 zledgerd.service

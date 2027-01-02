@@ -1,6 +1,7 @@
 // GUI tests for client server mode, headless (offscreen), against a local
 // zledgerd started by the test. Synthetic data only.
 #include "AppController.hpp"
+#include "Backup.hpp"
 #include "Database.hpp"
 #include "MainWindow.hpp"
 #include "QuoteService.hpp"
@@ -453,6 +454,101 @@ private slots:
     QuoteService quotes2(db2, fake);
     QCOMPARE(quotes2.history(QStringLiteral("ZZZZ")).size(), 2);
     QVERIFY(db2.setting(QStringLiteral("quote_refresh_failure:ZZZZ")).isEmpty());
+  }
+
+  void serverModeBackUpNowAndAutomatic() {
+    Database db;
+    ServerSession session(db, ServerConfig::load());
+    session.client().setExtraHeader("Tailscale-User-Login", kLogin.toUtf8());
+    QString msg;
+    QCOMPARE(session.start(kPassword, &msg), ServerSession::Start::Online);
+    QVERIFY(!db.isEncrypted());
+
+    const QString backupDir = m_dir.filePath("client-box-backups");
+    QVERIFY(db.setSetting(QLatin1String(Backup::kFolderSetting), backupDir));
+
+    BackupScheduler scheduler(db);
+    scheduler.setRemoteBackupProvider([&session](QByteArray &bytes, QString *error, bool automatic) {
+      return session.downloadBackup(bytes, error, automatic);
+    });
+    QVERIFY(scheduler.canBackUp());
+
+    FakeQuoteProvider fake;
+    QuoteService quotes(db, fake);
+    MainWindow w(db, quotes);
+    w.setBackupScheduler(&scheduler);
+    w.show();
+
+    // 1. Manual Back Up Now in server mode writes an encrypted, restorable backup.
+    QString dialogTitle;
+    QTimer modalCloser;
+    modalCloser.setInterval(25);
+    connect(&modalCloser, &QTimer::timeout, &w, [&] {
+      if (auto *dlg = QApplication::activeModalWidget()) {
+        dialogTitle = dlg->windowTitle();
+        dlg->close();
+        modalCloser.stop();
+      }
+    });
+    modalCloser.start();
+    w.findChild<QAction *>(QStringLiteral("backUpNowAction"))->trigger();
+    modalCloser.stop();
+    QCOMPARE(dialogTitle, QStringLiteral("Backup Saved"));
+    const QStringList files = QDir(backupDir).entryList({"*.zledger-backup"}, QDir::Files);
+    QCOMPARE(files.size(), 1);
+    QVERIFY(Backup::lastBackupUtc(db).isValid());
+
+    // Verify the downloaded backup decrypts, summarizes, and restores cleanly.
+    const QString backupPath = QDir(backupDir).filePath(files.first());
+    auto opened = Backup::openBackup(backupPath, kPassword);
+    QCOMPARE(opened.reason, Backup::Reason::Ok);
+    Backup::Summary summary;
+    QString err;
+    QVERIFY2(Backup::summarize(opened, &summary, &err), qPrintable(err));
+    QVERIFY(summary.accounts >= 1);
+    QVERIFY(summary.entries >= 1);
+
+    Database restoreTarget;
+    const QString restorePath = m_dir.filePath("restored-from-server.sqlite");
+    restoreTarget.attachEncryptedPath(restorePath);
+    AuthManager auth(restoreTarget);
+    QVERIFY(auth.setUp(kPassword));
+    restoreTarget.close();
+    QVERIFY(restoreTarget.unlockEncrypted(restorePath, kPassword));
+    const auto restored = Backup::restore(restoreTarget, opened, kPassword, QDateTime::currentDateTime());
+    opened.wipe();
+    QVERIFY2(restored.ok, qPrintable(restored.error));
+    QCOMPARE(restoreTarget.accounts().size(), summary.accounts);
+    restoreTarget.close();
+
+    // 2. Automatic backup on close skips when unchanged, runs when changed.
+    QVERIFY(!scheduler.backupBeforeClose());
+    const QStringList beforeCloseFiles = QDir(backupDir).entryList({"*.zledger-backup"}, QDir::Files, QDir::Name);
+    BankEntry extra;
+    extra.accountId = m_account;
+    extra.date = QDate(2027, 1, 2);
+    extra.description = QStringLiteral("Backup trigger entry");
+    extra.amount = 4200;
+    QVERIFY(db.addBankEntry(extra).has_value());
+    QTest::qWait(20);
+    QVERIFY(scheduler.backupBeforeClose());
+    const QStringList afterCloseFiles = QDir(backupDir).entryList({"*.zledger-backup"}, QDir::Files, QDir::Name);
+    QVERIFY(afterCloseFiles != beforeCloseFiles);
+    QCOMPARE(afterCloseFiles.size(), 1); // same day pruned to newest
+
+    // 3. Daily automatic backup runs when clock advances >24 hours (distinct day -> 2 files kept).
+    const QDateTime future = QDateTime::currentDateTime().addDays(2);
+    scheduler.setClockForTests([future] { return future; });
+    QVERIFY(scheduler.runDailyIfDue());
+    QCOMPARE(QDir(backupDir).entryList({"*.zledger-backup"}, QDir::Files).size(), 2);
+
+    // 4. When the server is unreachable, Back Up Now fails with a clear connection error.
+    stopServer();
+    QString errPath, errMsg;
+    QVERIFY(!scheduler.backUpNow(&errPath, &errMsg));
+    QVERIFY2(errMsg.contains(QStringLiteral("Could not reach the zledger server")), qPrintable(errMsg));
+    QVERIFY(!errMsg.contains(QStringLiteral("ledger is not open")));
+    QVERIFY(startServer());
   }
 
   void appControllerStartupUsesTheServer() {

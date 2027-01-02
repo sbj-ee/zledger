@@ -24,6 +24,7 @@
 #include <QMap>
 #include <QPointer>
 #include <QSet>
+#include <QSocketNotifier>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QUrlQuery>
@@ -40,6 +41,8 @@
 #include <cstdio>
 
 #ifndef Q_OS_WIN
+#include <fcntl.h>
+#include <sys/socket.h>
 #include <termios.h>
 #include <unistd.h>
 #endif
@@ -95,6 +98,8 @@ struct Response {
   QJsonObject json;
   QJsonArray array{};
   bool isArray = false;
+  QByteArray rawBody{};
+  QByteArray contentType{};
 };
 
 Response errorResponse(int status, const QString &code, const QString &message) {
@@ -193,6 +198,19 @@ public:
       writeBackup(&e);
       m_db.save(true);
       m_db.close();
+    }
+  }
+
+  void triggerBackup() {
+    if (!m_unlocked) {
+      err() << "zledgerd: backup skipped: ledger is locked\n";
+      err().flush();
+      return;
+    }
+    QString e;
+    if (!writeBackup(&e)) {
+      err() << "zledgerd: backup failed: " << e << "\n";
+      err().flush();
     }
   }
 
@@ -357,25 +375,36 @@ private:
   }
 
   bool writeBackup(QString *error) {
-    if (!m_unlocked)
+    if (!m_unlocked) {
+      if (error)
+        *error = QStringLiteral("the server ledger is locked");
       return false;
-    QDir().mkpath(m_opt.backupDir);
+    }
+    if (!QDir().mkpath(m_opt.backupDir)) {
+      if (error)
+        *error = QStringLiteral("could not create backup directory %1").arg(m_opt.backupDir);
+      return false;
+    }
+    QFile::setPermissions(m_opt.backupDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     QString written;
     if (!Backup::writeBackup(m_db, m_opt.backupDir, QDateTime::currentDateTime(), QLatin1String(kVersionString),
                              &written, error))
       return false;
-    Backup::prune(m_opt.backupDir, QDateTime::currentDateTime());
+    err() << "zledgerd: wrote backup " << written << "\n";
+    err().flush();
     return true;
   }
 
   void dailyBackupIfDue() {
     if (!m_unlocked)
       return;
-    if (!Backup::dailyBackupDue(m_db, QDateTime::currentDateTimeUtc()))
+    if (!Backup::folderDailyBackupDue(m_opt.backupDir, QDateTime::currentDateTimeUtc()))
       return;
     QString e;
-    if (!writeBackup(&e))
+    if (!writeBackup(&e)) {
       err() << "zledgerd: backup failed: " << e << "\n";
+      err().flush();
+    }
   }
 
   void onReadyRead(QTcpSocket *s) {
@@ -439,10 +468,12 @@ private:
   void send(QTcpSocket *s, const Response &r) {
     if (!s)
       return;
-    const QByteArray body = r.isArray ? QJsonDocument(r.array).toJson(QJsonDocument::Compact)
-                                      : QJsonDocument(r.json).toJson(QJsonDocument::Compact);
+    const bool raw = !r.contentType.isEmpty();
+    const QByteArray body = raw ? r.rawBody
+                                : (r.isArray ? QJsonDocument(r.array).toJson(QJsonDocument::Compact)
+                                             : QJsonDocument(r.json).toJson(QJsonDocument::Compact));
     QByteArray resp = "HTTP/1.1 " + QByteArray::number(r.status) + " " + reason(r.status) + "\r\n";
-    resp += "Content-Type: application/json\r\n";
+    resp += "Content-Type: " + (raw ? r.contentType : QByteArray("application/json")) + "\r\n";
     resp += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
     resp += "Cache-Control: no-store\r\n";
     resp += "Connection: close\r\n\r\n";
@@ -579,6 +610,20 @@ private:
     }
     if (p == "/v1/changes" && m == "GET") {
       changes(s, req);
+      return;
+    }
+    if (p == "/v1/backup" && m == "GET") {
+      QByteArray bytes;
+      QString e;
+      if (!Backup::makeBackupBytes(m_db, QDateTime::currentDateTimeUtc(), QLatin1String(kVersionString), bytes, &e)) {
+        send(s, errorResponse(500, "backup_failed", e));
+        return;
+      }
+      Response r;
+      r.status = 200;
+      r.contentType = "application/octet-stream";
+      r.rawBody = std::move(bytes);
+      send(s, r);
       return;
     }
     if (p == "/v1/backup" && m == "POST") {
@@ -1347,10 +1392,20 @@ private:
 };
 
 Server *g_server = nullptr;
+int g_usr1Pipe[2] = {-1, -1};
 void onSignal(int) {
   if (g_server)
     g_server->shutdown();
   std::_Exit(0);
+}
+void onBackupSignal(int) {
+#ifndef Q_OS_WIN
+  if (g_usr1Pipe[0] >= 0) {
+    const char b = 1;
+    const ssize_t ignored = ::write(g_usr1Pipe[0], &b, 1);
+    (void)ignored;
+  }
+#endif
 }
 
 QString promptHidden(const QString &prompt) {
@@ -1414,7 +1469,7 @@ int main(int argc, char *argv[]) {
   parser.addVersionOption();
   parser.addOption({"state-dir", "Server state directory.", "dir", "/var/lib/zledger"});
   parser.addOption({"port", "Port on 127.0.0.1.", "port", "8789"});
-  parser.addOption({"backup-dir", "Backup outbox directory.", "dir"});
+  parser.addOption({"backup-dir", "Server backup directory.", "dir"});
   parser.addOption({"allowed-login", "Tailscale login allowed to connect.", "login"});
   parser.addOption({"require-app-capability",
                     "Optional: require this Tailscale app capability (see the server docs).", "capability"});
@@ -1550,7 +1605,7 @@ int main(int argc, char *argv[]) {
   Server::Options o;
   o.stateDir = stateDir;
   o.ledgerPath = ledger;
-  o.backupDir = parser.isSet("backup-dir") ? parser.value("backup-dir") : QDir(stateDir).filePath("backups-outbox");
+  o.backupDir = parser.isSet("backup-dir") ? parser.value("backup-dir") : QDir(stateDir).filePath("backups");
   o.port = static_cast<quint16>(parser.value("port").toUShort());
   o.allowedLogin = parser.value("allowed-login");
   o.requiredCapability = parser.value("require-app-capability");
@@ -1573,5 +1628,20 @@ int main(int argc, char *argv[]) {
   g_server = &server;
   std::signal(SIGTERM, onSignal);
   std::signal(SIGINT, onSignal);
+#ifndef Q_OS_WIN
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, g_usr1Pipe) == 0) {
+    for (int fd : g_usr1Pipe) {
+      ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+      ::fcntl(fd, F_SETFL, O_NONBLOCK);
+    }
+    auto *usr1Notifier = new QSocketNotifier(g_usr1Pipe[1], QSocketNotifier::Read, &server);
+    QObject::connect(usr1Notifier, &QSocketNotifier::activated, &server, [&server] {
+      char buf[64];
+      while (::read(g_usr1Pipe[1], buf, sizeof buf) > 0) {}
+      server.triggerBackup();
+    });
+    std::signal(SIGUSR1, onBackupSignal);
+  }
+#endif
   return app.exec();
 }

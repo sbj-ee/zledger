@@ -7,7 +7,7 @@ Type=oneshot
 # Runs as root because the outbox is private to the zledger user. Copied
 # files are given to the owner of the destination folder. Edit the
 # destination before enabling the timer.
-ExecStart=/usr/lib/zledger-server/zledger-backup-copy /var/lib/zledger/backups-outbox /home/desktop-user/Box/zledger-backups
+ExecStart=/usr/lib/zledger-server/zledger-backup-copy /var/lib/zledger/backups /home/desktop-user/Box/zledger-backups
 Nice=10
 LimitCORE=0
 NoNewPrivileges=yes

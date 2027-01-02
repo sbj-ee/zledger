@@ -1,6 +1,6 @@
 # zledger shared server (zledgerd)
 
-Version 0.10.0. Installing the package does not start the service.
+Version 0.10.2. Installing the package does not start the service.
 
 `zledgerd` keeps one encrypted ledger and lets the zledger apps on your
 devices read and edit it over the tailnet. It listens on `127.0.0.1:8789`
@@ -120,7 +120,8 @@ All bodies are JSON. Amounts are integer cents.
 | `POST /v1/price-history` | Daily close history posted by clients |
 | `GET /v1/settings`, `PUT /v1/settings/{key}` | Shared ledger settings (idle lock, backup folder, quote refresh failures) |
 | `GET /v1/history/{bank\|brokerage}/{id}` | Entry history, including the device |
-| `POST /v1/backup` | Back up now to the outbox |
+| `GET /v1/backup` | Download a consistent, encrypted `.zledger-backup` snapshot of the server ledger |
+| `POST /v1/backup` | Write an encrypted rotating snapshot into `/var/lib/zledger/backups` |
 
 A stale `If-Match` returns `409` with the current row. Every change is
 written to the encrypted ledger file before the response is sent.
@@ -148,7 +149,7 @@ account whose Box folder receives backups.
 1. Install the server package:
 
    ```sh
-   sudo apt install ./zledger-server_0.10.0_amd64.deb
+   sudo apt install ./zledger-server_0.10.2_amd64.deb
    ```
 
    This creates the `zledger` system user if needed and installs
@@ -227,12 +228,22 @@ account whose Box folder receives backups.
    tailscale serve status
    ```
 
-7. Optional backup copy to the Box folder. Edit the destination in
-   `/etc/systemd/system/zledger-backup-copy.service` or a drop-in, then:
+7. Enable the server's daily rotating backups (`/var/lib/zledger/backups`,
+   mode `0700`, owned by `zledger`, 30 daily and 12 monthly encrypted
+   snapshots) and take a first snapshot now:
 
    ```sh
-   sudo systemctl enable --now zledger-backup-copy.timer
+   sudo systemctl enable --now zledger-backup.timer
+   sudo systemctl start zledger-backup.service
+   sudo ls -la /var/lib/zledger/backups
    ```
+
+   Optional: if you also want the server itself to copy snapshots into a local
+   Box folder, edit the destination in
+   `/etc/systemd/system/zledger-backup-copy.service` or a drop-in, then run
+   `sudo systemctl enable --now zledger-backup-copy.timer`. Paired clients in
+   server mode also pull encrypted snapshots into their own backup folder via
+   `GET /v1/backup`.
 
 8. Pair a device:
 
@@ -245,6 +256,46 @@ account whose Box folder receives backups.
    ```sh
    sudo -u zledger zledgerd --state-dir /var/lib/zledger devices
    sudo -u zledger zledgerd --state-dir /var/lib/zledger revoke DEVICE_ID
+   ```
+
+## Upgrading / deploying 0.10.2 on an existing server (run with sudo)
+
+Run these blocks on the server host. Replace `<tag>` with `v0.10.2` if needed.
+
+1. Download the 0.10.2 server package, checksums, and signature, then verify
+   both the minisign signature (public key `59D6A54D8885181B`) and SHA-256
+   checksum before installing:
+
+   ```sh
+   mkdir -p /tmp/zledger-server-0.10.2 && cd /tmp/zledger-server-0.10.2
+   curl -fsSLO https://github.com/sbj-ee/zledger/releases/download/v0.10.2/zledger-server_0.10.2_amd64.deb
+   curl -fsSLO https://github.com/sbj-ee/zledger/releases/download/v0.10.2/SHA256SUMS
+   curl -fsSLO https://github.com/sbj-ee/zledger/releases/download/v0.10.2/SHA256SUMS.minisig
+   minisign -V -P RWQbGIWITaXWWcnz2W6iqyrRGwx+y4uw/iq1dYBEqZ7c69bPEE+jWIlB -m SHA256SUMS -x SHA256SUMS.minisig
+   grep 'zledger-server_0.10.2_amd64.deb' SHA256SUMS | sha256sum -c -
+   ```
+
+   Use the exact public key from `packaging/minisign.pub` in this repository.
+
+2. Install the package, restart `zledgerd`, enable the daily backup timer,
+   and trigger a first snapshot now:
+
+   ```sh
+   sudo apt install ./zledger-server_0.10.2_amd64.deb
+   sudo systemctl restart zledgerd
+   sudo systemctl enable --now zledger-backup.timer
+   sudo systemctl start zledger-backup.service
+   ```
+
+3. Verify the service, timer, backup directory permissions (`0700`,
+   `zledger:zledger`), and snapshot file:
+
+   ```sh
+   systemctl status zledgerd --no-pager
+   systemctl list-timers 'zledger*' --no-pager
+   sudo ls -ld /var/lib/zledger /var/lib/zledger/backups
+   sudo ls -la /var/lib/zledger/backups
+   sudo journalctl -u zledgerd -n 15 --no-pager
    ```
 
 ## Building the server package

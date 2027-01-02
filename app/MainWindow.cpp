@@ -969,7 +969,8 @@ void MainWindow::updateBackupStatus() {
 void MainWindow::backUpNow() {
   QString path, error;
   bool ok = false;
-  if (!m_db.isEncrypted() || !m_db.isOpen()) {
+  const bool canBackUp = m_backups ? m_backups->canBackUp() : (m_db.isEncrypted() && m_db.isOpen());
+  if (!canBackUp) {
     error = QStringLiteral("The ledger is not open. Sign in and try again.");
   } else {
     m_manualBackup = true;

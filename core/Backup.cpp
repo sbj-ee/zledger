@@ -172,7 +172,7 @@ QString Backup::contentFingerprint(Database &db) {
     add(table.toUtf8());
     QString sql = QStringLiteral("SELECT * FROM %1 ORDER BY rowid").arg(table);
     if (table == QLatin1String("settings"))
-      sql = QStringLiteral("SELECT key, value FROM settings WHERE key NOT LIKE 'backup!_%' ESCAPE '!' ORDER BY key");
+      sql = QStringLiteral("SELECT key, value FROM settings WHERE key NOT LIKE 'backup!_%' ESCAPE '!' AND key NOT LIKE 'server!_cache!_%' ESCAPE '!' ORDER BY key");
     else if (table == QLatin1String("price_history") || table == QLatin1String("price_gap_checks"))
       sql = QStringLiteral("SELECT * FROM %1 ORDER BY 1, 2, 3").arg(table);
     else if (table == QLatin1String("quotes"))
@@ -199,6 +199,12 @@ bool Backup::changedSinceLastBackup(Database &db) {
     return false;
   const QString saved = db.setting(QLatin1String(kFingerprintSetting));
   return saved.isEmpty() || saved != contentFingerprint(db);
+}
+
+bool Backup::isBackupImage(const QByteArray &bytes) {
+  if (bytes.size() < kFixedPrefix + kCryptoBytes + crypto_secretstream_xchacha20poly1305_ABYTES)
+    return false;
+  return std::memcmp(bytes.constData(), kBackupMagic, kMagicBytes) == 0;
 }
 
 bool Backup::makeBackupBytes(Database &db, const QDateTime &createdUtc, const QString &appVersion, QByteArray &out,
@@ -253,14 +259,16 @@ bool Backup::makeBackupBytes(Database &db, const QDateTime &createdUtc, const QS
   return true;
 }
 
-bool Backup::writeBackup(Database &db, const QString &folder, const QDateTime &nowLocal, const QString &appVersion,
-                         QString *writtenPath, QString *error) {
+bool Backup::writeBackupBytes(const QByteArray &bytes, const QString &folder, const QDateTime &nowLocal,
+                              const QString &liveDbPath, QString *writtenPath, QString *error) {
   auto fail = [&](const QString &e) {
     if (error)
       *error = e;
     return false;
   };
-  const QString problem = folderProblem(folder, db.encryptedPath());
+  if (!isBackupImage(bytes))
+    return fail(QStringLiteral("The backup data is invalid or incomplete. No backup was saved."));
+  const QString problem = folderProblem(folder, liveDbPath);
   if (!problem.isEmpty())
     return fail(problem);
   if (QFileInfo::exists(folder) && !QFileInfo(folder).isDir())
@@ -276,13 +284,9 @@ bool Backup::writeBackup(Database &db, const QString &folder, const QDateTime &n
                                "Check that the drive is connected and that you have permission to write there.")
                     .arg(folder));
   }
-  const QString again = folderProblem(folder, db.encryptedPath());
+  const QString again = folderProblem(folder, liveDbPath);
   if (!again.isEmpty())
     return fail(again);
-
-  QByteArray bytes;
-  if (!makeBackupBytes(db, nowLocal.toUTC(), appVersion, bytes, error))
-    return false;
 
   const QString base = QStringLiteral("zledger-%1").arg(nowLocal.toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")));
   QString path = QDir(folder).filePath(base + QLatin1String(kSuffix));
@@ -317,6 +321,20 @@ bool Backup::writeBackup(Database &db, const QString &folder, const QDateTime &n
     *writtenPath = path;
   prune(folder, nowLocal);
   return true;
+}
+
+bool Backup::writeBackup(Database &db, const QString &folder, const QDateTime &nowLocal, const QString &appVersion,
+                         QString *writtenPath, QString *error) {
+  const QString problem = folderProblem(folder, db.encryptedPath());
+  if (!problem.isEmpty()) {
+    if (error)
+      *error = problem;
+    return false;
+  }
+  QByteArray bytes;
+  if (!makeBackupBytes(db, nowLocal.toUTC(), appVersion, bytes, error))
+    return false;
+  return writeBackupBytes(bytes, folder, nowLocal, db.encryptedPath(), writtenPath, error);
 }
 
 Backup::Opened Backup::openBackup(const QString &path, const QString &password) {
@@ -658,6 +676,30 @@ bool Backup::dailyBackupDue(Database &db, const QDateTime &nowUtc) {
   return !last.isValid() || last.secsTo(nowUtc.toUTC()) >= 24 * 60 * 60;
 }
 
+QDateTime Backup::latestBackupUtcInFolder(const QString &folder) {
+  QDir dir(folder);
+  if (!dir.exists())
+    return {};
+  QDateTime newest;
+  const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::NoSymLinks);
+  for (const QFileInfo &fi : entries) {
+    if (fi.isSymLink())
+      continue;
+    const QDateTime t = fileNameTime(fi.fileName());
+    if (!t.isValid())
+      continue;
+    const QDateTime utc = t.toUTC();
+    if (!newest.isValid() || utc > newest)
+      newest = utc;
+  }
+  return newest;
+}
+
+bool Backup::folderDailyBackupDue(const QString &folder, const QDateTime &nowUtc) {
+  const QDateTime last = latestBackupUtcInFolder(folder);
+  return !last.isValid() || last.secsTo(nowUtc.toUTC()) >= 24 * 60 * 60;
+}
+
 QString Backup::passwordWarning() {
   return QStringLiteral("A backup can be opened only with the password the ledger had when the backup was made. "
                         "If that password is lost, the backup cannot be opened or recovered, and nobody can reset it.");
@@ -679,7 +721,14 @@ QString BackupScheduler::folder(QString *note) const {
 
 bool BackupScheduler::backUpNow(QString *writtenPath, QString *error) {
   QString path, failure;
-  const bool ok = Backup::writeBackup(m_db, folder(), now(), QLatin1String(kVersionString), &path, &failure);
+  bool ok = false;
+  if (m_remoteBackup && !m_db.isEncrypted()) {
+    QByteArray bytes;
+    if (m_remoteBackup(bytes, &failure, m_automatic))
+      ok = Backup::writeBackupBytes(bytes, folder(), now(), m_db.encryptedPath(), &path, &failure);
+  } else {
+    ok = Backup::writeBackup(m_db, folder(), now(), QLatin1String(kVersionString), &path, &failure);
+  }
   if (!ok) {
     if (failure.isEmpty())
       failure = QStringLiteral("Unknown error.");
@@ -710,7 +759,7 @@ bool BackupScheduler::runAutomatic() {
 }
 
 bool BackupScheduler::runDailyIfDue() {
-  if (!m_db.isEncrypted() || !m_db.isOpen())
+  if (!canBackUp())
     return false;
   if (!Backup::dailyBackupDue(m_db, now()))
     return false;
@@ -718,7 +767,7 @@ bool BackupScheduler::runDailyIfDue() {
 }
 
 bool BackupScheduler::backupBeforeClose() {
-  if (!m_db.isEncrypted() || !m_db.isOpen())
+  if (!canBackUp())
     return false;
   if (!Backup::changedSinceLastBackup(m_db))
     return false;

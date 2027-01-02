@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily encrypted rotating backup snapshot for zledgerd
+Documentation=https://github.com/sbj-ee/zledger/blob/main/docs/server.md
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

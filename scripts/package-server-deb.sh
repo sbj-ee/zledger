@@ -16,6 +16,8 @@ install -d "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/lib/zledger-server" \
 install -m 0755 "$build/server/zledgerd" "$stage/usr/bin/zledgerd"
 install -m 0755 "$root/packaging/server/zledger-backup-copy" "$stage/usr/lib/zledger-server/zledger-backup-copy"
 install -m 0644 "$root/packaging/server/zledgerd.service" "$stage/usr/lib/systemd/system/zledgerd.service"
+install -m 0644 "$root/packaging/server/zledger-backup.service" "$stage/usr/lib/systemd/system/zledger-backup.service"
+install -m 0644 "$root/packaging/server/zledger-backup.timer" "$stage/usr/lib/systemd/system/zledger-backup.timer"
 install -m 0644 "$root/packaging/server/zledger-backup-copy.service" "$stage/usr/lib/systemd/system/zledger-backup-copy.service"
 install -m 0644 "$root/packaging/server/zledger-backup-copy.timer" "$stage/usr/lib/systemd/system/zledger-backup-copy.timer"
 install -m 0644 "$root/docs/server.md" "$stage/usr/share/doc/zledger-server/server.md"
@@ -41,10 +43,7 @@ set -e
 if ! getent passwd zledger >/dev/null; then
   adduser --system --group --home /var/lib/zledger --no-create-home zledger
 fi
-if [ -d /var/lib/zledger ]; then
-  chown zledger:zledger /var/lib/zledger
-  chmod 0700 /var/lib/zledger
-fi
+install -d -m 0700 -o zledger -g zledger /var/lib/zledger /var/lib/zledger/backups
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
 fi
@@ -55,7 +54,7 @@ cat > "$stage/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-  systemctl stop zledgerd.service zledger-backup-copy.timer >/dev/null 2>&1 || true
+  systemctl stop zledgerd.service zledger-backup.timer zledger-backup-copy.timer >/dev/null 2>&1 || true
 fi
 EOF
 chmod 0755 "$stage/DEBIAN/prerm"
